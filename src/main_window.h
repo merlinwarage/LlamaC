@@ -1086,6 +1086,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             KillTimer(h, 2);
             refresh_list();
         }
+        else if (w == 5)
+            sc_tick(); /* the glide kills its own timer when it ends */
         else if (w == 4)
         {
             if (!lt_tick())

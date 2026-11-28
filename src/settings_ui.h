@@ -373,6 +373,7 @@ static const SItem SLAY_R[] = {
     {"thoughts", NULL, "Show the model's reasoning as a collapsible Thinking block above the answer, and tool results as collapsible blocks (click to open). Off hides both; the tool calls stay visible.", 0},
     {"stats", NULL, "Status bar shows prompt / generated tokens, speed and context use while generating.", 0},
     {"fade", NULL, "Streamed text fades in instead of appearing at once.", 0},
+    {"smooth", NULL, "While a reply streams, the view glides down as lines are added instead of jumping a line at a time.", 0},
     {"smartpaste", NULL, "Pasting more than 2000 characters into the input adds them as an attachment (pasted-text.txt) instead of filling the box.", 0},
     {"logprobs", NULL, "Shades words the model was unsure about; click one to see what else it considered and continue the answer from another choice. llama-server allows this only in requests without tools: set Tool set to None (e.g. in a profile).", 0},
     {"copilot", NULL, "LlamaC lives in the tray. The hotkey (or a click on the tray icon) shows a small floating panel with the input box; it shows only the latest exchange and grows with the answer. Open app in the panel or the tray menu brings back this window. Closing this window keeps LlamaC in the tray; Exit is in the tray menu.", 0},

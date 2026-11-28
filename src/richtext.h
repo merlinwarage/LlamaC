@@ -88,11 +88,115 @@ typedef struct
 {
     POINT pos;
     CHARRANGE sel;
-    int follow, frozen;
+    int follow, frozen, jump; /* jump: go to the bottom at once (another chat, full rebuild), no glide */
 } ScrollKeep;
+static int g_gen_live; /* a generation is streaming (set by start_gen_px, cleared when it ends) */
+static double qpc_ms(void)
+{
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
+}
+
+/* ---------- smooth follow (glide) ----------
+   While a reply streams and the view follows it, the view glides to the bottom in pixel steps (main timer 5)
+   instead of jumping a whole line when text wraps. The glide eases towards the moving target; more than a page
+   behind (a big catch-up, a code block rendered at once) it jumps. Measured with Msftedit: the scroll range is in
+   pixels and 32-bit, the bottom is nMax - nPage (what SB_BOTTOM gives), EM_SETSCROLLPOS does NOT clamp to it,
+   and appending at the end does not scroll a RichEdit without the focus. */
+#define SC_TAU 60.0 /* ms: time constant of the ease (about 3 * SC_TAU to settle) */
+#define SC_TICK 15
+static int g_sc_on;    /* timer 5 runs */
+static double g_sc_y;  /* glide position, pixels */
+static double g_sc_t;  /* qpc ms of the last step */
+static LONG sc_bottom(LONG *page)
+{
+    SCROLLINFO si;
+    LONG b;
+    memset(&si, 0, sizeof si);
+    si.cbSize = sizeof si;
+    si.fMask = SIF_RANGE | SIF_PAGE;
+    GetScrollInfo(hChat, SB_VERT, &si);
+    b = si.nMax - (LONG)si.nPage;
+    if (page)
+        *page = (LONG)si.nPage;
+    return b < 0 ? 0 : b;
+}
+static void sc_stop(void)
+{
+    if (g_sc_on)
+        KillTimer(hMain, 5);
+    g_sc_on = 0;
+}
+static void sc_set(double y)
+{
+    POINT p;
+    SendMessageW(hChat, EM_GETSCROLLPOS, 0, (LPARAM)&p);
+    if (p.y != (LONG)y)
+    {
+        p.y = (LONG)y;
+        g_scroll_prog++;
+        SendMessageW(hChat, EM_SETSCROLLPOS, 0, (LPARAM)&p);
+        g_scroll_prog--;
+    }
+}
+/* the view follows the stream: glide to the bottom, or jump when gliding does not fit.
+   from = the position before the edit: an edit can move the view on its own (live_commit deletes the plain tail
+   and re-inserts it; the shorter text clamps the position), and gliding from there would bounce. */
+static void sc_follow(int jump, LONG from)
+{
+    LONG page, T = sc_bottom(&page);
+    if (!g_sc_on)
+        g_sc_y = from;
+    if (jump || !G.smooth || !(g_gen_live || g_sc_on) || T <= g_sc_y || T - g_sc_y > page)
+    {
+        sc_stop();
+        SendMessageW(hChat, WM_VSCROLL, SB_BOTTOM, 0);
+        return;
+    }
+    sc_set(g_sc_y); /* hold the glide position; the timer moves on */
+    if (!g_sc_on)
+    {
+        g_sc_on = 1;
+        g_sc_t = qpc_ms();
+        SetTimer(hMain, 5, SC_TICK, NULL);
+    }
+}
+/* timer 5: one glide step; returns 0 when the glide ended */
+static int sc_tick(void)
+{
+    double now = qpc_ms(), dt = now - g_sc_t;
+    LONG T;
+    POINT p;
+    g_sc_t = now;
+    if (!g_sc_on || !g_follow)
+    {
+        sc_stop();
+        return 0;
+    }
+    if (dt > 100)
+        dt = 100;
+    SendMessageW(hChat, EM_GETSCROLLPOS, 0, (LPARAM)&p);
+    if (p.y != (LONG)g_sc_y)
+        g_sc_y = p.y; /* moved by someone else (the user's wheel, which keeps following): continue from there */
+    T = sc_bottom(NULL);
+    g_sc_y += (T - g_sc_y) * dt / (SC_TAU + dt);
+    if (T - g_sc_y < 1.0)
+        g_sc_y = T;
+    sc_set(g_sc_y);
+    if (g_sc_y >= T)
+    {
+        sc_stop();
+        return 0;
+    }
+    return 1;
+}
 static int at_bottom(void)
 {
     SCROLLINFO si;
+    if (g_sc_on)
+        return 1; /* gliding down to the bottom counts as there */
     memset(&si, 0, sizeof si);
     si.cbSize = sizeof si;
     si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
@@ -102,6 +206,7 @@ static int at_bottom(void)
 static void keep_begin(ScrollKeep *k)
 {
     k->follow = g_follow;
+    k->jump = 0;
     SendMessageW(hChat, EM_GETSCROLLPOS, 0, (LPARAM)&k->pos);
     SendMessageW(hChat, EM_EXGETSEL, 0, (LPARAM)&k->sel);
     /* with the focus in the chat, each edit would scroll the view to the caret: no painting until it is put back */
@@ -118,7 +223,7 @@ static void keep_end(ScrollKeep *k)
     else
         SendMessageW(hChat, EM_SETSEL, (WPARAM)-1, (LPARAM)-1); /* never leave a range of our own selected */
     if (k->follow)
-        SendMessageW(hChat, WM_VSCROLL, SB_BOTTOM, 0);
+        sc_follow(k->jump, k->pos.y);
     else
     {
         SendMessageW(hChat, EM_GETSCROLLPOS, 0, (LPARAM)&now);

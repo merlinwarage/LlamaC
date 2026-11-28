@@ -84,8 +84,10 @@ static LONG re_len(void)
 }
 
 /* ---------- fade-in ----------
-   New text is inserted in the background colour and then recoloured towards the text colour in a few steps.
-   Only the last ~240 ms of text is touched, so the cost stays small and constant. */
+   New text is inserted in the background colour and then recoloured towards its own colour (the answer: cFg,
+   reasoning in the live thinking box: cDim) in a few steps. Only the last ~240 ms of text is touched, so the cost
+   stays small and constant. Ranges are chat offsets: an edit before them (the live thinking header is rewritten,
+   lines are cut from the top of its box) must move them with fade_del / fade_ins. */
 #define FADE_STEPS 6
 #define FADE_MS 240
 #define FADE_MAX 48
@@ -94,15 +96,16 @@ typedef struct
     LONG a, b;
     DWORD t0;
     int step;
+    COLORREF to; /* final colour */
 } Fade;
 static Fade g_fade[FADE_MAX];
 static int g_nfade, g_fade_timer;
-static COLORREF fade_col(int step) /* 0 = background, FADE_STEPS = text colour; ease-out */
+static COLORREF fade_col(int step, COLORREF to) /* 0 = background, FADE_STEPS = to; ease-out */
 {
     int f = FADE_STEPS * FADE_STEPS - (FADE_STEPS - step) * (FADE_STEPS - step), d = FADE_STEPS * FADE_STEPS;
-    int r = GetRValue(cBg) + (GetRValue(cFg) - GetRValue(cBg)) * f / d;
-    int g = GetGValue(cBg) + (GetGValue(cFg) - GetGValue(cBg)) * f / d;
-    int b = GetBValue(cBg) + (GetBValue(cFg) - GetBValue(cBg)) * f / d;
+    int r = GetRValue(cBg) + (GetRValue(to) - GetRValue(cBg)) * f / d;
+    int g = GetGValue(cBg) + (GetGValue(to) - GetGValue(cBg)) * f / d;
+    int b = GetBValue(cBg) + (GetBValue(to) - GetBValue(cBg)) * f / d;
     return RGB(r, g, b);
 }
 static void fade_apply(LONG a, LONG b, COLORREF col)
@@ -116,13 +119,38 @@ static void fade_apply(LONG a, LONG b, COLORREF col)
     SendMessageW(hChat, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
 }
 static void fade_clear(void) { g_nfade = 0; }
-static void fade_add(LONG a, LONG b)
+/* [a,b) of the chat was deleted: ranges behind it move back, ranges in it shrink (empty ones are dropped) */
+static void fade_del(LONG a, LONG b)
+{
+    int n = 0;
+    for (int i = 0; i < g_nfade; i++)
+    {
+        Fade f = g_fade[i];
+        f.a = f.a >= b ? f.a - (b - a) : f.a > a ? a : f.a;
+        f.b = f.b >= b ? f.b - (b - a) : f.b > a ? a : f.b;
+        if (f.b > f.a)
+            g_fade[n++] = f;
+    }
+    g_nfade = n;
+}
+/* len chars were inserted at at: ranges behind it move on (a range ending at at stays: the text went after it) */
+static void fade_ins(LONG at, LONG len)
+{
+    for (int i = 0; i < g_nfade; i++)
+    {
+        if (g_fade[i].a >= at)
+            g_fade[i].a += len;
+        if (g_fade[i].b > at)
+            g_fade[i].b += len;
+    }
+}
+static void fade_add(LONG a, LONG b, COLORREF to)
 {
     if (b <= a)
         return;
     if (g_nfade == FADE_MAX)
     { /* too many at once: show the oldest one fully */
-        fade_apply(g_fade[0].a, g_fade[0].b, cFg);
+        fade_apply(g_fade[0].a, g_fade[0].b, g_fade[0].to);
         memmove(g_fade, g_fade + 1, (FADE_MAX - 1) * sizeof(Fade));
         g_nfade--;
     }
@@ -130,7 +158,13 @@ static void fade_add(LONG a, LONG b)
     g_fade[g_nfade].b = b;
     g_fade[g_nfade].t0 = GetTickCount();
     g_fade[g_nfade].step = 0;
+    g_fade[g_nfade].to = to;
     g_nfade++;
+    if (!g_fade_timer)
+    { /* here, not in flush_step: a flush_stream() outside the ticks must not leave text in the background colour */
+        SetTimer(hMain, 3, 33, NULL);
+        g_fade_timer = 1;
+    }
 }
 /* advances every fade; returns 1 while any is still running */
 static int fade_tick(void)
@@ -149,7 +183,7 @@ static int fade_tick(void)
             step = FADE_STEPS;
         if (step != f.step)
         {
-            fade_apply(f.a, f.b, step >= FADE_STEPS ? cFg : fade_col(step));
+            fade_apply(f.a, f.b, step >= FADE_STEPS ? f.to : fade_col(step, f.to));
             f.step = step;
         }
         if (step < FADE_STEPS)
@@ -222,7 +256,6 @@ static struct
     int on, box, frame, nl; /* nl: the box text ends with a newline (or is empty) */
     LONG ha, hb, ta, tb, pe;
 } g_lt;
-static int g_gen_live;   /* a generation is streaming (set by start_gen_px, cleared when it ends) */
 static DWORD g_think_t0; /* tick of the running generation's first reasoning text, 0 = none yet */
 static int g_lt_timer;
 static void lt_del(LONG a, LONG b)
@@ -231,6 +264,7 @@ static void lt_del(LONG a, LONG b)
         return;
     SendMessageW(hChat, EM_SETSEL, (WPARAM)a, (LPARAM)b);
     SendMessageW(hChat, EM_REPLACESEL, FALSE, (LPARAM)L"");
+    fade_del(a, b); /* reasoning fading in below moves up */
 }
 static void lt_color(LONG a, LONG b, COLORREF col)
 {
@@ -269,6 +303,7 @@ static void lt_header(void)
     re_add(tm, strlen(tm), cDim, 0, FACE);
     g_lt.hb = re_at;
     re_at = -1;
+    fade_ins(g_lt.ha, g_lt.hb - g_lt.ha); /* the new header pushed the box text down */
     sweep = f % 14 - 3; /* a highlight moves over the word, with a pause between sweeps */
     for (int i = 0; i < 9; i++)
     {
@@ -315,7 +350,8 @@ static void lt_fit(void)
         lt_del(g_lt.tb + want, g_lt.pe);
     g_lt.pe = g_lt.tb + want;
 }
-static void lt_append(const char *s, size_t n)
+/* fade: the text fades in (towards cDim) like the answer does */
+static void lt_append(const char *s, size_t n, int fade)
 {
     LONG was;
     if (!g_lt.on || !g_lt.box)
@@ -345,10 +381,12 @@ static void lt_append(const char *s, size_t n)
         {
             was = g_lt.tb;
             re_at = g_lt.tb;
-            re_add(f.p, f.n, cDim, CFE_ITALIC, FACE);
+            re_add(f.p, f.n, fade ? cBg : cDim, CFE_ITALIC, FACE);
             g_lt.tb = re_at;
             re_at = -1;
             g_lt.pe += g_lt.tb - was;
+            if (fade)
+                fade_add(was, g_lt.tb, cDim);
             lt_fit();
         }
         free(f.p);
@@ -376,7 +414,7 @@ static void lt_begin(const char *text)
     {
         lt_fit();
         if (text && *text)
-            lt_append(text, strlen(text));
+            lt_append(text, strlen(text), 0);
     }
     genPhase = 1;
     if (!g_lt_timer)
@@ -433,7 +471,7 @@ static void flush_stream_n(size_t maxb)
             if (!g_lt.on && genPhase != 2)
                 lt_begin(NULL);
             if (g_lt.on)
-                lt_append(g_pend.p, emit);
+                lt_append(g_pend.p, emit, G.fade && emit < 600);
             else
                 re_add(g_pend.p, emit, cDim, CFE_ITALIC, FACE); /* reasoning after the answer began: rare */
         }
@@ -448,7 +486,7 @@ static void flush_stream_n(size_t maxb)
             re_add(g_pend.p, emit, fade ? cBg : cFg, 0, FACE);
             re_track = 0;
             if (fade)
-                fade_add(re_s, re_e);
+                fade_add(re_s, re_e, cFg);
             sb_add(&g_live, g_pend.p, emit);
             live_commit();
         }
@@ -477,12 +515,28 @@ static UINT flush_interval(void)
                                         : t);
 }
 static double g_rate, g_gap_ms = 300, g_last_arr, g_credit, g_prev_step;
-static double qpc_ms(void)
+/* ---------- word reveal ----------
+   A tick's share of the pending text is moved to a word boundary, so whole words appear: a half word at the end
+   of a line would otherwise sit there and then jump to the next line when the rest of it arrives. */
+#define WC_FWD 24   /* look this far ahead for the end of the word */
+#define WC_LONG 64  /* pending text without any boundary: shorter waits for more, longer is cut anyway */
+static int wc_brk(const char *p, size_t n, size_t i) /* a cut before p[i] falls between words */
 {
-    LARGE_INTEGER f, c;
-    QueryPerformanceFrequency(&f);
-    QueryPerformanceCounter(&c);
-    return (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
+    unsigned char b = (unsigned char)p[i - 1], c = i < n ? (unsigned char)p[i] : 0;
+    return b == ' ' || b == '\n' || b == '\t' || c >= 0xE3; /* CJK / emoji (lead 0xE3+): no spaces, any char */
+}
+static size_t word_cut(const char *p, size_t n, size_t q)
+{
+    size_t i;
+    if (!q || q >= n)
+        return q;
+    for (i = q; i <= n && i <= q + WC_FWD; i++)
+        if (wc_brk(p, n, i))
+            return i;
+    for (i = q - 1; i > 0; i--)
+        if (wc_brk(p, n, i))
+            return i;
+    return n >= WC_LONG ? q : 0;
 }
 /* call whenever new text was added to g_pend: reveal the backlog over about one arrival gap */
 static void pace_arrival(void)
@@ -514,18 +568,16 @@ static void flush_step(void)
         q = g_pend.n;
     if (g_pend.n > 4096 && q < g_pend.n / 4)
         q = g_pend.n / 4; /* never fall far behind */
-    g_credit -= (double)q;
-    if (g_credit < 0 || q >= g_pend.n)
+    q = word_cut(g_pend.p, g_pend.n, q);
+    g_credit -= (double)q; /* below 0 after rounding up to a word end: the next ticks pay it back */
+    if (q >= g_pend.n)
         g_credit = 0;
+    else if (g_credit > (double)g_pend.n)
+        g_credit = (double)g_pend.n; /* held at a half word: no burst when it completes */
     if (q)
         flush_stream_n(q);
     ms = qpc_ms() - t0;
     g_flush_ms = g_flush_ms * 0.8 + ms * 0.2;
-    if (g_nfade && !g_fade_timer)
-    {
-        SetTimer(hMain, 3, iv > 33 ? iv : 33, NULL);
-        g_fade_timer = 1;
-    }
 #ifdef LLAMAC_PROFILE
     {
         wchar_t t[160];
@@ -904,6 +956,7 @@ static void render_all(void)
     { /* another chat, or a full rebuild: start at the bottom, following */
         g_follow = 1;
         k.follow = 1;
+        k.jump = 1;
         k.sel.cpMin = k.sel.cpMax = 0;
     }
     k.frozen = 0; /* redraw is already back on, the repaint follows */

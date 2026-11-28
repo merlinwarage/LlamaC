@@ -16,6 +16,7 @@ typedef struct
     int compact_pct;                         /* compress at this % of the context, 0 = auto */
     int shell;                               /* 1 = offer the run_command tool (runs commands as the user) */
     int fade;                                /* 1 = fade-in animation for streamed text */
+    int smooth;                              /* 1 = the view glides to the bottom while a reply streams */
     char remind[1024];                       /* appended to the latest user message at send time (not stored) */
     char verify[512];                        /* command run after a tool round that changed files */
     char rbud[24];                           /* reasoning budget override (reasoning_budget_tokens), empty = not sent */
@@ -66,6 +67,7 @@ static const Field FIELDS[] = {
     FLD("fswrite", "Allow file write / edit tools", 3, fswrite, NULL, NULL),
     FLD("shell", "Allow shell command tool (NOT sandboxed)", 3, shell, NULL, NULL),
     FLD("fade", "Fade-in animation while streaming", 3, fade, NULL, NULL),
+    FLD("smooth", "Smooth scrolling while streaming", 3, smooth, NULL, NULL),
     FLD("autoappr", "Auto-approve ALL tool calls (unsafe)", 3, autoappr, NULL, NULL),
     FLD("toolmax", "Max tool rounds per message", 0, toolmax, NULL, NULL),
     FLD("temp", "Temperature", 1, temp, "temperature", "temperature"),
@@ -125,6 +127,7 @@ static void cfg_defaults(Cfg *g)
     g->tools_on = 1;
     strcpy(g->toolmax, "25");
     g->fade = 1;
+    g->smooth = 1;
     g->mem_on = 1;
     g->agentsmd = 1;
     g->ctx_limit = 0;

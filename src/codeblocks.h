@@ -63,7 +63,7 @@ static const char *ext_for(const char *lang)
     return "txt";
 }
 
-/* ---------- code blocks: header with Copy / Download links ---------- */
+/* ---------- code blocks: language header, Copy / Download links in a footer bar ---------- */
 typedef struct
 {
     char *text;
@@ -345,19 +345,22 @@ static void code_block(const char *lang, const char *code, size_t n)
     blks[id].lang[23] = 0;
     char *pc = pad_code(code, n, &pn, &w);
     snprintf(hl, sizeof hl, "  %s", lang[0] ? lang : "code");
-    size_t used = strlen(hl) + 6 + 2 + 10, tot = w + 2, gap = tot > used + 2 ? tot - used : 2;
-    char *sp = (char *)malloc(gap + 1);
-    memset(sp, ' ', gap);
-    sp[gap] = 0;
-    re_code_bg(hl, strlen(hl), cDim, CFE_ITALIC, cCodeHdr);
+    /* bars as wide as the padded rows: header = language, footer = Copy / Download, right-aligned (at the end of
+       the block, where the reader is after a long one) */
+    size_t tot = w + 2, hn = strlen(hl), links_w = 6 + 2 + 10, gap = tot > links_w + 2 ? tot - links_w : 2, fill = tot > hn ? tot - hn : 0;
+    char *sp = (char *)malloc((gap > fill ? gap : fill) + 1);
+    memset(sp, ' ', gap > fill ? gap : fill);
+    re_code_bg(hl, hn, cDim, CFE_ITALIC, cCodeHdr);
+    re_code_bg(sp, fill, cDim, 0, cCodeHdr);
+    re_nl();
+    highlight(pc, pn, lang);
+    re_nl();
     re_code_bg(sp, gap, cDim, 0, cCodeHdr);
-    free(sp);
     re_link(" Copy ", id, 0);
     re_code_bg("  ", 2, cDim, 0, cCodeHdr);
     re_link(" Download ", id, 1);
     re_nl();
-    highlight(pc, pn, lang);
-    re_nl();
+    free(sp);
     free(pc);
 }
 static void blk_copy(int b)
