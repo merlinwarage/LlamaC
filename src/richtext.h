@@ -110,14 +110,26 @@ static double qpc_ms(void)
 static int g_sc_on;    /* timer 5 runs */
 static double g_sc_y;  /* glide position, pixels */
 static double g_sc_t;  /* qpc ms of the last step */
+/* the chat's vertical scroll info; 0 (and si zeroed) while the text fits and the scrollbar is hidden: Msftedit
+   then drops WS_VSCROLL but GetScrollInfo keeps returning the last range it had (measured: a long chat followed
+   by a short one still reports the long one's nMax), and gliding to that "bottom" scrolls the text out of view */
+static int chat_si(SCROLLINFO *si)
+{
+    memset(si, 0, sizeof *si);
+    si->cbSize = sizeof *si;
+    si->fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    if (!(GetWindowLongW(hChat, GWL_STYLE) & WS_VSCROLL) || !GetScrollInfo(hChat, SB_VERT, si))
+    {
+        memset(si, 0, sizeof *si);
+        return 0;
+    }
+    return 1;
+}
 static LONG sc_bottom(LONG *page)
 {
     SCROLLINFO si;
     LONG b;
-    memset(&si, 0, sizeof si);
-    si.cbSize = sizeof si;
-    si.fMask = SIF_RANGE | SIF_PAGE;
-    GetScrollInfo(hChat, SB_VERT, &si);
+    chat_si(&si);
     b = si.nMax - (LONG)si.nPage;
     if (page)
         *page = (LONG)si.nPage;
@@ -197,10 +209,8 @@ static int at_bottom(void)
     SCROLLINFO si;
     if (g_sc_on)
         return 1; /* gliding down to the bottom counts as there */
-    memset(&si, 0, sizeof si);
-    si.cbSize = sizeof si;
-    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-    GetScrollInfo(hChat, SB_VERT, &si);
+    if (!chat_si(&si))
+        return 1; /* everything fits */
     return si.nPos + (int)si.nPage >= si.nMax - 8;
 }
 static void keep_begin(ScrollKeep *k)
