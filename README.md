@@ -10,8 +10,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
 ![Version: 3.5.0](https://img.shields.io/badge/version-4.0.0-lightgrey)
 
 <p align="center">
-  <img src="docs/main.png" alt="LlamaC chat window" width="49%">
-  <img src="docs/settings.png" alt="LlamaC settings window" width="49%"> <img src="docs/tools.png" alt="LlamaC settings window" width="49%">
+  <img src="docs/main.png" alt="LlamaC chat window" width="49%"> <img src="docs/settings.png" alt="LlamaC settings window" width="49%"> <img src="docs/tools.png" alt="LlamaC settings window" width="49%"> <img src="docs/skills.png" alt="LlamaC settings window" width="49%">
 </p>
 
 ## Contents
