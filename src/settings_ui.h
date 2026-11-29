@@ -342,6 +342,10 @@ static const SItem SLAY_L[] = {
     {"kvslot", NULL, "Saves the server's KV cache when you switch chats and restores it when you come back, so a long chat is not processed again (seconds instead of minutes). Start llama-server with --slot-save-path <folder>. Uses slot 0.", 0},
     {"kvdir", "KV slot folder", "Optional: the server's --slot-save-path folder when llama-server runs on this PC: a full path such as I:\\AI\\llama-server\\slot-save, or one relative to the folder of llamac.exe such as llama-server\\slot-save. Then a chat's file is checked before restoring, deleted with the chat, and old files are removed above the limit. Only llamac-*.bin files are deleted.", 0},
     {"kvmax", "KV folder limit (GB)", "Most space the saved KV caches (llamac-*.bin) may use in the KV slot folder; the oldest are deleted first. A 27B model needs about 0.5-1 GB per chat. 0 = no limit.", 0},
+    {"#", "Knowledge folder", NULL, 0},
+    {"kb", NULL, "When you send a message, the knowledge folder is searched for passages that match it (by its words, no model needed; accents and word endings do not matter) and the best ones are attached to the message, shown as 'knowledge: file, line'. Works with any model. Nothing is attached when nothing matches well. Messages starting with / are not searched.", 0},
+    {"kbdir", "Knowledge folder", "Folder with your documents: PDF, DOCX, XLSX and any text file, subfolders included (hidden files and dot folders are skipped). Indexed in the background at start, after Settings, and at most once a minute when you send; the extracted text is cached in data\\kb, so only new and changed files are read again. A relative path starts at the folder of llamac.exe.", 0},
+    {"kbtop", "Passages per message", "Most passages attached to one message, each about 1200 characters (roughly 300 tokens). Fewer = less context used. 0 = 4, at most 12.", 0},
     {NULL, NULL, NULL, 0}};
 static const SItem SLAY_R[] = {
     {"#", "Sampling  -  empty = server value", NULL, 0},
@@ -405,11 +409,126 @@ static void tip_add(HWND tt, HWND ctl, const char *tip)
     free(w); /* the tooltip keeps its own copy */
 }
 
+/* ---------- the scrolling page ----------
+   The fields sit on a child window (class LCSetPage) that scrolls when they are taller than the dialog may be (80%
+   of the work area); the Reset / OK / Cancel row stays below it. The page passes the messages of its controls on
+   to the dialog (SetProc), so they work as before. */
+static HWND hSetPage;
+static int setScrollY, setContentH, setPageH, setWheel;
+static void setpage_scroll_to(int y)
+{
+    int max = setContentH - setPageH;
+    SCROLLINFO si;
+    if (max < 0)
+        max = 0;
+    if (y > max)
+        y = max;
+    if (y < 0)
+        y = 0;
+    if (y == setScrollY || !hSetPage)
+        return;
+    ScrollWindowEx(hSetPage, 0, setScrollY - y, NULL, NULL, NULL, NULL, SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE);
+    setScrollY = y;
+    memset(&si, 0, sizeof si);
+    si.cbSize = sizeof si;
+    si.fMask = SIF_POS;
+    si.nPos = y;
+    SetScrollInfo(hSetPage, SB_VERT, &si, TRUE);
+}
+/* a control that got the focus (Tab) is scrolled into view */
+static void setpage_show(HWND f)
+{
+    RECT rc;
+    if (!f || !hSetPage || setContentH <= setPageH || !IsChild(hSetPage, f))
+        return;
+    while (GetParent(f) && GetParent(f) != hSetPage)
+        f = GetParent(f); /* the edit inside a combo box: the combo */
+    GetWindowRect(f, &rc);
+    MapWindowPoints(NULL, hSetPage, (POINT *)&rc, 2);
+    if (rc.top < 8)
+        setpage_scroll_to(setScrollY + rc.top - 8);
+    else if (rc.bottom > setPageH - 8)
+        setpage_scroll_to(setScrollY + rc.bottom - setPageH + 8);
+}
+static void setpage_wheel(WPARAM w)
+{
+    setWheel += GET_WHEEL_DELTA_WPARAM(w);
+    if (setWheel / WHEEL_DELTA)
+    { /* 3 rows per notch; touchpads send smaller steps, which add up */
+        setpage_scroll_to(setScrollY - setWheel / WHEEL_DELTA * 90);
+        setWheel %= WHEEL_DELTA;
+    }
+}
+static LRESULT CALLBACK SetPageProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m)
+    {
+    case WM_ERASEBKGND:
+    {
+        RECT r;
+        GetClientRect(h, &r);
+        FillRect((HDC)w, &r, hbrPanel);
+        return 1;
+    }
+    case WM_COMMAND:
+    case WM_NOTIFY:
+    case WM_DRAWITEM:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        return SendMessageW(GetParent(h), m, w, l);
+    case WM_MOUSEWHEEL:
+        setpage_wheel(w);
+        return 0;
+    case WM_VSCROLL:
+    {
+        SCROLLINFO si;
+        int y = setScrollY;
+        memset(&si, 0, sizeof si);
+        si.cbSize = sizeof si;
+        si.fMask = SIF_TRACKPOS;
+        GetScrollInfo(h, SB_VERT, &si);
+        switch (LOWORD(w))
+        {
+        case SB_LINEUP:
+            y -= 40;
+            break;
+        case SB_LINEDOWN:
+            y += 40;
+            break;
+        case SB_PAGEUP:
+            y -= setPageH - 40;
+            break;
+        case SB_PAGEDOWN:
+            y += setPageH - 40;
+            break;
+        case SB_THUMBTRACK:
+        case SB_THUMBPOSITION:
+            y = si.nTrackPos;
+            break;
+        case SB_TOP:
+            y = 0;
+            break;
+        case SB_BOTTOM:
+            y = setContentH;
+            break;
+        }
+        setpage_scroll_to(y);
+        return 0;
+    }
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 static void cp_apply(void); /* copilot.h */
 static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m)
     {
+    case WM_MOUSEWHEEL: /* over the button row: the page scrolls */
+        setpage_wheel(w);
+        return 0;
     case WM_ERASEBKGND:
     {
         RECT r;
@@ -431,7 +550,7 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
     {
         DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)l;
         UINT oid = d->CtlID;
-        if (oid == IDC_MCPEDIT || oid == IDC_MCPRELOAD || oid == IDC_SYSSAVE || oid == IDC_SYSDEL || oid == IDC_BROWSE_FS || oid == IDC_BROWSE_KV || oid == IDC_TOOLSDLG)
+        if (oid == IDC_MCPEDIT || oid == IDC_MCPRELOAD || oid == IDC_SYSSAVE || oid == IDC_SYSDEL || oid == IDC_BROWSE_FS || oid == IDC_BROWSE_KV || oid == IDC_BROWSE_KB || oid == IDC_TOOLSDLG)
             d->CtlID = IDC_RESET; /* same look as the Reset button */
         draw_btn(d);
         d->CtlID = oid;
@@ -459,9 +578,9 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 on = SendMessageW(setCtl[fo], BM_GETCHECK, 0, 0) == BST_CHECKED;
             tools_dialog(h, s_tooloff, sizeof s_tooloff, set, on);
         }
-        else if (LOWORD(w) == IDC_BROWSE_FS || LOWORD(w) == IDC_BROWSE_KV)
+        else if (LOWORD(w) == IDC_BROWSE_FS || LOWORD(w) == IDC_BROWSE_KV || LOWORD(w) == IDC_BROWSE_KB)
         {
-            int fi = fidx(LOWORD(w) == IDC_BROWSE_FS ? "fsroot" : "kvdir");
+            int bw = LOWORD(w), fi = fidx(bw == IDC_BROWSE_FS ? "fsroot" : bw == IDC_BROWSE_KV ? "kvdir" : "kbdir");
             if (fi >= 0 && setCtl[fi])
             {
                 char *cv = get_text(setCtl[fi]);
@@ -484,7 +603,7 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     free(wc);
                 }
                 free(cv);
-                if (pick_folder(h, LOWORD(w) == IDC_BROWSE_FS ? L"Root folder for the file tools" : L"KV slot folder (llama-server --slot-save-path)", path, MAX_PATH))
+                if (pick_folder(h, bw == IDC_BROWSE_FS ? L"Root folder for the file tools" : bw == IDC_BROWSE_KV ? L"KV slot folder (llama-server --slot-save-path)" : L"Knowledge folder (documents to search when you send a message)", path, MAX_PATH))
                     SetWindowTextW(setCtl[fi], path);
             }
         }
@@ -535,10 +654,12 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             }
             path_clean(G.fsroot);
             path_clean(G.kvdir);
+            path_clean(G.kbdir);
             snprintf(G.tooloff, sizeof G.tooloff, "%s", s_tooloff);
             snprintf(G.skillon, sizeof G.skillon, "%s", s_skillon);
             cfg_save();
             tools_apply_settings();
+            kb_settings_apply(); /* knowledge folder: index it now, or drop the index when it was switched off */
             cp_apply(); /* copilot mode: tray icon and hotkey on / off */
             layout(); /* the MCP and Tools buttons in the input box come and go with "Enable tools" */
             mcp_btn_update();
@@ -559,6 +680,7 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_DESTROY:
         sysp_free();
         hSysEdit = hSysCombo = NULL;
+        hSetPage = NULL;
         setDone = 1;
         return 0;
     }
@@ -576,6 +698,9 @@ static void show_settings(void)
         wc.hInstance = GetModuleHandleW(NULL);
         wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
         wc.lpszClassName = L"LCSet";
+        RegisterClassExW(&wc);
+        wc.lpfnWndProc = SetPageProc;
+        wc.lpszClassName = L"LCSetPage";
         RegisterClassExW(&wc);
         reg = 1;
     }
@@ -616,14 +741,57 @@ static void show_settings(void)
             y += rowH;
         colH[c] = y;
     }
-    int CW = colW * 2 + 50, CH = top + (colH[0] > colH[1] ? colH[0] : colH[1]) + 70;
-    RECT wr = {0, 0, CW, CH};
+    /* the fields scroll on a page taller than 700 px or 80% of the work area; the button row stays below */
+    int CW = colW * 2 + 50, CH, sbw = 0, x, yw;
+    RECT wr = {0, 0, 100, 100}, r;
     DWORD st = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    MONITORINFO mi;
     AdjustWindowRectEx(&wr, st, FALSE, WS_EX_DLGMODALFRAME);
-    RECT r;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    GetMonitorInfoW(MonitorFromWindow(hMain, MONITOR_DEFAULTTONEAREST), &mi);
+    setContentH = top + (colH[0] > colH[1] ? colH[0] : colH[1]) + 10;
+    setPageH = (mi.rcWork.bottom - mi.rcWork.top) * 8 / 10 - (wr.bottom - wr.top - 100) - 60; /* - frame - button row */
+    if (setPageH > 700)
+        setPageH = 700; /* a compact dialog even on a tall screen */
+    if (setPageH < 200)
+        setPageH = 200;
+    if (setContentH <= setPageH)
+        setPageH = setContentH;
+    else
+        sbw = GetSystemMetrics(SM_CXVSCROLL);
+    CW += sbw;
+    CH = setPageH + 60;
+    setScrollY = setWheel = 0;
+    SetRect(&wr, 0, 0, CW, CH);
+    AdjustWindowRectEx(&wr, st, FALSE, WS_EX_DLGMODALFRAME);
     GetWindowRect(hMain, &r);
-    hSet = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LCSet", L"Settings", st, r.left + 60, r.top + 40, wr.right - wr.left, wr.bottom - wr.top, hMain, NULL, GetModuleHandleW(NULL), NULL);
+    x = r.left + 60;
+    yw = r.top + 40;
+    if (yw + (wr.bottom - wr.top) > mi.rcWork.bottom)
+        yw = mi.rcWork.bottom - (wr.bottom - wr.top);
+    if (yw < mi.rcWork.top)
+        yw = mi.rcWork.top;
+    if (x + (wr.right - wr.left) > mi.rcWork.right)
+        x = mi.rcWork.right - (wr.right - wr.left);
+    if (x < mi.rcWork.left)
+        x = mi.rcWork.left;
+    hSet = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LCSet", L"Settings", st, x, yw, wr.right - wr.left, wr.bottom - wr.top, hMain, NULL, GetModuleHandleW(NULL), NULL);
     apply_frame(hSet);
+    HWND pg = hSetPage = CreateWindowExW(WS_EX_CONTROLPARENT, L"LCSetPage", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | (sbw ? WS_VSCROLL : 0),
+                                         0, 0, CW, setPageH, hSet, NULL, GetModuleHandleW(NULL), NULL);
+    if (sbw)
+    {
+        SCROLLINFO si;
+        memset(&si, 0, sizeof si);
+        si.cbSize = sizeof si;
+        si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+        si.nMax = setContentH - 1;
+        si.nPage = (UINT)setPageH;
+        SetScrollInfo(pg, SB_VERT, &si, TRUE);
+        if (G.dark)
+            SetWindowTheme(pg, L"DarkMode_Explorer", NULL);
+    }
     nSetHdr = 0;
     memset(setCtl, 0, sizeof setCtl);
     /* tooltips: hover a label or its control for the explanation */
@@ -648,7 +816,7 @@ static void show_settings(void)
             if (it->key[0] == '#')
             { /* section header */
                 wchar_t *wt = w_from(it->label);
-                HWND hh = CreateWindowExW(0, L"STATIC", wt, WS_CHILD | WS_VISIBLE | SS_NOPREFIX, x0, y + 8, colW, 22, hSet, NULL, NULL, NULL);
+                HWND hh = CreateWindowExW(0, L"STATIC", wt, WS_CHILD | WS_VISIBLE | SS_NOPREFIX, x0, y + 8, colW, 22, pg, NULL, NULL, NULL);
                 free(wt);
                 SendMessageW(hh, WM_SETFONT, (WPARAM)hFontB, TRUE);
                 if (nSetHdr < (int)(sizeof setHdr / sizeof setHdr[0]))
@@ -658,7 +826,7 @@ static void show_settings(void)
             }
             if (!strcmp(it->key, "!mcp"))
             { /* MCP server buttons, part of the Tools section */
-                HWND be = mkbtn(hSet, L"Edit MCP servers...", IDC_MCPEDIT), br = mkbtn(hSet, L"Reload MCP", IDC_MCPRELOAD), btd = mkbtn(hSet, L"Built-in tools...", IDC_TOOLSDLG);
+                HWND be = mkbtn(pg, L"Edit MCP servers...", IDC_MCPEDIT), br = mkbtn(pg, L"Reload MCP", IDC_MCPRELOAD), btd = mkbtn(pg, L"Built-in tools...", IDC_TOOLSDLG);
                 MoveWindow(btd, x0 + 300, y + 2, 140, 28, FALSE);
                 tip_add(tt, btd, "Switch single built-in tools off (or on) to save tokens and avoid needless tool calls. Also stored in a profile when you Save it.");
                 MoveWindow(be, x0, y + 2, 170, 28, FALSE);
@@ -681,7 +849,7 @@ static void show_settings(void)
             }
             if (f->kind == 3)
             {
-                setCtl[fi] = CreateWindowExW(0, L"BUTTON", lb, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, x, y, w - 10, 24, hSet, NULL, NULL, NULL);
+                setCtl[fi] = CreateWindowExW(0, L"BUTTON", lb, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, x, y, w - 10, 24, pg, NULL, NULL, NULL);
                 SetWindowTheme(setCtl[fi], L"", L"");
                 SendMessageW(setCtl[fi], BM_SETCHECK, *(int *)((char *)&G + f->off) ? BST_CHECKED : BST_UNCHECKED, 0);
                 tip_add(tt, setCtl[fi], it->tip);
@@ -689,7 +857,7 @@ static void show_settings(void)
             else
             {
                 int isSys = !strcmp(f->key, "sys");
-                HWND hl = CreateWindowExW(0, L"STATIC", lb, WS_CHILD | WS_VISIBLE | SS_NOPREFIX | SS_NOTIFY, x, y + 4, lw - 4, 20, hSet, NULL, NULL, NULL);
+                HWND hl = CreateWindowExW(0, L"STATIC", lb, WS_CHILD | WS_VISIBLE | SS_NOPREFIX | SS_NOTIFY, x, y + 4, lw - 4, 20, pg, NULL, NULL, NULL);
                 SB v = {0};
                 if (f->kind <= 1)
                     sb_puts(&v, (const char *)&G + f->off); /* real text, not the file's escaped form */
@@ -702,18 +870,18 @@ static void show_settings(void)
                     const int fw = w - lw - 10, bw1 = 54, bw2 = 62, cw = fw - bw1 - bw2 - 8;
                     hSysCombo = CreateWindowExW(0, L"COMBOBOX", L"",
                                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN | CBS_AUTOHSCROLL,
-                                                x + lw, y, cw, 240, hSet, (HMENU)(INT_PTR)IDC_SYSLIST, NULL, NULL);
+                                                x + lw, y, cw, 240, pg, (HMENU)(INT_PTR)IDC_SYSLIST, NULL, NULL);
                     SetWindowTheme(hSysCombo, G.dark ? L"DarkMode_CFD" : L"CFD", NULL);
                     SendMessageW(hSysCombo, CB_LIMITTEXT, (WPARAM)(sizeof G.sysname - 1), 0);
                     SendMessageW(hSysCombo, CB_SETCUEBANNER, 0, (LPARAM)L"Saved prompts / new name");
                     sysp_fill_combo(G.sysname);
-                    HWND bs = mkbtn(hSet, L"Save", IDC_SYSSAVE), bd = mkbtn(hSet, L"Delete", IDC_SYSDEL);
+                    HWND bs = mkbtn(pg, L"Save", IDC_SYSSAVE), bd = mkbtn(pg, L"Delete", IDC_SYSDEL);
                     MoveWindow(bs, x + lw + cw + 4, y, bw1, 26, FALSE);
                     MoveWindow(bd, x + lw + cw + 8 + bw1, y, bw2, 26, FALSE);
                     tip_add(tt, hSysCombo, "Pick a saved prompt, or type a new name and press Save to store the text below under it.");
                     hSysEdit = setCtl[fi] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wv,
                                                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
-                                                            x + lw, y + sysRow, fw, 24 + sysExtra, hSet, NULL, NULL, NULL);
+                                                            x + lw, y + sysRow, fw, 24 + sysExtra, pg, NULL, NULL, NULL);
                     SendMessageW(setCtl[fi], EM_SETLIMITTEXT, (WPARAM)(sizeof G.sys - 1), 0);
                     SendMessageW(setCtl[fi], EM_SETCUEBANNER, TRUE, (LPARAM)L"Instructions sent to the model at the start of every chat");
                     y += sysRow + sysExtra;
@@ -721,24 +889,24 @@ static void show_settings(void)
                 else if (!strcmp(f->key, "toolset"))
                 {
                     setCtl[fi] = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                                 x + lw, y, w - lw - 10, 200, hSet, (HMENU)(INT_PTR)IDC_TOOLSET, NULL, NULL);
+                                                 x + lw, y, w - lw - 10, 200, pg, (HMENU)(INT_PTR)IDC_TOOLSET, NULL, NULL);
                     SetWindowTheme(setCtl[fi], G.dark ? L"DarkMode_CFD" : L"CFD", NULL);
                     SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"All tools");
                     SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"Chat: date, memory, guides, MCP");
                     SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"None");
                     SendMessageW(setCtl[fi], CB_SETCURSEL, (WPARAM)G.toolset, 0);
                 }
-                else if (!strcmp(f->key, "fsroot") || !strcmp(f->key, "kvdir"))
+                else if (!strcmp(f->key, "fsroot") || !strcmp(f->key, "kvdir") || !strcmp(f->key, "kbdir"))
                 { /* folder: edit box + "..." button that opens the folder picker */
-                    int bid = !strcmp(f->key, "fsroot") ? IDC_BROWSE_FS : IDC_BROWSE_KV;
+                    int bid = !strcmp(f->key, "fsroot") ? IDC_BROWSE_FS : !strcmp(f->key, "kvdir") ? IDC_BROWSE_KV : IDC_BROWSE_KB;
                     HWND bb;
-                    setCtl[fi] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wv, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, x + lw, y, w - lw - 10 - 40, 24, hSet, NULL, NULL, NULL);
-                    bb = mkbtn(hSet, L"...", bid);
+                    setCtl[fi] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wv, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, x + lw, y, w - lw - 10 - 40, 24, pg, NULL, NULL, NULL);
+                    bb = mkbtn(pg, L"...", bid);
                     MoveWindow(bb, x + w - 10 - 36, y, 36, 24, FALSE);
                     tip_add(tt, bb, "Choose the folder");
                 }
                 else
-                    setCtl[fi] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wv, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, x + lw, y, w - lw - 10, 24, hSet, NULL, NULL, NULL);
+                    setCtl[fi] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wv, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, x + lw, y, w - lw - 10, 24, pg, NULL, NULL, NULL);
                 if (f->kind == 1)
                 {
                     char cue[80];
@@ -766,17 +934,21 @@ static void show_settings(void)
     mkbtn(hSet, L"Reset sampling", IDC_RESET);
     mkbtn(hSet, L"OK", IDOK);
     mkbtn(hSet, L"Cancel", IDCANCEL);
-    MoveWindow(GetDlgItem(hSet, IDC_RESET), 20, CH - 52, 150, 34, TRUE);
-    MoveWindow(GetDlgItem(hSet, IDOK), CW - 190, CH - 52, 80, 34, TRUE);
-    MoveWindow(GetDlgItem(hSet, IDCANCEL), CW - 100, CH - 52, 80, 34, TRUE);
+    MoveWindow(GetDlgItem(hSet, IDC_RESET), 20, CH - 47, 150, 34, TRUE);
+    MoveWindow(GetDlgItem(hSet, IDOK), CW - 190, CH - 47, 80, 34, TRUE);
+    MoveWindow(GetDlgItem(hSet, IDCANCEL), CW - 100, CH - 47, 80, 34, TRUE);
     tip_add(tt, GetDlgItem(hSet, IDC_RESET), "Clear all sampling overrides, so every value comes from llama-server again. Takes effect with OK.");
     for (HWND c = GetWindow(hSet, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
+        if (!is_set_hdr(c))
+            SendMessageW(c, WM_SETFONT, (WPARAM)hFont, TRUE);
+    for (HWND c = GetWindow(pg, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
         if (!is_set_hdr(c))
             SendMessageW(c, WM_SETFONT, (WPARAM)hFont, TRUE);
     setDone = 0;
     EnableWindow(hMain, FALSE);
     ShowWindow(hSet, SW_SHOW);
     MSG msg;
+    HWND lastFocus = NULL;
     while (!setDone && GetMessageW(&msg, NULL, 0, 0) > 0)
     {
         if (!IsDialogMessageW(hSet, &msg))
@@ -784,6 +956,8 @@ static void show_settings(void)
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if (!setDone && GetFocus() != lastFocus)
+            setpage_show(lastFocus = GetFocus()); /* Tab to a field below the visible part: scroll it in */
     }
     EnableWindow(hMain, TRUE);
     SetForegroundWindow(hMain);

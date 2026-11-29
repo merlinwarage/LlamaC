@@ -407,6 +407,7 @@ static void act_queue(void)
 }
 static void do_send(void);
 static int skill_attach(Node *u, const char *text); /* skills.h: "/name" attaches a skill */
+static int kb_attach(Conv *c, int u, const char *text); /* kb_ui.h: matching passages of the knowledge folder */
 /* called whenever the app becomes idle */
 static void queue_flush(void)
 {
@@ -466,6 +467,7 @@ static void do_send(void)
     for (int i = 0; i < npend; i++)
         att_add(&cur->n[u], pend[i].kind, pend[i].name, pend[i].data, pend[i].mime);
     skill_attach(&cur->n[u], t);
+    kb_attach(cur, u, t);
     if (!strcmp(cur->name, "New chat"))
     {
         const char *src = *t ? t : (npend ? pend[0].name : "Chat");

@@ -94,12 +94,14 @@ enum
     IDC_CP_NEW,
     IDC_CP_OPEN,
     IDC_CP_HIDE,
-    IDC_SKILLSBTN /* 153: the Skills button in the input box */
+    IDC_SKILLSBTN, /* 153: the Skills button in the input box */
+    IDC_BROWSE_KB  /* 154: Settings, "..." of the knowledge folder */
 };
 #define WM_APP_MSG (WM_APP + 1)
 #define WM_APP_INIT (WM_APP + 2)
 /* WM_APP + 3 = WM_APP_ASK (tools_extra.h) */
 #define WM_APP_TRAY (WM_APP + 4) /* tray icon callback (copilot mode) */
+#define WM_APP_KB (WM_APP + 5)   /* knowledge folder scan: lParam = status text (malloc'd), kb_ui.h */
 
 typedef struct
 {

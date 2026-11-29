@@ -7,7 +7,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
 ![Language: C](https://img.shields.io/badge/language-C-blue)
 ![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen)
-![Version: 3.5.0](https://img.shields.io/badge/version-3.5.0-lightgrey)
+![Version: 3.5.0](https://img.shields.io/badge/version-4.0.0-lightgrey)
 
 <p align="center">
   <img src="docs/main.png" alt="LlamaC chat window" width="49%">
@@ -36,6 +36,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
         - [AGENTS.md](#agentsmd)
         - [MCP servers](#mcp-servers)
     - [Long-term memory](#long-term-memory)
+    - [Knowledge folder](#knowledge-folder)
     - [Context compression](#context-compression)
     - [Getting the most from small models](#getting-the-most-from-small-models)
         - [KV cache per chat](#kv-cache-per-chat)
@@ -54,6 +55,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
 ### Chat experience
 
 - **Streaming chat** over llama-server's OpenAI-compatible API, with live token streaming and generation speed stats.
+- **Smooth output.** Text appears a whole word at a time and fades in (the reasoning in the Thinking block too), and the view glides down as lines are added instead of jumping a line at a time. The fade-in and the gliding can be switched off under **Settings > Display**.
 - **Branching conversations.** Regenerate or edit a message and flip between alternatives (`‹ 1 / 2 ›`).
 - **Edit a reply and continue.** Correct the model's answer and let it go on from your text, as a new branch. This also continues a reply that hit the token limit.
 - **Message queue.** Press Enter while the model is working, and the message is sent when the reply is complete.
@@ -68,6 +70,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
 
 - **Tool calling.** Built-in file tools and MCP servers (stdio and HTTP), with a per-call approval dialog. See [Tools](#tools-file-access-and-mcp).
 - **Long-term memory.** Facts the model saves are stored locally and injected into every chat. See [Memory](#long-term-memory).
+- **Knowledge folder.** Point LlamaC at a folder of documents; passages that match your message are attached to it automatically. No embedding model, works with any model. See [Knowledge folder](#knowledge-folder).
 - **Context management for small models.** Old tool results are shortened before anything is summarized, every request is fitted into the context, and a gauge shows how full it is. See [Context compression](#context-compression) and [Getting the most from small models](#getting-the-most-from-small-models).
 - **File checkpoints.** Files changed by tools are saved first. Going back to an earlier message can restore them.
 - **Tool and MCP switches.** The **Tools** and **MCP** buttons in the input box switch single built-in tools and whole MCP servers on or off, with the token cost of each tool shown.
@@ -77,7 +80,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
 
 ### Rendering and attachments
 
-- **Rich rendering** in a native RichEdit control: Markdown (headings, lists, quotes, tables, inline code), syntax-highlighted code blocks with **Copy** and **Download** buttons. Long code lines wrap inside the block.
+- **Rich rendering** in a native RichEdit control: Markdown (headings, lists, quotes, tables, inline code), syntax-highlighted code blocks with **Copy** and **Download** buttons in a bar at the bottom of the block (no scrolling back up after a long one). Long code lines wrap inside the block.
 - **Clickable links.** `[text](url)` links and bare `http(s)://` URLs open in your default browser. Only `http`, `https` and `mailto` links are opened.
 - **Attachments.** Images, audio (`.mp3`, `.wav`), text files and **PDF / DOCX / XLSX** (attached as their text), via the button, drag and drop onto the window, the input box or the chat view, a long paste that becomes an attachment, or **Ctrl+V of a screenshot or of files copied in Explorer**. While attachments are waiting, the **+** button lists them, so you can remove one or all before sending.
 - **Documents.** PDF, DOCX and XLSX are read as text, by the file tools and as attachments, with no other software installed.
@@ -102,7 +105,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
 
 ## Settings
 
-Settings are grouped into sections: **Connection**, **Chat template & profiles**, **Context & compression**, **Sampling**, **Tools & memory** and **Display**. Hover any label or field for an explanation of what it does and what an empty value or `0` means. Folder fields (root folder, KV slot folder) have a **...** button that opens a folder picker.
+Settings are grouped into sections: **Connection**, **Chat template & profiles**, **Context & compression**, **Knowledge folder**, **Sampling**, **Tools & memory** and **Display**. Hover any label or field for an explanation of what it does and what an empty value or `0` means. Folder fields (root folder, KV slot folder, knowledge folder) have a **...** button that opens a folder picker. The fields scroll when they are taller than 700 px (or 80% of the screen); **Reset sampling**, **OK** and **Cancel** stay below them.
 
 Sampling fields left empty are not sent, so llama-server's own values apply. The grey hint in each box shows the server value. **Reset sampling** clears all sampling overrides.
 
@@ -278,6 +281,19 @@ llamac keeps a small local memory so the model remembers you across chats.
 - Tools: `memory_save` (also updates duplicates), `memory_search`, `memory_list`, `memory_delete`. Save, search and list run without asking, and delete asks first.
 - Toggle it with **Long-term memory** in Settings. You can review or edit `memory.json` in any editor.
 
+## Knowledge folder
+
+Set a folder under **Settings > Knowledge folder** (**Use the knowledge folder** is on by default). When you send a message, llamac searches the folder's documents for passages that match it and attaches the best ones to the message, shown as `knowledge: file, line` under it. No embedding model or second server is needed, so it works with any model, also one without tool support.
+
+- **What is read:** PDF, DOCX and XLSX (as text, like attachments) and any other non-binary file, in all subfolders. Hidden files, folders starting with a dot, `node_modules`, Office lock files (`~$...`), files over 50 MB and files beyond the first 20,000 are skipped.
+- **Indexing** runs in the background: at start, after **OK** in Settings, and at most once a minute when you send (files added since then count from the next message on). The extracted text is cached in `data\kb\`, so only new and changed files are read again. The status bar shows the progress and the result.
+- **Matching** is by words, with no model: both sides are lower-cased and Latin accents removed, and words are compared by their three-letter pieces, so other word forms (Hungarian suffixes), missing accents and small typos still match. A passage is attached only when it contains enough of the message's words that occur in the folder, including at least one that is not common there; question words that are in no document ("how many", "hány") do not count against it. Common English and Hungarian words are ignored. Nothing is attached when nothing matches well.
+- **Follow-ups:** a short message that refers back ("what if that fails?", "és ha nem megy?": up to 12 words, one of them a word such as _it, that, this, then, and, ez, az, akkor, és, még_) and finds nothing by itself is searched again together with your previous message. Passages already attached earlier in the conversation are not attached again.
+- **Passages per message** (default 4, at most 12): each is about 1200 characters, roughly 300 tokens, cut at paragraphs and headings; the heading above a passage is included.
+- Passages are stored with the message, so a regenerate sends the same text and the server's prompt cache stays valid. Messages starting with `/` (skills) are not searched.
+- The search scans the cached text on every send: about 8 ms per MB of text, and memory about the size of the text.
+- It matches words, not meaning: "vacation" does not find a document that only says "annual leave".
+
 ## Context compression
 
 With **Auto-compress when context is low** ticked, llamac keeps long chats within the server's context window.
@@ -385,17 +401,18 @@ src/
   textops.h         text helpers: edits, diff, log folding, BM25, symbol patterns
   inflate.h         DEFLATE decoder for ZIP and PDF streams
   docs.h            text from PDF, DOCX and XLSX
+  kb.h              knowledge folder: chunking, trigram search, follow-up detection
   tools_core.h      JSON dump, streamed tool_calls accumulator, UTF-8 sanitiser
   request.h         request body and /apply-template builders
   chat_io.h         WebUI-compatible import/export
   win_base.h        Windows includes, control IDs, global state
   win_util.h        UTF-8/16, file I/O, base64
   theme.h           colours, DWM frame, owner-drawn controls
-  richtext.h        RichEdit output primitives
+  richtext.h        RichEdit output primitives, scroll keeping, smooth follow (glide)
   highlight.h       syntax highlighter
-  codeblocks.h      code blocks, Copy/Download links
+  codeblocks.h      code blocks, Copy/Download links (footer bar)
   markdown.h        Markdown renderer
-  render.h          thinking and tool-result blocks, streaming, render_all
+  render.h          thinking and tool-result blocks, streaming (word reveal, fade), render_all
   storage.h         data directory, persistence
   conv_list.h       sidebar list and search
   attachments.h     attachment loading, the + button's attachment menu
@@ -412,6 +429,7 @@ src/
   tools_extra.h     system_info, update_plan, ask_user, screenshot
   tools_dlg.h       Built-in tools dialog (shared check-list window)
   skills.h          Agent Skills: discovery, use_skill tool, Skills dialog, /name
+  kb_ui.h           knowledge folder: indexing thread, text cache, passages attached on send
   settings_ui.h     settings dialog and profiles
   copilot.h         copilot mode: tray icon, global hotkey, floating panel
   main_window.h     window procedure, layout, context gauge, WinMain
@@ -423,10 +441,12 @@ tests/
   textops_tests.c   whitespace-tolerant edit, log folding, diff, BM25
   request_tests.c   request building: stubs, reminder, fitting, logprobs, prefill, tool images
   docs_tests.c      inflate, PDF / DOCX / XLSX text (fixtures from make_doc_fixtures.py)
+  skills_tests.c    SKILL.md front matter
+  kb_tests.c        knowledge folder: folding, chunking, search, follow-ups (optional timing run over files)
   make_doc_fixtures.py  writes the test documents (Python standard library only)
 ```
 
-The portable modules (`util`, `json`, `config`, `chat_tree`, `regex`, `textops`, `inflate`, `docs`, `tools_core`, `request`, `chat_io`) use no Windows APIs. The tests build with `cl /nologo /W3 /utf-8 tests\textops_tests.c` (likewise `request_tests.c` and `docs_tests.c`) and need no Windows UI. `docs_tests` needs `python tests\make_doc_fixtures.py <folder>` first. It also checks `<folder>\browser.pdf` if present, a page printed with `msedge --headless --print-to-pdf`.
+The portable modules (`util`, `json`, `config`, `chat_tree`, `regex`, `textops`, `inflate`, `docs`, `kb`, `tools_core`, `request`, `chat_io`) use no Windows APIs. The tests build with `cl /nologo /W3 /utf-8 tests\textops_tests.c` (likewise `request_tests.c`, `docs_tests.c`, `skills_tests.c` and `kb_tests.c`) and need no Windows UI. `kb_tests.exe file...` also times a search over the given files. `docs_tests` needs `python tests\make_doc_fixtures.py <folder>` first. It also checks `<folder>\browser.pdf` if present, a page printed with `msedge --headless --print-to-pdf`.
 
 For developers: building with `/DLLAMAC_TOOLTEST` adds `llamac.exe --tool <name> <args.json> <out.txt>`. It runs one built-in tool with the saved settings, without approval dialogs, and writes the result to a file. Release builds do not contain it.
 
@@ -455,6 +475,7 @@ Only parameters you set in the client are included in the request. When tools ar
 - The **Verify command** runs without asking after file changes, because you typed it yourself. Choose it with care.
 - With a **KV slot folder** set, llamac deletes files in that folder, but only ones named `llamac-*.bin`.
 - File checkpoints (`data\checkpoints\`) keep earlier versions of changed files. Delete a chat to remove its checkpoints.
+- With a **knowledge folder**, passages of its documents are sent to the server with your messages and saved in the chat files, and their extracted text is cached in `data\kb\`. Choose a folder whose contents may go to that server.
 
 ## Limitations
 
@@ -465,6 +486,7 @@ Only parameters you set in the client are included in the request. When tools ar
 - Token confidence works only in requests without tools (a llama-server restriction).
 - Attachments are limited to 100 MB per file.
 - Markdown rendering is a lightweight subset, not a full CommonMark implementation.
+- The knowledge folder matches words, not meaning, and recognises a follow-up only by words such as _it_ or _that_; a follow-up without one ("Part-timers?") is searched on its own.
 
 ## Contributing
 

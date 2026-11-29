@@ -1,0 +1,599 @@
+/* kb.h - knowledge folder: text folding, chunking and trigram search (portable, no Windows APIs)
+   The documents of the knowledge folder are cut into chunks of about KB_CHUNK bytes at paragraph and heading
+   boundaries. A search folds the query and every chunk the same way (lower case, Latin accents removed, anything
+   that is not a letter or digit is a word break), cuts both into character trigrams per word ("  ab", " abc",
+   ..., "yz ") and ranks the chunks with BM25 over the trigrams. Word forms (Hungarian suffixes), typos and parts of
+   words still match, in any language, with no model. There is no stored index: every search scans the chunk texts
+   (one pass), which keeps memory at the size of the text itself. */
+#ifndef LLAMAC_KB_H
+#define LLAMAC_KB_H
+
+#define KB_CHUNK 1200  /* bytes per chunk, aimed at */
+#define KB_MIN 300     /* a heading starts a new chunk once the current one has this many bytes */
+#define KB_QMAX 256    /* unique query trigrams used (of a long pasted message: the first ones) */
+#define KB_MINCOV 0.5  /* a chunk must contain this share of the query (idf-weighted) to count as a match */
+#define KB_MINCOV2 0.3 /* the same for message + previous message: the earlier topic's words outweigh a follow-up's */
+#define KB_RELMIN 0.25 /* ... and score at least this share of the best match */
+
+typedef struct
+{
+    char *path; /* relative to the folder, UTF-8 */
+    char *text; /* extracted text, owned */
+    size_t len;
+} KbDoc;
+typedef struct
+{
+    int doc, line; /* line: 1-based line of the chunk's start in the document text */
+    size_t a, b;   /* the chunk: text[a, b) */
+    size_t ha, hb; /* the heading above it: text[ha, hb); ha == hb: none (or the chunk starts with it) */
+} KbChunk;
+typedef struct
+{
+    KbDoc *d;
+    int nd, capd;
+    KbChunk *c;
+    int nc, capc;
+    size_t bytes;
+} Kb;
+typedef struct
+{
+    int chunk;
+    double score, cov; /* cov: idf-weighted share of the query's trigrams found in the chunk, 0..1 */
+} KbHit;
+
+/* ---------- folding ---------- */
+/* Latin-1 U+00C0..U+00FF and Latin Extended-A U+0100..U+017F to their base letters (' ' = not a letter) */
+static const char kb_l1[] = "aaaaaaaceeeeiiiidnooooo ouuuuyts"
+                            "aaaaaaaceeeeiiiidnooooo ouuuuyty";
+static const char kb_la[] = "aaaaaa"
+                            "cccccccc"
+                            "dddd"
+                            "eeeeeeeeee"
+                            "gggggggg"
+                            "hhhh"
+                            "iiiiiiiiii"
+                            "ii"
+                            "jj"
+                            "kkk"
+                            "llllllllll"
+                            "nnnnnnn"
+                            "nn"
+                            "oooooo"
+                            "oo"
+                            "rrrrrr"
+                            "ssssssss"
+                            "tttttt"
+                            "uuuuuuuuuuuu"
+                            "ww"
+                            "yyy"
+                            "zzzzzz"
+                            "s";
+/* a code point folded for matching; 0 = word break */
+static unsigned kb_fold(unsigned c)
+{
+    if (c < 0x80)
+    {
+        if (c >= 'A' && c <= 'Z')
+            return c + 32;
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ? c : 0;
+    }
+    if (c < 0xC0)
+        return 0; /* C1 controls, no-break space, Latin-1 punctuation and signs */
+    if (c < 0x100)
+        return kb_l1[c - 0xC0] == ' ' ? 0 : (unsigned char)kb_l1[c - 0xC0];
+    if (c < 0x180)
+        return (unsigned char)kb_la[c - 0x100];
+    if (c >= 0x391 && c <= 0x3A9)
+        return c + 0x20; /* Greek capitals */
+    if (c >= 0x400 && c <= 0x40F)
+        return c + 0x50; /* Cyrillic capitals */
+    if (c >= 0x410 && c <= 0x42F)
+        return c + 0x20;
+    if ((c >= 0x2000 && c <= 0x2BFF) || (c >= 0x3000 && c <= 0x303F) || (c >= 0xFE30 && c <= 0xFE4F) ||
+        (c >= 0xFF00 && c <= 0xFF0F) || (c >= 0xFF1A && c <= 0xFF20) || (c >= 0xE000 && c <= 0xF8FF) || c == 0xFEFF)
+        return 0; /* punctuation, symbols, arrows, box drawing, CJK punctuation, private use, BOM */
+    return c;
+}
+/* decodes the UTF-8 character at s[*i] (moving *i past it) and folds it */
+static unsigned kb_next(const char *s, size_t n, size_t *i)
+{
+    const unsigned char *p = (const unsigned char *)s + *i;
+    unsigned c = p[0];
+    size_t l = 1;
+    if (c >= 0xC0 && c < 0xF8)
+    {
+        l = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+        if (*i + l > n)
+            l = 1, c = 0;
+        else
+        {
+            c &= 0x3F >> (l - 1);
+            for (size_t k = 1; k < l; k++)
+            {
+                if ((p[k] & 0xC0) != 0x80)
+                {
+                    l = 1;
+                    c = 0;
+                    break;
+                }
+                c = (c << 6) | (p[k] & 0x3F);
+            }
+        }
+    }
+    else if (c >= 0x80)
+        c = 0; /* a stray continuation byte */
+    *i += l;
+    return kb_fold(c);
+}
+static unsigned kb_h3(unsigned a, unsigned b, unsigned c)
+{
+    unsigned h = 2166136261u;
+    h = (h ^ a) * 16777619u;
+    h = (h ^ (b + 0x9E3779B9u)) * 16777619u;
+    h = (h ^ (c + 0x7F4A7C15u)) * 16777619u;
+    return h ? h : 1; /* 0 marks an empty slot in the query table */
+}
+/* the trigram hashes of s[0, n) into out (room for 2 * n + 2 is always enough); returns their count */
+static size_t kb_tri(const char *s, size_t n, unsigned *out)
+{
+    size_t i = 0, k = 0;
+    unsigned p1 = 0, p2 = 0;
+    int word = 0;
+    while (i < n)
+    {
+        unsigned x = kb_next(s, n, &i);
+        if (!x)
+        {
+            if (word)
+                out[k++] = kb_h3(p1, p2, 0); /* "yz " */
+            word = 0;
+            continue;
+        }
+        if (!word)
+            p1 = p2 = 0, word = 1;
+        out[k++] = kb_h3(p1, p2, x);
+        p1 = p2;
+        p2 = x;
+    }
+    if (word)
+        out[k++] = kb_h3(p1, p2, 0);
+    return k;
+}
+
+/* ---------- documents and chunks ---------- */
+static void kb_free(Kb *k)
+{
+    if (!k)
+        return;
+    for (int i = 0; i < k->nd; i++)
+    {
+        free(k->d[i].path);
+        free(k->d[i].text);
+    }
+    free(k->d);
+    free(k->c);
+    free(k);
+}
+static void kb_add_chunk(Kb *k, int doc, size_t a, size_t b, int line, size_t ha, size_t hb)
+{
+    KbChunk *c;
+    while (b > a && (k->d[doc].text[b - 1] == '\n' || k->d[doc].text[b - 1] == ' '))
+        b--;
+    if (b <= a)
+        return;
+    if (k->nc == k->capc)
+    {
+        k->capc = k->capc ? k->capc * 2 : 256;
+        k->c = (KbChunk *)realloc(k->c, (size_t)k->capc * sizeof(KbChunk));
+    }
+    c = &k->c[k->nc++];
+    c->doc = doc;
+    c->a = a;
+    c->b = b;
+    c->line = line;
+    c->ha = ha;
+    c->hb = hb;
+}
+static int kb_is_head(const char *s, size_t a, size_t b)
+{
+    while (a < b && s[a] == ' ')
+        a++;
+    if (a >= b || s[a] != '#')
+        return 0;
+    while (a < b && s[a] == '#')
+        a++;
+    return a < b && s[a] == ' ';
+}
+/* where to cut a long run [a, b) so the first part is at most max bytes: a line end, else a sentence end, else a
+   space, else any UTF-8 boundary */
+static size_t kb_cut(const char *s, size_t a, size_t b, size_t max)
+{
+    size_t lim = a + max, i;
+    if (b <= lim)
+        return b;
+    for (i = lim; i > a + max / 2; i--)
+        if (s[i - 1] == '\n')
+            return i;
+    for (i = lim; i > a + max / 2; i--)
+        if ((s[i - 1] == ' ' || s[i - 1] == '\n') && i >= 2 && (s[i - 2] == '.' || s[i - 2] == '?' || s[i - 2] == '!'))
+            return i;
+    for (i = lim; i > a + max / 2; i--)
+        if (s[i - 1] == ' ')
+            return i;
+    i = lim;
+    while (i > a + 1 && ((unsigned char)s[i] & 0xC0) == 0x80)
+        i--;
+    return i;
+}
+/* cuts document `doc` into chunks: blocks (runs of non-blank lines) are gathered up to KB_CHUNK bytes; a heading
+   line starts a new chunk once the current one has KB_MIN bytes; a block longer than 1.5 * KB_CHUNK is cut on its own */
+static void kb_chunk_doc(Kb *k, int doc)
+{
+    const char *s = k->d[doc].text;
+    size_t n = k->d[doc].len, i = 0, ca = 0, ce = 0, ha = 0, hb = 0, cha = 0, chb = 0, lpos = 0;
+    int have = 0, lno = 1, cl = 1;
+#define KB_LINE_AT(pos)                 \
+    do                                  \
+    {                                   \
+        for (; lpos < (pos); lpos++)    \
+            if (s[lpos] == '\n')        \
+                lno++;                  \
+    } while (0)
+    while (i < n)
+    {
+        size_t ba, bb;
+        int head;
+        while (i < n && (s[i] == '\n' || s[i] == ' ' || s[i] == '\t'))
+            i++; /* blank lines */
+        if (i >= n)
+            break;
+        ba = i;
+        while (i < n && s[i] != '\n')
+            i++;
+        head = kb_is_head(s, ba, i);
+        if (!head) /* a block: lines up to the next blank one (or heading) */
+            while (i < n)
+            {
+                size_t j = i + 1, e;
+                while (j < n && (s[j] == ' ' || s[j] == '\t'))
+                    j++;
+                if (j >= n || s[j] == '\n')
+                    break;
+                e = j;
+                while (e < n && s[e] != '\n')
+                    e++;
+                if (kb_is_head(s, j, e))
+                    break;
+                i = e;
+            }
+        bb = i;
+        if (have && ((head && ce - ca >= KB_MIN) || (bb - ca > KB_CHUNK && ce - ca >= KB_MIN) || bb - ba > KB_CHUNK * 3 / 2))
+        {
+            kb_add_chunk(k, doc, ca, ce, cl, cha, chb);
+            have = 0;
+        }
+        if (bb - ba > KB_CHUNK * 3 / 2)
+        { /* a long block: its own chunks */
+            size_t p = ba;
+            while (p < bb)
+            {
+                size_t q = kb_cut(s, p, bb, KB_CHUNK);
+                KB_LINE_AT(p);
+                kb_add_chunk(k, doc, p, q, lno, ha, hb);
+                p = q;
+                while (p < bb && (s[p] == ' ' || s[p] == '\n'))
+                    p++;
+            }
+            continue;
+        }
+        if (!have)
+        {
+            ca = ba;
+            KB_LINE_AT(ca);
+            cl = lno;
+            cha = head ? 0 : ha; /* a chunk starting with its heading needs no heading in front */
+            chb = head ? 0 : hb;
+            have = 1;
+        }
+        ce = bb;
+        if (head)
+            ha = ba, hb = bb;
+    }
+    if (have)
+        kb_add_chunk(k, doc, ca, ce, cl, cha, chb);
+#undef KB_LINE_AT
+}
+/* adds a document (text is taken over; \r and a BOM are removed) and cuts it into chunks */
+static void kb_add_doc(Kb *k, const char *path, char *text)
+{
+    size_t r = 0, w = 0;
+    KbDoc *d;
+    if (!text)
+        return;
+    if ((unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
+        r = 3;
+    for (; text[r]; r++)
+        if (text[r] != '\r')
+            text[w++] = text[r] == '\t' ? ' ' : text[r];
+    text[w] = 0;
+    if (k->nd == k->capd)
+    {
+        k->capd = k->capd ? k->capd * 2 : 64;
+        k->d = (KbDoc *)realloc(k->d, (size_t)k->capd * sizeof(KbDoc));
+    }
+    d = &k->d[k->nd++];
+    d->path = xstrdup(path);
+    d->text = text;
+    d->len = w;
+    k->bytes += w;
+    kb_chunk_doc(k, k->nd - 1);
+}
+
+/* ---------- search ---------- */
+static int kb_hit_cmp(const void *a, const void *b)
+{
+    double x = ((const KbHit *)a)->score, y = ((const KbHit *)b)->score;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+/* very common words (folded) that say nothing about a document: English and Hungarian, 3+ letters */
+static const char *const kb_stop[] = {
+    "the", "and", "for", "are", "but", "not", "you", "all", "any", "can", "had", "her", "was", "one", "our", "out",
+    "has", "his", "how", "its", "may", "now", "see", "who", "did", "get", "him", "let", "say", "she", "too", "use",
+    "what", "when", "where", "which", "while", "with", "will", "from", "that", "this", "they", "them", "then",
+    "than", "there", "their", "these", "those", "have", "been", "were", "would", "could", "should", "about", "into",
+    "your", "more", "some", "such", "only", "also", "just", "very", "does", "here", "like", "why", "please",
+    "hogy", "nem", "egy", "van", "vagy", "meg", "mar", "csak", "mint", "ami", "aki", "amely", "ezt", "azt", "ennek",
+    "annak", "kell", "lesz", "volt", "nincs", "mert", "mit", "hany", "milyen", "melyik", "hol", "mikor", "miert",
+    "hogyan", "lehet", "illetve", "pedig", "sem", "sok", "nagyon", "itt", "ott", "az", "ezek", "azok", "kerem",
+    NULL};
+static int kb_is_stop(const unsigned *w, int n)
+{
+    char a[16];
+    if (n >= (int)sizeof a)
+        return 0;
+    for (int i = 0; i < n; i++)
+        if (w[i] >= 0x80)
+            return 0;
+        else
+            a[i] = (char)w[i];
+    a[n] = 0;
+    for (int i = 0; kb_stop[i]; i++)
+        if (!strcmp(a, kb_stop[i]))
+            return 1;
+    return 0;
+}
+#define KB_WMAX 48    /* query words used */
+#define KB_WMATCH 0.6 /* a word is in a chunk when this share of its trigrams is: other word forms still count */
+typedef struct
+{
+    short t[34]; /* its trigrams: indices into the query's unique trigrams */
+    int nt, df;
+    double idf;
+} KbWord;
+/* the query's words: folded, without stopwords and 1-2 letter words (numbers of 2+ digits stay); each with its
+   trigrams, which are also collected (unique) into qh / the lookup table tab+slot. Returns the word count. */
+static int kb_qwords(const char *q, KbWord *W, unsigned *qh, int *nq, unsigned *tab, short *slot)
+{
+    size_t n = strlen(q), i = 0;
+    unsigned w[33];
+    int nw = 0, L = 0, digit = 0;
+    for (;;)
+    {
+        unsigned x = i < n ? kb_next(q, n, &i) : 0;
+        if (x)
+        {
+            if (L < 32)
+                w[L++] = x;
+            digit |= x >= '0' && x <= '9';
+            continue;
+        }
+        if (L && (L >= 3 || (digit && L >= 2)) && !kb_is_stop(w, L) && nw < KB_WMAX)
+        {
+            KbWord *d = &W[nw];
+            unsigned p1 = 0, p2 = 0;
+            d->nt = 0;
+            for (int j = 0; j <= L && *nq < KB_QMAX; j++)
+            {
+                unsigned c = j < L ? w[j] : 0, h = kb_h3(p1, p2, c), s = h & 1023;
+                while (tab[s] && tab[s] != h)
+                    s = (s + 1) & 1023;
+                if (!tab[s])
+                {
+                    tab[s] = h;
+                    slot[s] = (short)*nq;
+                    qh[(*nq)++] = h;
+                }
+                d->t[d->nt++] = slot[s];
+                p1 = p2;
+                p2 = c;
+            }
+            { /* the same word twice counts once */
+                int dup = 0;
+                for (int v = 0; v < nw && !dup; v++)
+                    dup = W[v].nt == d->nt && !memcmp(W[v].t, d->t, (size_t)d->nt * sizeof(short));
+                if (!dup && d->nt)
+                    nw++;
+            }
+        }
+        L = 0;
+        digit = 0;
+        if (i >= n)
+            break;
+    }
+    return nw;
+}
+static int kb_wmatch(const KbWord *w, const unsigned short *row)
+{
+    int m = 0;
+    for (int j = 0; j < w->nt; j++)
+        m += row[w->t[j]] > 0;
+    return m >= w->nt * KB_WMATCH;
+}
+/* the best chunks for query q, at most maxk, best first. Ranked by BM25 over the trigrams of the query's words.
+   A chunk counts only when it contains a query word that is not common in the folder (in at most half of the
+   chunks) and at least mincov of the query words that occur in the folder at all (idf-weighted): words of the
+   question itself ("how many", "jár") are usually in no document and do not count against it. Returns the count:
+   0 also when the query has no word to search for ("ok", "thanks"). */
+static int kb_search(const Kb *k, const char *q, KbHit *out, int maxk, double mincov)
+{
+    unsigned qh[KB_QMAX], tab[1024], *tri = NULL;
+    short slot[1024];
+    KbWord W[KB_WMAX];
+    unsigned short *tf;
+    double idf[KB_QMAX], avg = 0, k1 = 1.2, bb = 0.75, best = 0, known = 0;
+    int nq = 0, nw, *df, *clen, nh = 0, r = 0;
+    size_t cap = 0;
+    KbHit *all;
+    unsigned char *wm;
+    if (!k || !k->nc || maxk <= 0)
+        return 0;
+    memset(tab, 0, sizeof tab);
+    nw = kb_qwords(q, W, qh, &nq, tab, slot);
+    if (!nw)
+        return 0;
+    tf = (unsigned short *)calloc((size_t)k->nc * (size_t)nq, sizeof(unsigned short));
+    df = (int *)calloc((size_t)nq, sizeof(int));
+    clen = (int *)malloc((size_t)k->nc * sizeof(int));
+    for (int c = 0; c < k->nc; c++)
+    { /* one pass over every chunk: trigram counts of the query's trigrams */
+        const KbChunk *ch = &k->c[c];
+        size_t len = ch->b - ch->a, m;
+        unsigned short *row = tf + (size_t)c * (size_t)nq;
+        if (2 * len + 2 > cap)
+        {
+            cap = 2 * len + 2;
+            tri = (unsigned *)realloc(tri, cap * sizeof(unsigned));
+        }
+        m = kb_tri(k->d[ch->doc].text + ch->a, len, tri);
+        clen[c] = (int)m;
+        avg += (double)m;
+        for (size_t i = 0; i < m; i++)
+        {
+            unsigned h = tri[i], s = h & 1023;
+            while (tab[s] && tab[s] != h)
+                s = (s + 1) & 1023;
+            if (tab[s] && row[slot[s]] < 65535)
+                row[slot[s]]++;
+        }
+        for (int j = 0; j < nq; j++)
+            if (row[j])
+                df[j]++;
+    }
+    free(tri);
+    avg /= k->nc;
+    if (avg < 1)
+        avg = 1;
+    for (int j = 0; j < nq; j++)
+        idf[j] = log(1.0 + ((double)k->nc - df[j] + 0.5) / (df[j] + 0.5));
+    wm = (unsigned char *)calloc((size_t)k->nc * (size_t)nw, 1); /* word w is in chunk c */
+    for (int v = 0; v < nw; v++)
+        W[v].df = 0;
+    for (int c = 0; c < k->nc; c++)
+        for (int v = 0; v < nw; v++)
+            if (kb_wmatch(&W[v], tf + (size_t)c * (size_t)nq))
+            {
+                wm[(size_t)c * (size_t)nw + v] = 1;
+                W[v].df++;
+            }
+    for (int v = 0; v < nw; v++)
+    {
+        W[v].idf = log(1.0 + ((double)k->nc - W[v].df + 0.5) / (W[v].df + 0.5));
+        if (W[v].df)
+            known += W[v].idf;
+    }
+    all = (KbHit *)malloc((size_t)k->nc * sizeof(KbHit));
+    for (int c = 0; c < k->nc; c++)
+    {
+        const unsigned short *row = tf + (size_t)c * (size_t)nq;
+        const unsigned char *m = wm + (size_t)c * (size_t)nw;
+        double sc = 0, cov = 0, norm = k1 * (1 - bb + bb * clen[c] / avg);
+        int rare = 0;
+        for (int v = 0; v < nw; v++)
+            if (m[v])
+            {
+                cov += W[v].idf;
+                rare |= W[v].df * 2 <= k->nc || W[v].df == 1;
+            }
+        cov = known > 0 ? cov / known : 0;
+        if (!rare || cov < mincov)
+            continue;
+        for (int j = 0; j < nq; j++)
+            if (row[j])
+                sc += idf[j] * row[j] * (k1 + 1) / (row[j] + norm);
+        if (sc > 0)
+        {
+            all[nh].chunk = c;
+            all[nh].score = sc;
+            all[nh].cov = cov;
+            nh++;
+        }
+    }
+    qsort(all, (size_t)nh, sizeof(KbHit), kb_hit_cmp);
+    if (nh)
+        best = all[0].score;
+    for (int i = 0; i < nh && r < maxk; i++)
+        if (all[i].score >= best * KB_RELMIN)
+            out[r++] = all[i];
+    free(all);
+    free(wm);
+    free(tf);
+    free(df);
+    free(clen);
+    return r;
+}
+/* a short message that points back to the conversation ("and for part-timers?", "what if that fails?", "és ha
+   nem megy?"): its topic is in the previous message. Keyword search cannot tell what "that" means, so the previous
+   message is searched only for such messages; otherwise "thanks" or "write a haiku" after a question about the VPN
+   would get VPN passages. Up to 12 words, one of them a word that refers back (English, Hungarian; folded). */
+static int kb_is_followup(const char *s)
+{
+    static const char *const ref[] = {"it", "its", "that", "this", "these", "those", "they", "them", "there", "then",
+                                      "also", "and", "else", "same", "ez", "az", "ezt", "azt", "ezek", "azok", "ennek",
+                                      "annak", "erre", "arra", "ebben", "abban", "ezzel", "azzal", "errol", "arrol",
+                                      "akkor", "es", "meg", "hat", NULL};
+    size_t n = strlen(s), i = 0;
+    char w[16];
+    int L = 0, ascii = 1, words = 0, hit = 0;
+    for (;;)
+    {
+        unsigned x = i < n ? kb_next(s, n, &i) : 0;
+        if (x)
+        {
+            if (x >= 0x80)
+                ascii = 0;
+            else if (L < (int)sizeof w - 1)
+                w[L++] = (char)x;
+            else
+                ascii = 0; /* too long to be one of them */
+            continue;
+        }
+        if (L || !ascii)
+        {
+            words++;
+            w[L] = 0;
+            for (int k = 0; ascii && ref[k] && !hit; k++)
+                hit = !strcmp(w, ref[k]);
+        }
+        L = 0;
+        ascii = 1;
+        if (i >= n)
+            break;
+    }
+    return hit && words <= 12;
+}
+/* the text attached for a hit: the heading above the chunk (when it does not start with it), then the chunk */
+static char *kb_passage(const Kb *k, int c)
+{
+    const KbChunk *ch = &k->c[c];
+    const char *t = k->d[ch->doc].text;
+    SB o = {0};
+    if (ch->hb > ch->ha)
+    {
+        sb_add(&o, t + ch->ha, ch->hb - ch->ha);
+        sb_puts(&o, "\n...\n");
+    }
+    sb_add(&o, t + ch->a, ch->b - ch->a);
+    return o.p ? o.p : xstrdup("");
+}
+
+#endif /* LLAMAC_KB_H */

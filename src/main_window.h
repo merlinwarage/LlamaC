@@ -402,6 +402,10 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_APP_ASK: /* ask_user from the tool runner thread (it waits in SendMessage) */
         ask_user_ui((AskReq *)l);
         return 0;
+    case WM_APP_KB:
+        set_status((const char *)l);
+        free((void *)l);
+        return 0;
     case WM_APP_INIT:
         layout();
         mcp_btn_update();
@@ -415,6 +419,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         qsort(convs, (size_t)nconv, sizeof(Conv *), cmp_mod);
         select_conv(convs[0]);
         refresh_models();
+        kb_scan_async(); /* knowledge folder: index in the background */
         SetFocus(hInput);
         cp_apply(); /* copilot mode: tray icon and hotkey */
         if (G.copilot)

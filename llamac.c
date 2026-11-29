@@ -2,7 +2,7 @@
  * llamac.c - native Win32 / pure C client for llama-server (llama.cpp WebUI clone)
  * Build (x64 Native Tools Command Prompt for VS 2022):   build.bat   (or: cl /O2 /W3 /utf-8 llamac.c)
  */
-#define LLAMAC_VERSION L"3.7.0"
+#define LLAMAC_VERSION L"4.0.0"
 #define _CRT_SECURE_NO_WARNINGS
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +22,7 @@
 #include "src/textops.h"    /* portable: line numbers, edit snippets, grep core */
 #include "src/inflate.h"    /* portable: deflate decoder for ZIP and PDF */
 #include "src/docs.h"       /* portable: text from PDF, DOCX, XLSX */
+#include "src/kb.h"         /* portable: knowledge folder chunking and search */
 #include "src/tools_core.h" /* only needs SB and J, used by request.h and worker.h */
 #include "src/request.h"
 #include "src/chat_io.h"
@@ -53,6 +54,7 @@
 #include "src/tools_extra.h" /* system_info, update_plan, ask_user, screenshot */
 #include "src/tools_dlg.h"   /* Built-in tools dialog */
 #include "src/skills.h"      /* Agent Skills: use_skill, Skills dialog, /name */
+#include "src/kb_ui.h"       /* knowledge folder: indexing thread, passages attached on send */
 #include "src/settings_ui.h" /* after the tool modules */
 #include "src/copilot.h"     /* tray, hotkey, floating panel */
 #include "src/main_window.h"

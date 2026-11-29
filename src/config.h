@@ -17,6 +17,9 @@ typedef struct
     int shell;                               /* 1 = offer the run_command tool (runs commands as the user) */
     int fade;                                /* 1 = fade-in animation for streamed text */
     int smooth;                              /* 1 = the view glides to the bottom while a reply streams */
+    int kb;                                  /* 1 = attach matching passages from the knowledge folder (kb_ui.h) */
+    char kbdir[512];                         /* the knowledge folder (relative = exe folder) */
+    int kbtop;                               /* most passages per message, 0 = 4 */
     char remind[1024];                       /* appended to the latest user message at send time (not stored) */
     char verify[512];                        /* command run after a tool round that changed files */
     char rbud[24];                           /* reasoning budget override (reasoning_budget_tokens), empty = not sent */
@@ -68,6 +71,9 @@ static const Field FIELDS[] = {
     FLD("shell", "Allow shell command tool (NOT sandboxed)", 3, shell, NULL, NULL),
     FLD("fade", "Fade-in animation while streaming", 3, fade, NULL, NULL),
     FLD("smooth", "Smooth scrolling while streaming", 3, smooth, NULL, NULL),
+    FLD("kb", "Use the knowledge folder", 3, kb, NULL, NULL),
+    FLD("kbdir", "Knowledge folder", 0, kbdir, NULL, NULL),
+    FLD("kbtop", "Passages per message", 2, kbtop, NULL, NULL),
     FLD("autoappr", "Auto-approve ALL tool calls (unsafe)", 3, autoappr, NULL, NULL),
     FLD("toolmax", "Max tool rounds per message", 0, toolmax, NULL, NULL),
     FLD("temp", "Temperature", 1, temp, "temperature", "temperature"),
@@ -128,6 +134,8 @@ static void cfg_defaults(Cfg *g)
     strcpy(g->toolmax, "25");
     g->fade = 1;
     g->smooth = 1;
+    g->kb = 1;
+    g->kbtop = 4;
     g->mem_on = 1;
     g->agentsmd = 1;
     g->ctx_limit = 0;
