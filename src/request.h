@@ -9,6 +9,7 @@ static const char *role_name(int r) { return r == ROLE_USER ? "user" : r == ROLE
 /* Set by the caller before build_request(): the context size the request has to fit (0 = unknown, no fitting). */
 static int g_req_lim;
 static double g_cpt = 3.0;                      /* characters per token, calibrated from server timings */
+static size_t g_req_media; /* bytes of base64 images / audio in it: not text, kept out of the chars-per-token calibration */
 static size_t g_req_chars;                      /* characters of the last request's messages + tools */
 static int g_req_fit_elided, g_req_fit_clipped; /* what fitting did to the last request (status line) */
 static int g_req_fit_dropped;
@@ -65,12 +66,14 @@ static void put_msg_content(SB *s, Node *m, const char *suffix)
         {
             sb_puts(s, ",{\"type\":\"image_url\",\"image_url\":{\"url\":");
             sb_json(s, a->data);
+            g_req_media += strlen(a->data);
             sb_puts(s, "}}");
         }
         else if (a->kind == ATT_AUDIO)
         {
             sb_puts(s, ",{\"type\":\"input_audio\",\"input_audio\":{\"data\":");
             sb_json(s, a->data);
+            g_req_media += strlen(a->data);
             sb_printf(s, ",\"format\":\"%s\"}}", strstr(a->mime, "wav") ? "wav" : "mp3");
         }
     }
@@ -253,6 +256,7 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
     const char *query = "";
     SB sy = {0}, rem = {0};
     size_t start = s->n;
+    g_req_media = 0;
     n = conv_path(c, &p);
     for (int i = 0; i < n; i++)
         if (c->n[p[i]].role == ROLE_USER)
@@ -397,6 +401,7 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
                 {
                     sb_puts(s, ",{\"type\":\"image_url\",\"image_url\":{\"url\":");
                     sb_json(s, imgs[k]->data);
+                    g_req_media += strlen(imgs[k]->data);
                     sb_puts(s, "}}");
                 }
                 sb_puts(s, "]}");
@@ -440,7 +445,7 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
     free(cap);
     free(rem.p);
     sb_putc(s, ']');
-    g_req_chars = s->n - start + tools_chars;
+    g_req_chars = s->n - start + tools_chars - (g_req_media < s->n - start ? g_req_media : 0);
 }
 /* POST /apply-template body: renders the server's Jinja chat template without inference */
 static char *build_template_body(Conv *c, const Cfg *g)

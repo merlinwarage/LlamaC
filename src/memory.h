@@ -104,7 +104,7 @@ static int mem_save_locked(void)
         sb_printf(&s, ",\"pinned\":%d,\"ts\":%lld,\"hits\":%d}", m->pinned ? 1 : 0, m->ts, m->hits);
     }
     sb_puts(&s, "\n]}\n");
-    ok = write_file(p, sbs(&s), s.n);
+    ok = write_atomic(p, sbs(&s), s.n); /* a crash mid-write must not truncate every memory */
     free(s.p);
     return ok;
 }

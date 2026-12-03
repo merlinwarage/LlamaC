@@ -172,9 +172,17 @@ static char *llm_complete(const char *system, const char *user, int max_tokens, 
         goto done;
     }
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &sz, NULL);
-    while (WinHttpReadData(req, tmp, sizeof tmp, &got) && got)
+    for (;;)
     {
         char *start, *nl;
+        if (!WinHttpReadData(req, tmp, sizeof tmp, &got))
+        { /* a dropped connection is not the end of the stream: a cut-off summary must not replace the chat */
+            if (!*cancel && !err[0])
+                snprintf(err, es, "connection lost before the summary was complete");
+            break;
+        }
+        if (!got)
+            break;
         sb_add(&buf, tmp, got);
         if (status != 200)
             continue;
@@ -252,7 +260,7 @@ done:
             s = e + 8;
         while (*s && isspace((unsigned char)*s))
             s++;
-        if (*s)
+        if (*s && !err[0])
             out = xstrdup(s);
         else if (!err[0])
             snprintf(err, es, nreason ? "the model used its whole token budget on reasoning (finish_reason %s)" : "the model returned an empty summary (finish_reason %s)", fin[0] ? fin : "?");
@@ -313,7 +321,7 @@ static void compact_start(Conv *c, int early)
     int *p, n, cut, k;
     SB t = {0};
     size_t limit;
-    if (g_compacting || !G.autocompact || !g_nctx)
+    if (g_compacting || !G.autocompact || ctx_lim() <= 0) /* the setting counts when /props failed */
         return;
     n = conv_path(c, &p);
     if (n < 8 || (g_clast_fail && c == g_clast_conv && n < g_clast_n + CRETRY))

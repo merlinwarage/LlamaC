@@ -32,15 +32,15 @@ static char *zip_get(const unsigned char *z, size_t n, const char *name)
         {
             size_t d;
             SB o = {0};
-            if (lo + 30 > n || zr32(z + lo) != 0x04034b50)
+            if ((size_t)lo + 30 > n || zr32(z + lo) != 0x04034b50) /* size_t: lo near 4 GB must not wrap */
                 return NULL;
-            d = lo + 30 + zr16(z + lo + 26) + zr16(z + lo + 28);
+            d = (size_t)lo + 30 + zr16(z + lo + 26) + zr16(z + lo + 28);
             if (d + csz > n)
                 return NULL;
             if (meth == 0)
                 sb_add(&o, (const char *)z + d, csz);
             else if (meth == 8)
-                inflate_raw(z + d, csz, &o, usz ? usz : DOC_MAX_OUT * 4);
+                inflate_raw(z + d, csz, &o, usz && usz < DOC_MAX_OUT * 16 ? usz : DOC_MAX_OUT * 16); /* usz is untrusted */
             else
                 return NULL;
             return o.p ? o.p : xstrdup("");
@@ -97,7 +97,7 @@ static int xml_attr(const char *t, const char *att, char *out, size_t cap)
 {
     const char *gt = strchr(t, '>');
     size_t al = strlen(att);
-    for (const char *p = t; p && p < gt; p++)
+    for (const char *p = t + 1; p && p < gt; p++) /* t is the '<': p[-1] stays inside the buffer */
         if ((p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\n' || p[-1] == '\r') && !strncmp(p, att, al) && p[al] == '=' && (p[al + 1] == '"' || p[al + 1] == '\''))
         {
             char q = p[al + 1];
@@ -175,6 +175,8 @@ static char *docx_text(const unsigned char *z, size_t n, char *err, size_t es)
             sb_putc(&o, '\n');
         else if (!strncmp(lt, "</w:p>", 6))
         {
+            if (pstart > o.n)
+                pstart = o.n; /* malformed nesting (</w:tr> inside the paragraph) moved the end back */
             if (head || list)
             { /* prefix the paragraph */
                 char pre[12];
@@ -206,7 +208,8 @@ static char *docx_text(const unsigned char *z, size_t n, char *err, size_t es)
         {
             if (o.n >= 3 && !strncmp(o.p + o.n - 3, " | ", 3))
                 o.n -= 3;
-            o.p[o.n] = 0;
+            if (o.p) /* </w:tr> before any text */
+                o.p[o.n] = 0;
             sb_putc(&o, '\n');
         }
     }
@@ -454,6 +457,8 @@ typedef struct
     int *fnum;
     PdfMap **fmap;
     int nf;
+    unsigned char *seen; /* page-tree nodes visited: a Kids cycle must not recurse 2^depth times */
+    int nform;           /* Form XObjects drawn: a form that draws itself many times must not multiply */
 } Pdf;
 
 static int pdf_ws(int c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\f' || c == 0; }
@@ -473,8 +478,10 @@ static const char *pdf_skipws(const char *p, const char *e)
     return p;
 }
 /* end of the object starting at p (name, number, string, hex string, array, dict, ref "n g R", keyword) */
-static const char *pdf_skip(const char *p, const char *e)
+static const char *pdf_skip_d(const char *p, const char *e, int dep)
 {
+    if (dep > 256)
+        return e; /* "[[[[..." nested this deep: give up on the object instead of overflowing the stack */
     p = pdf_skipws(p, e);
     if (p >= e)
         return e;
@@ -502,7 +509,7 @@ static const char *pdf_skip(const char *p, const char *e)
                 return e;
             if (*p == '>' && p + 1 < e && p[1] == '>')
                 return p + 2;
-            p = pdf_skip(p, e);
+            p = pdf_skip_d(p, e, dep + 1);
         }
     }
     if (*p == '<')
@@ -520,7 +527,7 @@ static const char *pdf_skip(const char *p, const char *e)
                 return e;
             if (*p == ']')
                 return p + 1;
-            p = pdf_skip(p, e);
+            p = pdf_skip_d(p, e, dep + 1);
         }
     }
     if (*p == '/')
@@ -553,6 +560,7 @@ static const char *pdf_skip(const char *p, const char *e)
         p++;
     return p;
 }
+static const char *pdf_skip(const char *p, const char *e) { return pdf_skip_d(p, e, 0); }
 /* value of /key in the dictionary at d (d points at or before "<<"); NULL when absent */
 static const char *pdf_get(const char *d, const char *e, const char *key, const char **vend)
 {
@@ -775,7 +783,7 @@ static int pdf_load(Pdf *P, const unsigned char *buf, size_t len)
             cnt = atoi(nv);
             first = atoi(fv);
             data = pdf_stream(P, o, &dn);
-            if (!data || first < 0 || (size_t)first > dn)
+            if (!data || first < 0 || (size_t)first > dn || cnt <= 0 || (size_t)cnt > dn)
             {
                 free(data);
                 continue;
@@ -800,6 +808,8 @@ static int pdf_load(Pdf *P, const unsigned char *buf, size_t len)
                     size_t a = (size_t)first + (size_t)offs[j], b = j + 1 < k ? (size_t)first + (size_t)offs[j + 1] : dn;
                     if (a > dn || b > dn || b < a)
                         continue;
+                    if (nums[j] < 0)
+                        continue; /* untrusted: idx[] must not be read with a negative number */
                     if (nums[j] <= P->maxnum && P->idx[nums[j]] >= 0)
                         continue; /* a direct object of that number exists */
                     pdf_add(P, nums[j], NULL, b - a, NULL, 0, xstrndup(data + a, b - a));
@@ -842,6 +852,7 @@ static void pdf_free(Pdf *P)
         }
     free(P->o);
     free(P->idx);
+    free(P->seen);
     free(P->fnum);
     free(P->fmap);
 }
@@ -896,10 +907,16 @@ static void pdf_u16(const char *h, const char *e, char *out, unsigned add)
 }
 static void pdfmap_add(PdfMap *m, unsigned code, const char *u)
 {
+    if (m->n >= 262144)
+        return; /* untrusted ranges: bound the map */
     if (m->n == m->cap)
     {
-        m->cap = m->cap ? m->cap * 2 : 128;
-        m->e = (PdfMapE *)realloc(m->e, (size_t)m->cap * sizeof(PdfMapE));
+        int nc = m->cap ? m->cap * 2 : 128;
+        PdfMapE *ne = (PdfMapE *)realloc(m->e, (size_t)nc * sizeof(PdfMapE));
+        if (!ne)
+            return;
+        m->e = ne;
+        m->cap = nc;
     }
     m->e[m->n].code = code;
     snprintf(m->e[m->n].u, sizeof m->e[m->n].u, "%s", u);
@@ -952,7 +969,7 @@ static PdfMap *pdf_cmap(const char *s, size_t n)
             break;
         for (;;)
         {
-            const char *a = (const char *)memchr(q, '<', (size_t)(end - q)), *b, *c;
+            const char *a = (const char *)memchr(q, '<', (size_t)(end - q)), *b, *c, *gt;
             unsigned lo, hi;
             if (!a)
                 break;
@@ -961,20 +978,23 @@ static PdfMap *pdf_cmap(const char *s, size_t n)
                 break;
             lo = pdf_hexval(a + 1, end, NULL);
             hi = pdf_hexval(b + 1, end, NULL);
-            c = pdf_skipws((const char *)memchr(b, '>', (size_t)(end - b)) + 1, end);
+            gt = (const char *)memchr(b, '>', (size_t)(end - b));
+            if (!gt)
+                break; /* "<00> <0A" with no '>' */
+            c = pdf_skipws(gt + 1, end);
             if (hi < lo || hi - lo > 65535)
                 break;
             if (*c == '[')
             { /* one destination per code */
                 const char *d = c + 1;
-                for (unsigned k = lo; k <= hi; k++)
+                for (unsigned long long k = lo; k <= hi; k++) /* 64-bit: hi == UINT_MAX never ends a 32-bit loop */
                 {
                     char u[12];
                     d = (const char *)memchr(d, '<', (size_t)(end - d));
                     if (!d)
                         break;
                     pdf_u16(d + 1, end, u, 0);
-                    pdfmap_add(m, k, u);
+                    pdfmap_add(m, (unsigned)k, u);
                     d++;
                 }
                 q = (const char *)memchr(c, ']', (size_t)(end - c));
@@ -984,11 +1004,11 @@ static PdfMap *pdf_cmap(const char *s, size_t n)
             }
             else if (*c == '<')
             { /* consecutive destinations */
-                for (unsigned k = lo; k <= hi; k++)
+                for (unsigned long long k = lo; k <= hi; k++)
                 {
                     char u[12];
-                    pdf_u16(c + 1, end, u, k - lo);
-                    pdfmap_add(m, k, u);
+                    pdf_u16(c + 1, end, u, (unsigned)(k - lo));
+                    pdfmap_add(m, (unsigned)k, u);
                 }
                 q = (const char *)memchr(c, '>', (size_t)(end - c));
                 if (!q)
@@ -1230,7 +1250,7 @@ static void pdf_do_xobject(Pdf *P, const char *res, const char *rese, const char
     if (o)
     {
         const char *oe = o->body + o->blen, *st = pdf_get(o->body, oe, "Subtype", &ve);
-        if (pdf_is(st, ve, "/Form"))
+        if (pdf_is(st, ve, "/Form") && ++P->nform <= 5000)
         {
             size_t dn;
             char *d = pdf_stream(P, o, &dn);
@@ -1453,6 +1473,14 @@ static void pdf_pages(Pdf *P, int num, const char *res, const char *rese, SB *ou
     const char *e, *tv, *tve, *rv, *rve, *kv, *kve;
     if (!o || depth > 30 || out->n >= DOC_MAX_OUT)
         return;
+    if (!P->seen)
+        P->seen = (unsigned char *)calloc((size_t)P->maxnum + 1, 1);
+    if (P->seen)
+    { /* pdf_obj found it, so 0 <= num <= maxnum */
+        if (P->seen[num])
+            return;
+        P->seen[num] = 1;
+    }
     e = o->body + o->blen;
     rv = pdf_get(o->body, e, "Resources", &rve);
     if (rv)

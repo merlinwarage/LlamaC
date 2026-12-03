@@ -65,6 +65,8 @@ static int fs_root(wchar_t *rfull, wchar_t *rfinal)
     if (!n || n >= MAX_PATH)
         return 0;
     fs_trim(rfull);
+    if (!rfinal)
+        return 1; /* only the full path wanted (fs_rel): no open of the root per file */
     if (!fs_final(rfull, rfinal, MAX_PATH))
         return 0;
     fs_trim(rfinal);
@@ -107,6 +109,11 @@ static const char *fs_resolve(const char *rel, wchar_t *out)
     {
         if (fs_final(tmp, fin, MAX_PATH))
             break;
+        {   /* a link whose target does not exist: creating the path would create the target, maybe outside */
+            DWORD at = GetFileAttributesW(tmp); /* does not follow links */
+            if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_REPARSE_POINT))
+                return "path goes through a link whose target does not exist";
+        }
         size_t L = wcslen(tmp);
         wchar_t *sl = wcsrchr(tmp, L'\\');
         if (L <= 3 || !sl)
@@ -160,9 +167,9 @@ static char *fs_env_text(void)
 }
 static char *fs_rel(const wchar_t *full)
 {
-    wchar_t rfull[MAX_PATH], rfinal[MAX_PATH];
+    wchar_t rfull[MAX_PATH];
     const wchar_t *p = full;
-    if (fs_root(rfull, rfinal) && fs_inside(rfull, full))
+    if (fs_root(rfull, NULL) && fs_inside(rfull, full))
     {
         p = full + wcslen(rfull);
         while (*p == L'\\')
@@ -352,7 +359,7 @@ static void fs_walk(FsSearch *S, const wchar_t *dir, int depth)
     wchar_t pat[MAX_PATH + 4];
     WIN32_FIND_DATAW fd;
     HANDLE h;
-    if (depth > 10 || S->matches >= S->maxm || S->files > 20000)
+    if (depth > 10 || S->matches >= S->maxm || S->files > 20000 || g_stop)
         return;
     _snwprintf(pat, MAX_PATH + 4, L"%ls\\*", dir);
     pat[MAX_PATH + 3] = 0;
@@ -429,7 +436,7 @@ static void fs_walk(FsSearch *S, const wchar_t *dir, int depth)
             }
             free(rel);
         }
-    } while (FindNextFileW(h, &fd) && S->matches < S->maxm);
+    } while (FindNextFileW(h, &fd) && S->matches < S->maxm && !g_stop);
     FindClose(h);
 }
 
@@ -1503,9 +1510,10 @@ static char *fs_summarize(J *a)
     rel = fs_rel(p);
     /* one part has to fit the context with room for the reply */
     lim = g_req_lim > 0 ? g_req_lim : g_nctx > 0 ? g_nctx : 8192;
-    chunk = (size_t)((lim - 2500 - (G.sumbud > 0 ? G.sumbud : 2048)) * g_cpt * 0.75);
-    if (chunk < 4000)
-        chunk = 4000;
+    { /* small contexts make this negative: a negative double cast to size_t is undefined (huge on x64 -> 0 parts) */
+        double cb = (lim - 2500 - (G.sumbud > 0 ? G.sumbud : 2048)) * g_cpt * 0.75;
+        chunk = cb < 4000 ? 4000 : (size_t)cb;
+    }
     parts = (len + chunk - 1) / chunk;
     if (parts > 12)
         parts = 12; /* longer files: the first 12 parts; the result says so */
@@ -1625,36 +1633,25 @@ static char *fs_preview(const char *tool, J *a)
     }
     if (fs_isfile(p))
         b = read_file(p, &len);
+    {
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        if (GetFileAttributesExW(p, GetFileExInfoStandard, &fa) && !(fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+            (fa.nFileSizeHigh || fa.nFileSizeLow > CP_MAX_FILE))
+            sb_puts(&o, "WARNING: the file is larger than 20 MB, so NO checkpoint is kept: this cannot be undone.\n");
+    }
     if (b && fs_binary(b, len))
     {
         free(b);
-        return NULL;
+        return o.p; /* NULL, or the no-checkpoint warning */
     }
     if (!strcmp(tool, "edit_file"))
     {
         const char *oldt = j_str(j_get(a, "old_text")), *newt = j_str(j_get(a, "new_text"));
-        int all = j_get(a, "replace_all") && j_get(a, "replace_all")->num != 0, cnt = 0, line = 0;
+        int all = j_get(a, "replace_all") && j_get(a, "replace_all")->num != 0, line = 0, fz = 0;
+        char e1[400] = "old_text does not match the file as it is now";
         if (b && oldt && newt && *oldt)
-        {
-            char *nt = NULL;
-            if (strstr((char *)b, oldt))
-            { /* exact: the same replacement fs_edit makes (first occurrence, or all) */
-                SB t = {0};
-                const char *q = (char *)b, *hit;
-                size_t ol = strlen(oldt);
-                while ((hit = strstr(q, oldt)) != NULL)
-                {
-                    sb_add(&t, q, (size_t)(hit - q));
-                    sb_puts(&t, newt);
-                    q = hit + ol;
-                    if (!all)
-                        break;
-                }
-                sb_puts(&t, q);
-                nt = t.p ? t.p : xstrdup("");
-            }
-            else
-                nt = tx_ws_replace((char *)b, oldt, newt, all, &cnt, &line);
+        { /* the matching fs_edit does (exact, CRLF, then ignoring whitespace): the diff shows what will be written */
+            char *nt = fs_apply_one((char *)b, oldt, newt, all, &line, &fz, e1, sizeof e1);
             if (nt)
             {
                 d = tx_diff((char *)b, nt, 2500);
@@ -1662,7 +1659,11 @@ static char *fs_preview(const char *tool, J *a)
             }
         }
         if (!d)
-            sb_puts(&o, "(old_text does not match the file as it is now; the tool will report an error)\n");
+        {
+            sb_puts(&o, "(the tool will report an error: ");
+            sb_puts(&o, e1);
+            sb_puts(&o, ")\n");
+        }
     }
     else if (!strcmp(tool, "write_file"))
     {
@@ -1671,7 +1672,7 @@ static char *fs_preview(const char *tool, J *a)
         if (content)
         {
             SB t = {0};
-            if (!b)
+            if (!fs_isfile(p))
                 sb_puts(&o, "New file.\n");
             if (app && b)
                 sb_add(&t, (char *)b, len);
@@ -1685,7 +1686,8 @@ static char *fs_preview(const char *tool, J *a)
         int lines = 1;
         for (size_t i = 0; i < len; i++)
             lines += b[i] == '\n';
-        sb_printf(&o, "Deletes the file (%d lines, %llu bytes). A checkpoint is kept: editing an earlier message can restore it.\n", lines, (unsigned long long)len);
+        sb_printf(&o, "Deletes the file (%d lines, %llu bytes).%s\n", lines, (unsigned long long)len,
+                  len <= CP_MAX_FILE ? " A checkpoint is kept: editing an earlier message can restore it." : "");
     }
     if (d)
     {

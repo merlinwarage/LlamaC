@@ -198,6 +198,15 @@ static KbEnt *kb_manifest(const wchar_t *dir, const char *root8, int *n)
     }
     return v;
 }
+/* the folder is still the one to index (not switched, feature not turned off) */
+static int kb_wanted(const wchar_t *root)
+{
+    int ok;
+    EnterCriticalSection(&g_kb_cs);
+    ok = !_wcsicmp(g_kb_want, root);
+    LeaveCriticalSection(&g_kb_cs);
+    return ok;
+}
 static void kb_scan(const wchar_t *root)
 {
     wchar_t dir[MAX_PATH], p[MAX_PATH];
@@ -223,8 +232,20 @@ static void kb_scan(const wchar_t *root)
         KbEnt key, *e;
         key.rel = fs[i].rel;
         e = en ? (KbEnt *)bsearch(&key, en, (size_t)ne, sizeof(KbEnt), kb_ent_cmp) : NULL;
+        if (e)
+            seen[e - en] = 1;
         if (!e || e->size != fs[i].size || e->mtime != fs[i].mtime)
             changed++;
+    }
+    { /* nothing new, changed or gone since the index in use was built: keep it (no re-read of every cached text) */
+        int gone = 0, keep;
+        for (int i = 0; i < ne; i++)
+            gone += !seen[i];
+        EnterCriticalSection(&g_kb_cs);
+        keep = g_kb && !_wcsicmp(g_kb_root, root) && !changed && !gone;
+        LeaveCriticalSection(&g_kb_cs);
+        if (keep)
+            goto out;
     }
     for (int i = 0; i < nf; i++)
     {
@@ -233,9 +254,9 @@ static void kb_scan(const wchar_t *root)
         size_t len;
         key.rel = fs[i].rel;
         e = en ? (KbEnt *)bsearch(&key, en, (size_t)ne, sizeof(KbEnt), kb_ent_cmp) : NULL;
+        if (!(i & 31) && !kb_wanted(root))
+            goto out; /* folder switched or feature off: no manifest write, no cache deletion, no swap */
         kb_fid(fs[i].rel, id);
-        if (e)
-            seen[e - en] = 1;
         _snwprintf(p, MAX_PATH, L"%ls\\%hs.txt", dir, id);
         p[MAX_PATH - 1] = 0;
         if (e && e->size == fs[i].size && e->mtime == fs[i].mtime)
@@ -281,7 +302,6 @@ static void kb_scan(const wchar_t *root)
             p[MAX_PATH - 1] = 0;
             DeleteFileW(p);
         }
-        free(en[i].rel);
     }
     {
         wchar_t tmp[MAX_PATH];
@@ -291,14 +311,28 @@ static void kb_scan(const wchar_t *root)
         if (write_file(tmp, sbs(&man), man.n))
             MoveFileExW(tmp, p, MOVEFILE_REPLACE_EXISTING);
     }
-    EnterCriticalSection(&g_kb_cs);
-    old = g_kb;
-    g_kb = nk;
-    wcscpy(g_kb_root, root);
-    LeaveCriticalSection(&g_kb_cs);
-    kb_free(old);
-    kb_post("Knowledge folder: %d documents, %d passages (%.1f MB of text)%s%s", nk->nd, nk->nc, nk->bytes / 1048576.0,
-            bad ? ", some documents unreadable" : "", nf >= KB_MAXFILES ? ", file limit reached (20000)" : "");
+    {
+        int nd = nk->nd, nc = nk->nc;
+        double mb = nk->bytes / 1048576.0;
+        old = NULL;
+        EnterCriticalSection(&g_kb_cs);
+        if (!_wcsicmp(g_kb_want, root))
+        { /* still wanted: install it */
+            old = g_kb;
+            g_kb = nk;
+            wcscpy(g_kb_root, root);
+            nk = NULL;
+        }
+        LeaveCriticalSection(&g_kb_cs);
+        kb_free(old);
+        if (!nk)
+            kb_post("Knowledge folder: %d documents, %d passages (%.1f MB of text)%s%s", nd, nc, mb,
+                    bad ? ", some documents unreadable" : "", nf >= KB_MAXFILES ? ", file limit reached (20000)" : "");
+    }
+out:
+    kb_free(nk);
+    for (int i = 0; i < ne; i++)
+        free(en[i].rel);
     for (int i = 0; i < nf; i++)
     {
         free(fs[i].rel);
@@ -372,6 +406,7 @@ static void kb_settings_apply(void)
         old = g_kb;
         g_kb = NULL;
         g_kb_root[0] = 0;
+        g_kb_want[0] = 0; /* a scan still running stops and installs nothing */
         LeaveCriticalSection(&g_kb_cs);
         kb_free(old);
     }

@@ -117,6 +117,15 @@ static char *mcp_http_exchange(McpSrv *s, long id, const char *msg, int timeout_
         goto done;
     }
     WinHttpSetTimeouts(req, 10000, 10000, timeout_ms, timeout_ms);
+    if (cancel)
+    { /* Stop closes g_req: a blocked send or read then returns at once (MCP calls never run in parallel) */
+        InterlockedExchangePointer((PVOID volatile *)&g_req, req);
+        if (g_stop)
+        {
+            snprintf(err, es, "cancelled");
+            goto done;
+        }
+    }
 
     sb_puts(&hd, "Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n");
     if (s->hdrs)
@@ -188,6 +197,8 @@ done:
     free(whd);
     free(hd.p);
     free(body.p);
+    if (req && cancel)
+        req = (HINTERNET)InterlockedExchangePointer((PVOID volatile *)&g_req, NULL); /* NULL: Stop closed it */
     if (req)
         WinHttpCloseHandle(req);
     if (con)

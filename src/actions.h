@@ -406,6 +406,20 @@ static void act_queue(void)
     set_status("Queued: your message is sent when the current reply is complete (Stop puts it back in the box).");
 }
 static void do_send(void);
+/* the queued attachments go (back) into pend; what does not fit (16) is freed, not leaked */
+static void queue_att_to_pend(void)
+{
+    for (int i = 0; i < g_queue_natt; i++)
+        if (npend < 16)
+            pend[npend++] = g_queue_att[i];
+        else
+        {
+            free(g_queue_att[i].name);
+            free(g_queue_att[i].data);
+            free(g_queue_att[i].mime);
+        }
+    g_queue_natt = 0;
+}
 static int skill_attach(Node *u, const char *text); /* skills.h: "/name" attaches a skill */
 static int kb_attach(Conv *c, int u, const char *text); /* kb_ui.h: matching passages of the knowledge folder */
 /* called whenever the app becomes idle */
@@ -413,18 +427,25 @@ static void queue_flush(void)
 {
     char *keep;
     wchar_t *w;
+    Att mine[16]; /* files attached after queueing belong to the next message, not to the queued one */
+    int nmine;
     if (busy || !g_queue_text || g_compacting)
         return;
     keep = get_text(hInput); /* whatever was typed meanwhile stays in the box */
+    nmine = npend;
+    memcpy(mine, pend, sizeof(Att) * (size_t)npend);
+    npend = 0;
     w = w_from(g_queue_text);
     SetWindowTextW(hInput, w);
     free(w);
-    for (int i = 0; i < g_queue_natt && npend < 16; i++)
-        pend[npend++] = g_queue_att[i];
-    g_queue_natt = 0;
+    queue_att_to_pend();
     free(g_queue_text);
     g_queue_text = NULL;
     do_send();
+    pend_clear(); /* normally empty: do_send copied and cleared them */
+    memcpy(pend, mine, sizeof(Att) * (size_t)nmine);
+    npend = nmine;
+    attach_badge_refresh();
     w = w_from(keep);
     SetWindowTextW(hInput, w);
     free(w);
@@ -618,6 +639,8 @@ static void act_copy(void)
                 CloseClipboard();
                 set_status("Copied last response");
             }
+            else if (g)
+                GlobalFree(g);
             free(w);
             return;
         }
@@ -645,6 +668,10 @@ static void act_delconv(void)
     kv_forget(cur->id);
     if (!strcmp(g_slot_conv, cur->id))
         g_slot_conv[0] = 0;
+    if (g_compacting)
+        compact_cancel(); /* its result is matched by the Conv pointer, which a new chat can reuse */
+    if (g_meas_conv == cur)
+        g_meas_conv = NULL;
     conv_free(cur);
     cur = NULL;
     if (!nconv)
@@ -658,6 +685,8 @@ static wchar_t g_ren_buf[256];
 static int g_ren_done, g_ren_ok;
 static LRESULT CALLBACK RenProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    if (m == WM_ERASEBKGND)
+        return erase_bg(h, (HDC)w);
     switch (m)
     {
     case WM_COMMAND:
@@ -698,7 +727,7 @@ static char *ask_name(const char *init)
         wc.lpfnWndProc = RenProc;
         wc.hInstance = GetModuleHandleW(NULL);
         wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-        wc.hbrBackground = hbrBg;
+        wc.hbrBackground = NULL; /* erase_bg */
         wc.lpszClassName = L"LCRen";
         RegisterClassExW(&wc);
         reg = 1;
@@ -742,6 +771,8 @@ static int g_atx_done, g_atx_ok;
 static char *g_atx_out;
 static LRESULT CALLBACK AskTxtProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    if (m == WM_ERASEBKGND)
+        return erase_bg(h, (HDC)w);
     switch (m)
     {
     case WM_SIZE:
@@ -795,7 +826,7 @@ static char *ask_text(const wchar_t *title, const wchar_t *okLabel, const char *
         wc.lpfnWndProc = AskTxtProc;
         wc.hInstance = GetModuleHandleW(NULL);
         wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-        wc.hbrBackground = hbrBg;
+        wc.hbrBackground = NULL; /* erase_bg */
         wc.lpszClassName = L"LCAskTxt";
         RegisterClassExW(&wc);
         reg = 1;

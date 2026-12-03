@@ -5,6 +5,8 @@
 /* ---------- simple read-only text window (used for the Jinja template view) ---------- */
 static LRESULT CALLBACK TxtProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    if (m == WM_ERASEBKGND)
+        return erase_bg(h, (HDC)w);
     switch (m)
     {
     case WM_SIZE:
@@ -22,6 +24,13 @@ static LRESULT CALLBACK TxtProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_CLOSE:
         DestroyWindow(h);
         return 0;
+    case WM_DESTROY:
+    { /* show_text created this font for the window: one GDI handle per window otherwise */
+        HFONT f = (HFONT)SendMessageW(GetDlgItem(h, 1), WM_GETFONT, 0, 0);
+        if (f)
+            DeleteObject(f);
+        return 0;
+    }
     }
     return DefWindowProcW(h, m, w, l);
 }
@@ -36,7 +45,7 @@ static void show_text(const wchar_t *title, const char *utf8)
         wc.lpfnWndProc = TxtProc;
         wc.hInstance = GetModuleHandleW(NULL);
         wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-        wc.hbrBackground = hbrBg;
+        wc.hbrBackground = NULL; /* erase_bg */
         wc.lpszClassName = L"LCTxt";
         RegisterClassExW(&wc);
         reg = 1;

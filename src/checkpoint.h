@@ -180,6 +180,7 @@ static int cp_restore(const char *conv_id, char **ids, int nids, int *done)
     char *raw;
     int n = cp_load(conv_id, &e, &raw), bad = 0;
     SB keep = {0};
+    char *ok = (char *)calloc((size_t)n + 1, 1); /* restored: its backup and index entry can go */
     *done = 0;
     cp_dir(conv_id, dir);
     for (int i = n - 1; i >= 0; i--)
@@ -217,21 +218,26 @@ static int cp_restore(const char *conv_id, char **ids, int nids, int *done)
                 }
             }
             if (d && write_file(wp, (const char *)d, len))
-                (*done)++;
+                ok[i] = 1;
             else
                 bad++;
             free(d);
         }
         else if (DeleteFileW(wp) || GetLastError() == ERROR_FILE_NOT_FOUND)
-            (*done)++;
+            ok[i] = 1;
         else
             bad++;
-        DeleteFileW(bin);
+        if (ok[i])
+        { /* a failed restore (file locked, folder read-only) keeps its backup and entry for another try */
+            (*done)++;
+            DeleteFileW(bin);
+        }
         free(wp);
     }
     for (int i = 0; i < n; i++)
-        if (!cp_in(e[i].tcid, ids, nids))
+        if (!cp_in(e[i].tcid, ids, nids) || !ok[i])
             sb_printf(&keep, "%s\t%s\t%d\t%s\n", e[i].tcid, e[i].bin, e[i].existed, e[i].path);
+    free(ok);
     _snwprintf(idx, MAX_PATH, L"%ls\\index.txt", dir);
     idx[MAX_PATH - 1] = 0;
     if (keep.n)

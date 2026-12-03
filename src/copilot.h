@@ -388,7 +388,7 @@ static void cp_paint(HWND h)
     SetRect(&line, 0, CP_HDR - 1, rc.right, CP_HDR);
     FillRect(dc, &line, lb);
     rrect(dc, &cp_rcTools, 14, cSurf, cBorder);
-    for (int i = 1; i < (G.tools_on ? 4 : 2); i++)
+    for (int i = 1; i < (G.tools_on ? 5 : 2); i++)
     {
         RECT v = {cp_rcTools.left + 1 + i * 42, cp_rcTools.top + 12, cp_rcTools.left + 2 + i * 42, cp_rcTools.bottom - 12};
         FillRect(dc, &v, lb);

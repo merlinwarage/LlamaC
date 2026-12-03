@@ -416,12 +416,16 @@ static void blk_save(int b)
     o.nMaxFile = MAX_PATH;
     o.lpstrFilter = L"All files\0*.*\0";
     o.Flags = OFN_OVERWRITEPROMPT;
-    if (GetSaveFileNameW(&o))
     {
-        if (write_file(f, blks[b].text, strlen(blks[b].text)))
-            set_status("Code saved");
-        else
-            set_status("Could not write file");
+        char *txt = xstrdup(blks[b].text); /* the dialog pumps messages: a render_all meanwhile frees or shifts blks */
+        if (GetSaveFileNameW(&o))
+        {
+            if (write_file(f, txt, strlen(txt)))
+                set_status("Code saved");
+            else
+                set_status("Could not write file");
+        }
+        free(txt);
     }
 }
 static void set_hidden(LONG a, LONG b, int hide)

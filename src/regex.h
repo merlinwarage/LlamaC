@@ -300,7 +300,13 @@ static RxN *rx_parse_cat(Rx *r)
     RxN *l = NULL;
     while (*r->p && *r->p != '|' && *r->p != ')')
     {
-        RxN *x = rx_parse_rep(r);
+        RxN *x;
+        if (r->npool >= 2 * RX_MAXINST)
+        { /* the node tree is emitted recursively: bound it before it can exhaust the stack */
+            rx_fail(r, "pattern too complex");
+            return l ? l : rxn_new(r, N_EMPTY);
+        }
+        x = rx_parse_rep(r);
         if (r->err[0])
             return l ? l : x;
         if (!l)
@@ -408,7 +414,13 @@ static void rx_emit(Rx *r, RxN *n)
     }
     case N_REP:
     {
-        int pend[1001], np = 0;
+        /* on the heap: a stack array here sits in every rx_emit frame, and long patterns recurse once per character */
+        int *pend = (int *)malloc(1001 * sizeof(int)), np = 0;
+        if (!pend)
+        {
+            rx_fail(r, "out of memory");
+            break;
+        }
         for (int i = 0; i < n->min && !r->err[0]; i++)
             rx_emit(r, n->a);
         if (n->max < 0)
@@ -431,6 +443,7 @@ static void rx_emit(Rx *r, RxN *n)
             for (int i = 0; i < np; i++)
                 r->code[pend[i]].y = r->n;
         }
+        free(pend);
         break;
     }
     }
@@ -529,8 +542,10 @@ static int rx_search(Rx *r, const char *s, size_t n)
 }
 
 /* ---------- path glob: * ? ** ; case-insensitive; '/' separates (callers normalise '\\' to '/') ---------- */
-static int glob_at(const char *p, const char *s, const char *base)
+static int glob_at(const char *p, const char *s, const char *base, long *budget)
 {
+    if (--*budget < 0)
+        return 0; /* several '*' backtrack exponentially: give up (no match) instead of hanging */
     while (*p)
     {
         if (p[0] == '*' && p[1] == '*')
@@ -540,7 +555,7 @@ static int glob_at(const char *p, const char *s, const char *base)
                 p++;
             for (;; s++)
             {
-                if ((s == base || s[-1] == '/') && glob_at(p, s, base))
+                if ((s == base || s[-1] == '/') && glob_at(p, s, base, budget))
                     return 1;
                 if (!*s)
                     return 0;
@@ -551,7 +566,7 @@ static int glob_at(const char *p, const char *s, const char *base)
             p++;
             for (;; s++)
             {
-                if (glob_at(p, s, base))
+                if (glob_at(p, s, base, budget))
                     return 1;
                 if (!*s || *s == '/')
                     return 0;
@@ -577,12 +592,13 @@ static int glob_at(const char *p, const char *s, const char *base)
 /* no '/' in the pattern: match the file name at any depth (like .gitignore); otherwise match the relative path */
 static int glob_match(const char *pat, const char *rel)
 {
+    long budget = 200000;
     if (!strchr(pat, '/'))
     {
         const char *b = strrchr(rel, '/');
-        return glob_at(pat, b ? b + 1 : rel, b ? b + 1 : rel);
+        return glob_at(pat, b ? b + 1 : rel, b ? b + 1 : rel, &budget);
     }
-    return glob_at(pat, rel, rel);
+    return glob_at(pat, rel, rel, &budget);
 }
 
 #endif /* LLAMAC_REGEX_H */

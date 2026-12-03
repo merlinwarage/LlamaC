@@ -137,14 +137,15 @@ static DWORD WINAPI mcp_reader(LPVOID arg)
 {
     McpSrv *s = (McpSrv *)arg;
     SB buf = {0};
-    char tmp[4096];
+    char tmp[65536];
     DWORD got;
+    size_t scan = 0; /* bytes of buf already searched for a newline: a long line is not rescanned on every read */
     while (ReadFile(s->hout, tmp, sizeof tmp, &got, NULL) && got)
     {
         char *start, *nl;
         sb_add(&buf, tmp, got);
         start = buf.p;
-        while ((nl = (char *)memchr(start, '\n', (size_t)(buf.p + buf.n - start))) != NULL)
+        while ((nl = (char *)memchr(buf.p + scan, '\n', buf.n - scan)) != NULL)
         {
             *nl = 0;
             if (nl > start && nl[-1] == '\r')
@@ -152,12 +153,19 @@ static DWORD WINAPI mcp_reader(LPVOID arg)
             if (*start == '{')
                 mcp_on_line(s, start);
             start = nl + 1;
+            scan = (size_t)(start - buf.p);
         }
         {
             size_t rest = (size_t)(buf.p + buf.n - start);
             memmove(buf.p, start, rest);
             buf.n = rest;
             buf.p[rest] = 0;
+            scan = rest;
+        }
+        if (buf.n > 64u * 1024 * 1024)
+        { /* one message over 64 MB: dropped (the HTTP transport caps at 32 MB) */
+            buf.n = scan = 0;
+            buf.p[0] = 0;
         }
     }
     free(buf.p);
@@ -320,7 +328,11 @@ static void mcp_srv_stop(McpSrv *s)
     } /* kills anything still running */
     if (s->hrd)
     {
-        WaitForSingleObject(s->hrd, 1500);
+        if (WaitForSingleObject(s->hrd, 1500) == WAIT_TIMEOUT)
+        { /* something outside the job still holds the pipe: unblock the reader before s is freed */
+            CancelSynchronousIo(s->hrd);
+            WaitForSingleObject(s->hrd, 5000);
+        }
         CloseHandle(s->hrd);
         s->hrd = NULL;
     }

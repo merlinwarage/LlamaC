@@ -653,8 +653,14 @@ static void skac_update(void)
     for (int i = 0; i < pl; i++)
         pre[i] = (char)t[i + 1];
     pre[pl] = 0;
-    if (!skac_visible())
-        skills_scan(); /* the folders may have changed since the last look */
+    {
+        static DWORD last;
+        if (!skac_visible() && (!last || GetTickCount() - last > 2000))
+        { /* the folders may have changed since the last look; not on every keystroke (slow / network roots) */
+            skills_scan();
+            last = GetTickCount();
+        }
+    }
     if (skac_visible() && g_skac_sel < g_skac_n)
         snprintf(keepn, sizeof keepn, "%s", g_skac_row[g_skac_sel].name);
     tl_enter();

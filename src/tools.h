@@ -484,8 +484,8 @@ static DWORD WINAPI tool_runner(LPVOID arg)
                 nms[i] = "";
             if (!ars[i])
                 ars[i] = "{}";
-            if (!tool_is_ro(nms[i]))
-                allro = 0;
+            if (!tool_is_ro(nms[i]) || !strcmp(nms[i], "summarize_file"))
+                allro = 0; /* summarize_file is read-only but uses the shared g_req handle (and the KV slot) */
         }
     }
     if (n > 1 && allro)

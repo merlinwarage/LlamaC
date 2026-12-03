@@ -277,8 +277,8 @@ static void paint_main(HWND h)
             FillRect(dc, &v, lb);
         }
         rrect(dc, &rcTools, 14, cSurf, cBorder);
-        for (int i = 1; i < (G.tools_on ? 4 : 2); i++)
-            { /* thin separators between + / Think / T / M */
+        for (int i = 1; i < (G.tools_on ? 5 : 2); i++)
+            { /* thin separators between + / Think / T / S / M */
                 RECT v = {rcTools.left + 1 + i * 42, rcTools.top + 12, rcTools.left + 2 + i * 42, rcTools.bottom - 12};
                 FillRect(dc, &v, lb);
             }
@@ -288,6 +288,7 @@ static void paint_main(HWND h)
     paint_gauge(dc);
     EndPaint(h, &ps);
 }
+static int g_insizemove; /* inside the move/size loop: WM_EXITSIZEMOVE re-renders once at the end */
 static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (g_msgTaskbar && m == g_msgTaskbar)
@@ -433,9 +434,17 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         if (B(IDC_SEND))
             layout();
+        if (!g_insizemove && !busy && w != SIZE_MINIMIZED && g_colw != (g_rd_key >> 3))
+            render_all(); /* maximize / restore / snap: no move-size loop, but the column width changed (while a
+                             reply streams, the render_all at its end picks the new width up) */
+        return 0;
+    case WM_ENTERSIZEMOVE:
+        g_insizemove = 1;
         return 0;
     case WM_EXITSIZEMOVE:
-        render_all();
+        g_insizemove = 0;
+        if (!busy && g_colw != (g_rd_key >> 3))
+            render_all(); /* only when the column width changed: a plain move re-rendered the last message */
         return 0;
     case WM_ERASEBKGND:
     {
@@ -732,7 +741,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 {
                     char *a = g->text, *b = strchr(a, '\t'), *c = b ? strchr(b + 1, '\t') : NULL, *d = c ? strchr(c + 1, '\t') : NULL;
                     int off = atoi(a), len = d ? atoi(b + 1) : 0;
-                    if (d && off >= 0 && len >= 0 && (size_t)off + (size_t)len <= strlen(genConv->n[genNode].content))
+                    if (d && off >= 0 && len >= 0 && (size_t)off + (size_t)len <= gl[0]) /* gl[0]: its length (app_amort), no strlen per token */
                         tk_add(&genConv->n[genNode], off, len, (float)atof(c + 1), d + 1);
                 }
             }
@@ -865,9 +874,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                         wchar_t *qw = w_from(g_queue_text);
                         SetWindowTextW(hInput, qw);
                         free(qw);
-                        for (int i = 0; i < g_queue_natt && npend < 16; i++)
-                            pend[npend++] = g_queue_att[i];
-                        g_queue_natt = 0;
+                        queue_att_to_pend();
                         free(g_queue_text);
                         g_queue_text = NULL;
                     }
@@ -922,9 +929,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                         wchar_t *qw = w_from(g_queue_text);
                         SetWindowTextW(hInput, qw);
                         free(qw);
-                        for (int i = 0; i < g_queue_natt && npend < 16; i++)
-                            pend[npend++] = g_queue_att[i];
-                        g_queue_natt = 0;
+                        queue_att_to_pend();
                         free(g_queue_text);
                         g_queue_text = NULL;
                     }

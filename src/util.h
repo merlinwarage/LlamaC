@@ -32,8 +32,22 @@ static void sb_printf(SB *s, const char *fmt, ...)
     va_start(a, fmt);
     int n = vsnprintf(buf, sizeof buf, fmt, a);
     va_end(a);
+    if (n >= (int)sizeof buf)
+    { /* longer than the stack buffer (e.g. a long path or kwargs): format again at full length, never cut */
+        char *big = (char *)malloc((size_t)n + 1);
+        if (big)
+        {
+            va_start(a, fmt);
+            vsnprintf(big, (size_t)n + 1, fmt, a);
+            va_end(a);
+            sb_add(s, big, (size_t)n);
+            free(big);
+            return;
+        }
+        n = (int)sizeof buf - 1;
+    }
     if (n > 0)
-        sb_add(s, buf, (size_t)(n < (int)sizeof buf ? n : (int)sizeof buf - 1));
+        sb_add(s, buf, (size_t)n);
 }
 static void sb_json(SB *s, const char *t)
 {
@@ -41,6 +55,15 @@ static void sb_json(SB *s, const char *t)
     for (; *t; t++)
     {
         unsigned char c = (unsigned char)*t;
+        if (c >= 0x20 && c != '"' && c != '\\')
+        { /* a run that needs no escaping is copied at once (base64 images: megabytes per save and request) */
+            const char *r = t + 1;
+            while ((unsigned char)*r >= 0x20 && *r != '"' && *r != '\\')
+                r++;
+            sb_add(s, t, (size_t)(r - t));
+            t = r - 1;
+            continue;
+        }
         switch (c)
         {
         case '"':

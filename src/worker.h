@@ -20,7 +20,11 @@ static void post_msg(int kind, const char *text)
     Msg *m = (Msg *)malloc(sizeof *m);
     m->kind = kind;
     m->text = xstrdup(text);
-    PostMessageW(hMain, WM_APP_MSG, 0, (LPARAM)m);
+    if (!PostMessageW(hMain, WM_APP_MSG, 0, (LPARAM)m))
+    { /* window gone or queue full: the payload is not delivered, so it is freed here */
+        free(m->text);
+        free(m);
+    }
 }
 static void handle_line(char *ln)
 {
@@ -193,6 +197,7 @@ static DWORD WINAPI worker(LPVOID arg)
     DWORD status = 0, sz = sizeof status, got;
     char tmp[8192];
     size_t blen = strlen(j->body);
+    int lost = 0; /* the connection broke mid-stream (not Stop): the reply is incomplete */
     tc_reset();
     g_w_off = j->base_off;
     if (j->save_id[0])
@@ -228,6 +233,8 @@ static DWORD WINAPI worker(LPVOID arg)
         goto done;
     }
     InterlockedExchangePointer((PVOID volatile *)&g_req, req);
+    if (g_stop)
+        goto done; /* Stop pressed during the KV save / restore or the connect: g_req was not published yet */
     hd = auth_headers(j->key, 1);
     if (!WinHttpSendRequest(req, hd, (DWORD)-1, j->body, (DWORD)blen, (DWORD)blen, 0) || !WinHttpReceiveResponse(req, NULL))
     {
@@ -236,8 +243,15 @@ static DWORD WINAPI worker(LPVOID arg)
         goto done;
     }
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &sz, NULL);
-    while (WinHttpReadData(req, tmp, sizeof tmp, &got) && got)
+    for (;;)
     {
+        if (!WinHttpReadData(req, tmp, sizeof tmp, &got))
+        {
+            lost = !g_stop;
+            break;
+        }
+        if (!got)
+            break;
         sb_add(&buf, tmp, got);
         if (status != 200)
             continue;
@@ -257,6 +271,8 @@ static DWORD WINAPI worker(LPVOID arg)
     {
         if (buf.n)
             handle_line(buf.p);
+        if (lost)
+            post_msg(3, "Connection to the server was lost - the reply is incomplete");
     }
     else if (!g_stop)
     {
@@ -282,7 +298,7 @@ done:
     free(j->body);
     free(j);
     {
-        char *tj = g_stop ? NULL : tc_build();
+        char *tj = (g_stop || lost) ? NULL : tc_build(); /* never run tool calls with cut-off arguments */
         if (tj)
         {
             post_msg(5, tj);

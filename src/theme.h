@@ -97,6 +97,15 @@ static void set_theme(void)
     if (o3)
         DeleteObject(o3);
 }
+/* WM_ERASEBKGND for the secondary windows: their classes are registered once, and set_theme deletes the brush a
+   class would have kept (only the main class is updated), so they paint with the current one */
+static LRESULT erase_bg(HWND h, HDC dc)
+{
+    RECT r;
+    GetClientRect(h, &r);
+    FillRect(dc, &r, hbrBg);
+    return 1;
+}
 static void rrect(HDC dc, const RECT *r, int rad, COLORREF fill, COLORREF line)
 {
     HBRUSH b = CreateSolidBrush(fill);

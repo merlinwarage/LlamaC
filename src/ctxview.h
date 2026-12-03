@@ -21,6 +21,8 @@ static int count_tokens(const char *s, int *exact)
     int n = -1;
     if (!*s)
         return 0;
+    if (!*exact) /* an earlier call failed (server unreachable): estimate the rest instead of waiting out each timeout */
+        return (int)(strlen(s) / g_cpt);
     sb_puts(&b, "{\"content\":");
     sb_json(&b, s);
     sb_puts(&b, ",\"add_special\":false}");
@@ -204,6 +206,8 @@ static void ctxview_fill(HWND e)
 }
 static LRESULT CALLBACK CtxProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    if (m == WM_ERASEBKGND)
+        return erase_bg(h, (HDC)w);
     switch (m)
     {
     case WM_SIZE:
@@ -284,7 +288,7 @@ static void act_context(void)
         wc.lpfnWndProc = CtxProc;
         wc.hInstance = GetModuleHandleW(NULL);
         wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-        wc.hbrBackground = hbrBg;
+        wc.hbrBackground = NULL; /* erase_bg */
         wc.lpszClassName = L"LCCtx";
         RegisterClassExW(&wc);
         mono = CreateFontW(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Consolas");

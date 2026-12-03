@@ -73,12 +73,19 @@ static int inf_decode(InfS *s, const InfH *h)
 }
 static void inf_put(InfS *s, unsigned char c)
 {
-    if (s->out->n >= s->max)
+    SB *o = s->out;
+    if (o->n >= s->max)
     {
         s->err = 2;
         return;
     }
-    sb_add(s->out, (const char *)&c, 1);
+    if (o->n + 2 <= o->cap)
+    { /* fast path: called once per output byte, sb_add's growth check and memcpy cost more than the byte */
+        o->p[o->n++] = (char)c;
+        o->p[o->n] = 0;
+    }
+    else
+        sb_add(o, (const char *)&c, 1);
 }
 static void inf_codes(InfS *s, const InfH *lc, const InfH *dc)
 {
@@ -153,27 +160,22 @@ static void inf_stored(InfS *s)
     }
 }
 static void inf_fixed(InfS *s)
-{
-    static InfH lc, dc;
-    static int built;
-    if (!built)
-    {
-        short l[320];
-        int i = 0;
-        for (; i < 144; i++)
-            l[i] = 8;
-        for (; i < 256; i++)
-            l[i] = 9;
-        for (; i < 280; i++)
-            l[i] = 7;
-        for (; i < 288; i++)
-            l[i] = 8;
-        inf_build(&lc, l, 288);
-        for (i = 0; i < 30; i++)
-            l[i] = 5;
-        inf_build(&dc, l, 30);
-        built = 1;
-    }
+{ /* built per block, not cached in statics: the KB thread, tool threads and the UI inflate at the same time */
+    InfH lc, dc;
+    short l[320];
+    int i = 0;
+    for (; i < 144; i++)
+        l[i] = 8;
+    for (; i < 256; i++)
+        l[i] = 9;
+    for (; i < 280; i++)
+        l[i] = 7;
+    for (; i < 288; i++)
+        l[i] = 8;
+    inf_build(&lc, l, 288);
+    for (i = 0; i < 30; i++)
+        l[i] = 5;
+    inf_build(&dc, l, 30);
     inf_codes(s, &lc, &dc);
 }
 static void inf_dynamic(InfS *s)

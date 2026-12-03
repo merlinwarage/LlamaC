@@ -196,7 +196,9 @@ static Conv *conv_from_json(J *o, int newid)
         if (i == c->root)
             continue;
         int p = c->root;
-        if (pids[i])
+        if (pids[i] && i > 0 && !strcmp(c->n[i - 1].id, pids[i]))
+            p = i - 1; /* the usual case (a linear chat): no O(n^2) scan when loading every chat at start-up */
+        else if (pids[i])
             for (int k = 0; k < c->cnt; k++)
                 if (!strcmp(c->n[k].id, pids[i]))
                 {

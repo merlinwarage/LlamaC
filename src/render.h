@@ -216,6 +216,7 @@ static void live_commit(void)
 {
     size_t end;
     char *seg;
+    int redraw;
     if (g_live_stop || g_live_off < 0 || !g_live.n)
         return;
     end = tx_block_end(g_live.p, g_live_done, g_live.n);
@@ -229,7 +230,11 @@ static void live_commit(void)
         return;
     }
     fade_clear(); /* the plain tail is replaced: its ranges are gone */
-    SendMessageW(hChat, WM_SETREDRAW, FALSE, 0);
+    /* WM_SETREDRAW FALSE clears WS_VISIBLE: when it is already off (a frozen keep_begin, or the view is hidden) the
+       caller turns it back on; doing it here showed the jump to the caret the freeze exists to hide */
+    redraw = (GetWindowLongW(hChat, GWL_STYLE) & WS_VISIBLE) != 0;
+    if (redraw)
+        SendMessageW(hChat, WM_SETREDRAW, FALSE, 0);
     SendMessageW(hChat, EM_SETSEL, (WPARAM)g_live_off, (LPARAM)-1);
     SendMessageW(hChat, EM_REPLACESEL, FALSE, (LPARAM)L""); /* drop the plain tail */
     md_render(seg, cFg);
@@ -237,8 +242,11 @@ static void live_commit(void)
     if (g_live.n > end)
         re_add(g_live.p + end, g_live.n - end, cFg, 0, FACE); /* the open unit stays plain */
     g_live_done = end;
-    SendMessageW(hChat, WM_SETREDRAW, TRUE, 0);
-    InvalidateRect(hChat, NULL, FALSE);
+    if (redraw)
+    {
+        SendMessageW(hChat, WM_SETREDRAW, TRUE, 0);
+        InvalidateRect(hChat, NULL, FALSE);
+    }
     free(seg);
 }
 
@@ -471,13 +479,14 @@ static void flush_stream_n(size_t maxb)
             if (!g_lt.on && genPhase != 2)
                 lt_begin(NULL);
             if (g_lt.on)
-                lt_append(g_pend.p, emit, G.fade && emit < 600);
+                lt_append(g_pend.p, emit, G.fade && g_follow && emit < 600); /* scrolled away: no fade repaints */
             else
                 re_add(g_pend.p, emit, cDim, CFE_ITALIC, FACE); /* reasoning after the answer began: rare */
         }
         else
         {
-            int fade = G.fade && emit && emit < 600; /* a big catch-up chunk just appears */
+            int fade = G.fade && g_follow && emit && emit < 600; /* a big catch-up chunk just appears; scrolled away:
+                                                                    no fade (each tick repainted the whole view) */
             lt_end();
             genPhase = 2;
             if (g_live_off < 0)
@@ -646,6 +655,7 @@ static void shade_tokens(int node, LONG a, LONG b)
     memset(&cf, 0, sizeof cf);
     cf.cbSize = sizeof cf;
     cf.dwMask = CFM_BACKCOLOR;
+    int clen = (int)strlen(m->content); /* once, not per token */
     for (int i = 0; i < m->ntk; i++)
     {
         TokInfo *t = &m->tk[i];
@@ -653,7 +663,7 @@ static void shade_tokens(int node, LONG a, LONG b)
         int n, wn;
         wchar_t w[64];
         LONG lim, hit = -1;
-        if (t->p >= 0.5f || t->off + t->len > (int)strlen(m->content))
+        if (t->p >= 0.5f || t->off + t->len > clen)
             continue;
         s = m->content + t->off;
         n = t->len;
@@ -852,7 +862,26 @@ static void render_node(const int *p, int i, int n, int base)
     else
     {
         LONG ca = re_len();
-        render_content(m->content);
+        if (g_gen_live && busy && cur == genConv && p[i] == genNode && i == n - 1 && m->content[0] &&
+            !(m->tcalls && *m->tcalls) && !strstr(m->content, "think>"))
+        { /* still streaming (a re-render mid-reply: chat switch, copilot toggle): the complete units as markdown, the
+             open unit plain, and live tracking resumes from here (render_all called live_reset) - rendering the
+             partial text as final closed an open code fence and broke the live markdown for the rest of the reply */
+            size_t L = strlen(m->content), e = tx_block_end(m->content, 0, L);
+            if (e)
+            {
+                char *seg = xstrndup(m->content, e);
+                md_render(seg, cFg);
+                free(seg);
+            }
+            g_live_off = re_len();
+            if (L > e)
+                re_add(m->content + e, L - e, cFg, 0, FACE);
+            sb_add(&g_live, m->content, L);
+            g_live_done = e;
+        }
+        else
+            render_content(m->content);
         if (m->ntk && !(busy && cur == genConv && p[i] == genNode))
             shade_tokens(p[i], ca, re_len());
         if (m->tcalls && *m->tcalls)
@@ -917,7 +946,7 @@ static void render_all(void)
             re_pt = 20;
             re_nl();
             re_nl();
-            re_add(" LlamaC\n", strlen("  LlamaC\n"), cAccent, CFE_BOLD, FACE);
+            re_add(" LlamaC\n", strlen(" LlamaC\n"), cAccent, CFE_BOLD, FACE);
             re_pt = 11;
             re_add("  Ask anything. Drop images or text files to attach them.\n", strlen("  Ask anything. Drop images or text files to attach them.\n"), cDim, 0, FACE);
             re_pt = sv;
