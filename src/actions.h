@@ -343,7 +343,8 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     j->base_off = prefill ? (int)strlen(prefill) : 0;
     gl[0] = strlen(cur->n[a].content); /* streamed text is appended after the prefill */
     gc[0] = gl[0] + 1;
-    if (G.kvslot && strcmp(g_slot_conv, cur->id))
+    j->compat = cfg_compat(&G);
+    if (G.kvslot && !j->compat && strcmp(g_slot_conv, cur->id))
     { /* slot 0 holds another chat's cache: save it under that chat, load this chat's if it was ever saved */
         snprintf(j->save_id, sizeof j->save_id, "%s", g_slot_conv);
         if (kv_known(cur->id))

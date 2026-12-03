@@ -1525,7 +1525,7 @@ static char *fs_summarize(J *a)
         sb_puts(&sys, " Focus especially on: ");
         sb_puts(&sys, focus);
     }
-    if (G.kvslot)
+    if (G.kvslot && !cfg_compat(&G))
     { /* keep the conversation's KV cache: another slot, or save slot 0 and restore it afterwards */
         if (g_nslots > 1)
             slot = 1;

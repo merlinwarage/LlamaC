@@ -78,6 +78,11 @@ static void act_template(void)
 {
     if (!cur)
         return;
+    if (cfg_compat(&G))
+    { /* /apply-template and /props are llama-server's */
+        set_status("Template: only available with llama-server (Settings > Server type)");
+        return;
+    }
     char *body = build_template_body(cur, &G), *resp = http_req(L"POST", "/apply-template", body);
     SB o = {0};
     sb_puts(&o, "=== Rendered prompt (POST /apply-template, current branch) ===\n\n");

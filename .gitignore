@@ -9,6 +9,6 @@ backup
 *.exp
 *.lib
 *.manifest
-MEMORY.md
+CLAUDE.md
 data/chats.json
 *.res

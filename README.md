@@ -2,7 +2,7 @@
 
 **A lightweight, native Windows client for [`llama-server`](https://github.com/ggml-org/llama.cpp), written in pure C.**
 
-LlamaC is a single, portable `.exe` with no runtime, Electron, or browser dependency. It aims to provide a full LLM chat experience while using **about 4 MB of memory**.
+LlamaC is a single, portable `.exe` with no runtime, Electron, or browser dependency. It aims to provide a full LLM chat experience while using **about 4 MB of memory**. It is built for llama-server, and it can also talk to OpenAI-compatible APIs such as OpenAI, Gemini and Claude (see [OpenAI-compatible APIs](#openai-compatible-apis-openai-gemini-claude)).
 
 ![Language: C](https://img.shields.io/badge/language-C-blue)
 ![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
@@ -23,6 +23,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
         - [Rendering and attachments](#rendering-and-attachments)
         - [Configuration and portability](#configuration-and-portability)
     - [Quick start](#quick-start)
+    - [OpenAI-compatible APIs (OpenAI, Gemini, Claude)](#openai-compatible-apis-openai-gemini-claude)
     - [Settings](#settings)
     - [Copilot mode](#copilot-mode)
     - [Tools: file access and MCP](#tools-file-access-and-mcp)
@@ -53,7 +54,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
 
 ### Chat experience
 
-- **Streaming chat** over llama-server's OpenAI-compatible API, with live token streaming and generation speed stats.
+- **Streaming chat** over llama-server's OpenAI-compatible API, with live token streaming and generation speed stats. Other OpenAI-compatible APIs (OpenAI, Gemini, Claude, vLLM, LM Studio) work too, without the llama-server-only features.
 - **Smooth output.** Text appears a whole word at a time and fades in (the reasoning in the Thinking block too), and the view glides down as lines are added instead of jumping a line at a time. The fade-in and the gliding can be switched off under **Settings > Display**.
 - **Branching conversations.** Regenerate or edit a message and flip between alternatives (`‹ 1 / 2 ›`).
 - **Edit a reply and continue.** Correct the model's answer and let it go on from your text, as a new branch. This also continues a reply that hit the token limit.
@@ -102,7 +103,57 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
     ```
 2. Run `llamac.exe`. Set the server URL, and optionally an API key, under **Settings**.
 
+To use a cloud API instead of llama-server, see the next section.
+
+## OpenAI-compatible APIs (OpenAI, Gemini, Claude)
+
+Under **Settings > Connection**, set **Server type** to **OpenAI-compatible API**. Then enter the provider's base URL, **including its version path**, and your API key:
+
+| Provider | Server URL | API key from |
+| --- | --- | --- |
+| OpenAI | `https://api.openai.com/v1` | the OpenAI platform |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | Google AI Studio |
+| Anthropic Claude | `https://api.anthropic.com/v1` | the Claude Console |
+| vLLM, LM Studio, llama-server and others | the server's base URL ending in `/v1` | as the server requires |
+
+- **Requests** go to `<URL>/chat/completions`, and the model list comes from `<URL>/models`. The key is sent as `Authorization: Bearer <key>`.
+- **Model:** pick the model in the list at the top of the main window. If the provider does not list its models, type the name in **Settings > Model**. A model you chose is kept even when it is missing from the list, so LlamaC never switches a paid API to another model by itself.
+- **Context limit:** cloud APIs do not report their context size. Set **Context limit** under Context & compression, otherwise compression and request fitting are off.
+- **Proxy:** in this mode LlamaC uses the Windows proxy settings, as a browser does. llama-server is always reached directly.
+- The status bar names the host the chat goes to, for example `Connected to api.openai.com (OpenAI-compatible API)`.
+
+**What is sent.** Only standard OpenAI Chat Completions fields, because cloud APIs reject fields they don't know:
+
+- The messages, the model, the tools and `stream_options` (for the token counts).
+- Temperature, Top P, presence and frequency penalty and Seed, when you set them.
+- Max tokens, sent as `max_completion_tokens`.
+- Extra request JSON.
+
+**What is off in this mode,** because these are llama-server features:
+
+- Top K, Min P, repeat penalty, DRY and the think budget. They stay visible in Settings but are not sent.
+- Template kwargs, Reasoning format and the **Think** button.
+- Token confidence shading, KV cache per chat, and the **Template** viewer.
+- The context window counts tokens by an estimate, not with the server's tokenizer.
+
+**Provider notes:**
+
+- **Claude:** Anthropic describes its OpenAI-compatible endpoint as meant for testing and comparing models, not as a long-term production solution. Through it, Claude's thinking is not returned. Current Claude models reject a Temperature below 1 and any Top P, so leave both empty. **Edit reply** (continue from your text) fails on current models, because they do not accept a final assistant message.
+- **Gemini:** Google lists its OpenAI compatibility as beta. Max tokens and tool calls while streaming were not tested against it.
+- **Any provider:** if a request fails with an error about a parameter, clear that sampling field; providers differ in what each model accepts.
+
+**Your data goes to the provider.** With a cloud API, everything in the chat is sent to that company:
+
+- your messages and attachments;
+- knowledge folder passages;
+- what the file tools read, including your files' contents;
+- tool results and screenshots.
+
+Use a cloud API only for content you are allowed to share with that provider.
+
 ## Settings
+
+**Connection** has the **Server type** (llama-server or OpenAI-compatible API), the server URL, the API key (stored encrypted for your Windows account) and the **Model**, which is normally picked from the list in the main window.
 
 Settings are grouped into sections: **Connection**, **Chat template & profiles**, **Context & compression**, **Knowledge folder**, **Sampling**, **Tools & memory** and **Display**. Hover any label or field for an explanation of what it does and what an empty value or `0` means. Folder fields (root folder, KV slot folder, knowledge folder) have a **...** button that opens a folder picker. The fields scroll when they are taller than 700 px (or 80% of the screen); **Reset sampling**, **OK** and **Cancel** stay below them.
 
@@ -157,7 +208,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 - `read_file` without `offset`/`limit` returns the first 400 lines and says how many the file has.
 - `edit_file` first looks for an exact match. If there is none, it matches line by line ignoring indentation, trailing spaces and the width of inner whitespace, and re-indents the new text to the file. The result says when this happened. When nothing matches, the error shows the file's actual lines near the best guess.
 - The approval dialog of `edit_file`, `write_file` and `delete_file` shows a **diff** of what would change instead of raw JSON.
-- Before a write, edit, move or delete, the file's previous content is saved in `data\checkpoints\<chat>\`. When you use **Edit last** to go back before those tool calls, llamac asks whether to restore the files.
+- Before a write, edit, move or delete, the file's previous content is saved in `data\checkpoints\<chat>\`. When you use **Edit last** to go back before those tool calls, llamac asks whether to restore the files. Files over 20 MB are not saved, and the approval dialog warns that the change cannot be undone. A restore that fails (for example because the file is open in another program) keeps its saved copy, so you can try again.
 - **Verify command** (Settings): runs after every tool round that changed files, for example `build.bat` or `npm test`. Its output is added to the tool result, so the model sees build errors straight away. It runs in the root folder without asking, because it is your own command.
 - Read-only tools called together in one round run in parallel.
 - Tool results are capped at 60,000 characters, and at about 40% of the free context (shared by the calls of one round). Command output keeps its end, where errors are; other output keeps its beginning. ANSI colours, progress redraws and repeated warning lines are removed from command output.
@@ -299,7 +350,7 @@ With **Auto-compress when context is low** ticked, llamac keeps long chats withi
 
 - **When:** before each request, llamac estimates the prompt size: the last measured token count, plus anything added since (such as a large tool result) at the model's measured characters per token. Compression starts when the estimate passes the threshold. It is also checked after every reply.
 - **Threshold:** **Compress at %** of the context. `0` = auto, which keeps `max(15%, 4096 tokens)` free for the reply. Values are limited to 30-95%.
-- **Context size:** the server's `n_ctx` from `/props`, or **Context limit** if you set one (for example to compress earlier than the server requires).
+- **Context size:** the server's `n_ctx` from `/props`, or **Context limit** if you set one (for example to compress earlier than the server requires). With an OpenAI-compatible API there is no `/props`, so set **Context limit**.
 - **Step 1, instant:** tool results from before your latest message are replaced by a one-line stub in requests ("Earlier result of read_file(...) removed to save context: 412 lines ... call the tool again if you still need it"). The chat keeps the full text, and the view marks those results as shortened. In agent work this step is often enough, and no model call is needed.
 - **Step 2, summary:** only if step 1 did not free enough, the oldest ~70% of the messages are sent to the model to summarize. The summary uses fixed sections (goal, current state, decisions and constraints, facts and identifiers, open questions) and merges an earlier summary. It replaces those messages at the top of the chat ("Summary of earlier messages") and is added to the system message of later requests. The original messages stay available: the previous branch (`‹`) on the summary shows them. The chat's first prompt is kept with the summary and sent to the model along with it. It is not shown in the chat, but **Copy original prompt** in the chat list menu still copies it.
 - **Summary reasoning budget:** reasoning models think before they write the summary. **Summary budget** (default 1024 tokens) caps that thinking with llama-server's `reasoning_budget_tokens`, which recent llama-server builds support. Without a cap, a 27B Qwen3 model needed about 3 minutes for an 8k-token transcript. The status bar shows the progress while the summary streams.
@@ -438,7 +489,7 @@ src/
   modelstats.h      per-model statistics and characters-per-token calibration
 tests/
   textops_tests.c   whitespace-tolerant edit, log folding, diff, BM25
-  request_tests.c   request building: stubs, reminder, fitting, logprobs, prefill, tool images
+  request_tests.c   request building: stubs, reminder, fitting, logprobs, prefill, tool images, OpenAI-compatible mode
   docs_tests.c      inflate, PDF / DOCX / XLSX text (fixtures from make_doc_fixtures.py)
   skills_tests.c    SKILL.md front matter
   kb_tests.c        knowledge folder: folding, chunking, search, follow-ups (optional timing run over files)
@@ -462,6 +513,15 @@ For developers: building with `/DLLAMAC_TOOLTEST` adds `llamac.exe --tool <name>
 
 Only parameters you set in the client are included in the request. When tools are enabled, the request also carries the `tools` array, and tool results are sent back as `tool` messages.
 
+With **Server type** set to **OpenAI-compatible API**, the URL is the API base including its version path, and only two endpoints are used:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST <URL>/chat/completions` | Streaming chat (`stream: true`, `stream_options: {"include_usage": true}`), the compression summary and `summarize_file` |
+| `GET <URL>/models` | The model list (optional: a model typed in Settings is used when it fails) |
+
+Token counts come from the `usage` chunk at the end of the stream, instead of llama-server's per-token timings.
+
 ## Security notes
 
 - Tool calls are executed with your Windows account's permissions. Keep approval prompts on for write tools and for MCP servers you do not fully trust.
@@ -475,6 +535,7 @@ Only parameters you set in the client are included in the request. When tools ar
 - With a **KV slot folder** set, llamac deletes files in that folder, but only ones named `llamac-*.bin`.
 - File checkpoints (`data\checkpoints\`) keep earlier versions of changed files. Delete a chat to remove its checkpoints.
 - With a **knowledge folder**, passages of its documents are sent to the server with your messages and saved in the chat files, and their extracted text is cached in `data\kb\`. Choose a folder whose contents may go to that server.
+- With **Server type** set to a cloud API, everything in a chat leaves your computer: messages, attachments, knowledge passages, file contents read by tools, tool results and screenshots. The API key is stored encrypted with Windows DPAPI for your account, but it is shown in plain text in the Settings dialog.
 
 ## Limitations
 
@@ -486,6 +547,7 @@ Only parameters you set in the client are included in the request. When tools ar
 - Attachments are limited to 100 MB per file.
 - Markdown rendering is a lightweight subset, not a full CommonMark implementation.
 - The knowledge folder matches words, not meaning, and recognises a follow-up only by words such as _it_ or _that_; a follow-up without one ("Part-timers?") is searched on its own.
+- OpenAI-compatible APIs get only the standard Chat Completions fields; llama-server features (token shading, KV cache per chat, Template viewer, Think button, extra samplers) are off there. Anthropic's native Messages API is not supported, only its OpenAI-compatible endpoint, which does not return Claude's thinking.
 
 ## Contributing
 

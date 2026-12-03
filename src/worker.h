@@ -10,11 +10,14 @@ typedef struct
     char key[256];
     int base_off;                     /* bytes already in the answer (prefill): token offsets start here */
     char save_id[40], restore_id[40]; /* KV cache per chat: save the slot for one chat, restore it for another */
+    int compat;                       /* OpenAI-compatible API (cfg_compat): its paths, usage instead of timings */
 } Job;
 static int g_w_off;    /* worker: bytes of answer content received so far (for token offsets) */
 #define TOK_KEEP 0.9f /* tokens at least this likely are not kept (they are never shaded) */
 
 static int g_last_prompt_n, g_last_pred_n; /* file-scope in worker.h */
+static int g_w_compat;     /* the running job talks to an OpenAI-compatible API */
+static DWORD g_w_t0;       /* tick of the job's first streamed output (speed from usage, which has no timings) */
 static void post_msg(int kind, const char *text)
 {
     Msg *m = (Msg *)malloc(sizeof *m);
@@ -65,6 +68,8 @@ static void handle_line(char *ln)
         if (fr && !strcmp(fr, "length"))
             post_msg(13, "");
     }
+    if (!g_w_t0 && ((rc && *rc) || (c && *c) || j_get(d, "tool_calls")))
+        g_w_t0 = GetTickCount();
     if (rc && *rc)
         post_msg(1, rc);
     if (c && *c)
@@ -140,6 +145,21 @@ static void handle_line(char *ln)
         g_last_pred_n = gn;
         post_msg(2, b);
     }
+    else if (g_w_compat && (t = j_get(r, "usage")) != NULL && t->t == J_OBJ)
+    { /* OpenAI-compatible API: stream_options.include_usage sends the counts in a last chunk (choices empty) */
+        char b[300];
+        int pn = (int)j_num(j_get(t, "prompt_tokens"), 0), gn = (int)j_num(j_get(t, "completion_tokens"), 0);
+        double secs = g_w_t0 ? (GetTickCount() - g_w_t0) / 1000.0 : 0;
+        if (pn > 0 || gn > 0)
+        {
+            int n = snprintf(b, sizeof b, "prompt %d tok   |   generated %d tok", pn, gn);
+            if (secs > 0.2 && n > 0)
+                snprintf(b + n, sizeof b - (size_t)n, " @ %.1f t/s", gn / secs);
+            g_last_prompt_n = pn;
+            g_last_pred_n = gn;
+            post_msg(2, b);
+        }
+    }
     j_free(r);
 }
 /* KV cache per chat (llama-server --slot-save-path): save slot 0 under one chat's name, load another's.
@@ -200,6 +220,8 @@ static DWORD WINAPI worker(LPVOID arg)
     int lost = 0; /* the connection broke mid-stream (not Stop): the reply is incomplete */
     tc_reset();
     g_w_off = j->base_off;
+    g_w_compat = j->compat;
+    g_w_t0 = 0;
     if (j->save_id[0])
     {
         post_msg(9, "Saving the KV cache of the previous chat ...");
@@ -212,12 +234,12 @@ static DWORD WINAPI worker(LPVOID arg)
         if (!slot_action("restore", j->restore_id))
             post_msg(15, j->restore_id); /* file gone (e.g. deleted by hand): stop asking for it */
     }
-    if (!url_parse(j->url, "/v1/chat/completions", &u))
+    if (!url_parse(j->url, j->compat ? "/chat/completions" : "/v1/chat/completions", &u))
     {
         post_msg(3, "Invalid server URL");
         goto done;
     }
-    ses = WinHttpOpen(L"llamac/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0);
+    ses = WinHttpOpen(L"llamac/1.0", http_access(j->compat), NULL, NULL, 0);
     if (!ses)
     {
         post_msg(3, "WinHttpOpen failed");

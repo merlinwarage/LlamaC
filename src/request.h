@@ -461,18 +461,22 @@ static char *build_request(Conv *c, const Cfg *g)
 {
     SB s = {0};
     char *tl = tools_schema_build();
+    int compat = cfg_compat(g); /* OpenAI-compatible API: standard fields only (config.h) */
     sb_putc(&s, '{');
     build_messages(&s, c, g, tl ? strlen(tl) : 0);
-    sb_puts(&s, ",\"stream\":true,\"timings_per_token\":true,\"return_progress\":true");
+    if (compat) /* the token counts arrive in one last chunk (usage), there are no per-token timings */
+        sb_puts(&s, ",\"stream\":true,\"stream_options\":{\"include_usage\":true}");
+    else
+        sb_puts(&s, ",\"stream\":true,\"timings_per_token\":true,\"return_progress\":true");
     if (tl)
     {
         sb_puts(&s, ",\"tools\":");
         sb_puts(&s, tl);
         free(tl);
     }
-    else if (g->logprobs) /* llama-server rejects logprobs together with tools in streaming mode */
+    else if (g->logprobs && !compat) /* llama-server rejects logprobs together with tools in streaming mode */
         sb_puts(&s, ",\"logprobs\":true,\"top_logprobs\":5");
-    if (g->kvslot) /* the per-chat KV cache is saved from / restored into this slot */
+    if (g->kvslot && !compat) /* the per-chat KV cache is saved from / restored into this slot */
         sb_puts(&s, ",\"id_slot\":0");
     if (g->model[0])
     {
@@ -484,7 +488,7 @@ static char *build_request(Conv *c, const Cfg *g)
         const Field *f = &FIELDS[i];
         const char *v = (const char *)g + f->off;
         char *e, nb[40];
-        if (f->kind != 1 || !f->rkey || !*v)
+        if (f->kind != 1 || !f->rkey || !*v || (compat && !compat_key(f->rkey)))
             continue;
         double d = strtod(v, &e);
         if (e == v || !isfinite(d))
@@ -494,14 +498,16 @@ static char *build_request(Conv *c, const Cfg *g)
         if (!strcmp(f->rkey, "seed") && d < 0)
             continue;
         fmt_num(nb, d);
-        sb_printf(&s, ",\"%s\":%s", f->rkey, nb);
+        /* OpenAI deprecated max_tokens (o-series models reject it); max_completion_tokens is also what Claude's
+           compatibility layer documents */
+        sb_printf(&s, ",\"%s\":%s", compat && !strcmp(f->rkey, "max_tokens") ? "max_completion_tokens" : f->rkey, nb);
     }
-    if (g->rfmt[0])
+    if (g->rfmt[0] && !compat)
     {
         sb_puts(&s, ",\"reasoning_format\":");
         sb_json(&s, g->rfmt);
     }
-    if (g->kwargs[0] || g->nothink)
+    if ((g->kwargs[0] || g->nothink) && !compat) /* chat_template_kwargs reach llama-server's Jinja template only */
     {
         J *k = g->kwargs[0] ? json_parse_strict(g->kwargs) : NULL;
         if (g->nothink)

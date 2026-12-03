@@ -307,6 +307,62 @@ static void t_nothink(Cfg *g)
     conv_free(c);
 }
 
+/* OpenAI-compatible API (Settings > Server type): only standard Chat Completions fields, even with every
+   llama-server option set; the same settings still reach llama-server unchanged */
+static void t_compat(Cfg *g)
+{
+    Conv *c = agent_chat(1, 100);
+    Cfg h = *g;
+    char *b;
+    g_req_lim = 0;
+    strcpy(h.temp, "0.7");
+    strcpy(h.top_k, "40");
+    strcpy(h.top_p, "0.9");
+    strcpy(h.min_p, "0.05");
+    strcpy(h.rep, "1.1");
+    strcpy(h.dry, "0.8");
+    strcpy(h.rbud, "512");
+    strcpy(h.maxtok, "2048");
+    strcpy(h.seed, "7");
+    strcpy(h.rfmt, "deepseek");
+    strcpy(h.kwargs, "{\"x\":1}");
+    strcpy(h.model, "gpt-test");
+    h.kvslot = h.logprobs = h.nothink = 1;
+    b = build_request(c, &h); /* llama-server: its own fields are sent */
+    CHECK(valid_json(b));
+    CHECK(strstr(b, "\"timings_per_token\":true") != NULL);
+    CHECK(strstr(b, "\"top_k\":40") != NULL);
+    CHECK(strstr(b, "\"max_tokens\":2048") != NULL);
+    CHECK(strstr(b, "\"id_slot\":0") != NULL);
+    free(b);
+    h.provider = 1;
+    CHECK(!strcmp(ep_chat(&h), "/chat/completions") && !strcmp(ep_models(&h), "/models"));
+    b = build_request(c, &h);
+    CHECK(valid_json(b));
+    CHECK(strstr(b, "\"stream_options\":{\"include_usage\":true}") != NULL);
+    CHECK(strstr(b, "\"model\":\"gpt-test\"") != NULL);
+    CHECK(strstr(b, "\"temperature\":0.7") != NULL);
+    CHECK(strstr(b, "\"top_p\":0.9") != NULL);
+    CHECK(strstr(b, "\"seed\":7") != NULL);
+    CHECK(strstr(b, "\"max_completion_tokens\":2048") != NULL);
+    CHECK(strstr(b, "\"max_tokens\"") == NULL);
+    CHECK(strstr(b, "\"tools\"") == NULL || strstr(b, "\"logprobs\"") == NULL);
+    {
+        static const char *const gone[] = {"timings_per_token", "return_progress", "id_slot", "top_k", "min_p", "repeat_penalty",
+                                           "dry_multiplier", "reasoning_budget_tokens", "reasoning_format", "chat_template_kwargs",
+                                           "enable_thinking", "\"logprobs\"", NULL};
+        for (int i = 0; gone[i]; i++)
+            if (strstr(b, gone[i]))
+            {
+                printf("  compat body still has %s\n", gone[i]);
+                CHECK(0);
+            }
+    }
+    dump("compat", b);
+    free(b);
+    conv_free(c);
+}
+
 int main(int argc, char **argv)
 {
     Cfg g;
@@ -321,6 +377,7 @@ int main(int argc, char **argv)
     t_prefill(&g);
     t_tool_image(&g);
     t_nothink(&g);
+    t_compat(&g);
     printf("%d checks, %d failed\n", runs, fails);
     return fails != 0;
 }

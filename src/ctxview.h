@@ -21,6 +21,8 @@ static int count_tokens(const char *s, int *exact)
     int n = -1;
     if (!*s)
         return 0;
+    if (cfg_compat(&G))
+        *exact = 0; /* /tokenize is llama-server's: an OpenAI-compatible API has none */
     if (!*exact) /* an earlier call failed (server unreachable): estimate the rest instead of waiting out each timeout */
         return (int)(strlen(s) / g_cpt);
     sb_puts(&b, "{\"content\":");

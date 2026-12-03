@@ -32,6 +32,12 @@ static int url_parse(const char *base, const char *ep, Url *u)
     u->secure = (uc.nScheme == INTERNET_SCHEME_HTTPS);
     return 1;
 }
+/* llama-server is reached directly (usually this PC or the LAN). An OpenAI-compatible API is usually a cloud
+   service: Windows' proxy settings apply (direct when none is set), as they do in a browser. */
+#ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+#define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4 /* Windows 8.1+ */
+#endif
+static DWORD http_access(int compat) { return compat ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY; }
 static wchar_t *auth_headers(const char *key, int json)
 {
     SB h = {0};
@@ -59,7 +65,7 @@ static char *http_req_x(const wchar_t *method, const char *ep, const char *body,
             snprintf(err, es, "invalid server URL");
         return NULL;
     }
-    HINTERNET ses = WinHttpOpen(L"llamac/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0), con = NULL, req = NULL;
+    HINTERNET ses = WinHttpOpen(L"llamac/1.0", http_access(cfg_compat(&G)), NULL, NULL, 0), con = NULL, req = NULL;
     SB out = {0};
     int ok = 0;
     wchar_t *hd = auth_headers(G.key, body != NULL);
@@ -147,14 +153,31 @@ static void refresh_models(void)
 {
     char *b;
     J *r;
-    int sel = -1, cnt = 0;
-    char info[600];
+    int sel = -1, cnt = 0, compat = cfg_compat(&G);
+    char info[600], err[400];
     SendMessageW(hModel, CB_RESETCONTENT, 0, 0);
     memset(srvdef, 0, sizeof srvdef);
-    b = http_req(L"GET", "/v1/models", NULL);
+    if (compat)
+    { /* no /props: the context size comes from Settings > Context limit; images are assumed to be understood */
+        g_nctx = 0;
+        g_vision = 1;
+        g_nslots = 0;
+        setstr(&g_tmpl, "");
+    }
+    b = http_req_x(L"GET", ep_models(&G), NULL, 15000, err, sizeof err);
+    if (!b && compat && G.model[0])
+    { /* some APIs do not list models for this key: the model typed in Settings is used as it is */
+        wchar_t *w = w_from(G.model);
+        SendMessageW(hModel, CB_SETCURSEL, (WPARAM)SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)w), 0);
+        free(w);
+        snprintf(info, sizeof info, "Model list not available (%.200s) - using the model from Settings: %.100s", err, G.model);
+        set_status(info);
+        return;
+    }
     if (!b)
     {
-        set_status("Server not reachable - check Settings > Server URL (and API key)");
+        snprintf(info, sizeof info, "Server not reachable - check Settings > Server URL (and API key). %.300s", err);
+        set_status(info);
         return;
     }
     r = json_parse(b);
@@ -172,6 +195,12 @@ static void refresh_models(void)
             sel = idx;
         cnt++;
     }
+    if (sel < 0 && compat && G.model[0])
+    { /* not in the list (the list may be partial): keep the model chosen in Settings, never switch a paid API silently */
+        wchar_t *w = w_from(G.model);
+        sel = (int)SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)w);
+        free(w);
+    }
     if (sel < 0 && cnt > 0)
     {
         sel = 0;
@@ -180,6 +209,16 @@ static void refresh_models(void)
     if (sel >= 0)
         SendMessageW(hModel, CB_SETCURSEL, (WPARAM)sel, 0);
     j_free(r);
+    if (compat)
+    { /* name the host: what is sent goes there */
+        Url u;
+        char *host = url_parse(G.url, "", &u) ? u_from(u.host) : NULL;
+        snprintf(info, sizeof info, "Connected to %.120s (OpenAI-compatible API)  |  %d model(s)  |  %s", host ? host : G.url, cnt,
+                 G.ctx_limit > 0 ? "context limit from Settings" : "set Settings > Context limit for compression and fitting");
+        free(host);
+        set_status(info);
+        return;
+    }
     snprintf(info, sizeof info, "Connected  |  %d model(s)", cnt);
     b = http_req(L"GET", "/props", NULL);
     if (b)

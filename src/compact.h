@@ -124,12 +124,17 @@ static char *llm_complete(const char *system, const char *user, int max_tokens, 
     /* Reasoning models think before the summary: measured ~2100 reasoning + ~700 summary tokens for an 8k-token
        transcript (Qwen3 27B). A reasoning budget (llama-server reasoning_budget_tokens) caps the thinking; thinking
        is not forced off, since some models answer enable_thinking:false with an empty reply. */
-    sb_printf(&body, "}],\"stream\":true,\"max_tokens\":%d,\"temperature\":0.2", max_tokens);
-    if (id_slot >= 0)
+    if (cfg_compat(&G))
+        /* OpenAI-compatible API: standard fields only. No temperature: current Claude models reject values below 1
+           and OpenAI's reasoning models accept only the default; max_tokens is deprecated there */
+        sb_printf(&body, "}],\"stream\":true,\"max_completion_tokens\":%d", max_tokens);
+    else
+        sb_printf(&body, "}],\"stream\":true,\"max_tokens\":%d,\"temperature\":0.2", max_tokens);
+    if (id_slot >= 0 && !cfg_compat(&G))
         sb_printf(&body, ",\"id_slot\":%d", id_slot);
-    if (G.sumbud > 0)
+    if (G.sumbud > 0 && !cfg_compat(&G))
         sb_printf(&body, ",\"reasoning_budget_tokens\":%d", G.sumbud);
-    if (G.kwargs[0])
+    if (G.kwargs[0] && !cfg_compat(&G))
     {
         J *k = json_parse_strict(G.kwargs);
         if (k && k->t == J_OBJ)
@@ -142,13 +147,13 @@ static char *llm_complete(const char *system, const char *user, int max_tokens, 
         sb_json(&body, G.model);
     }
     sb_putc(&body, '}');
-    if (!url_parse(G.url, "/v1/chat/completions", &u))
+    if (!url_parse(G.url, ep_chat(&G), &u))
     {
         snprintf(err, es, "invalid server URL");
         free(body.p);
         return NULL;
     }
-    ses = WinHttpOpen(L"llamac/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0);
+    ses = WinHttpOpen(L"llamac/1.0", http_access(cfg_compat(&G)), NULL, NULL, 0);
     if (ses)
     {
         WinHttpSetTimeouts(ses, 5000, 5000, 30000, 900000); /* a slow model can think for minutes before the first summary token */

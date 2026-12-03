@@ -322,8 +322,13 @@ typedef struct
 } SItem;
 static const SItem SLAY_L[] = {
     {"#", "Connection", NULL, 0},
-    {"url", NULL, "Address of llama-server, e.g. http://127.0.0.1:8080. Models come from /v1/models; the context size and the server's sampling defaults from /props.", 0},
-    {"key", NULL, "Sent as 'Authorization: Bearer <key>'. Only needed when llama-server was started with --api-key.", 0},
+    {"provider", NULL, "llama-server: everything works (context size from /props, KV cache per chat, token shading, Template, reasoning settings). "
+                       "OpenAI-compatible API: OpenAI, Gemini, Claude, vLLM, LM Studio and others - only standard request fields are sent, the llama-server features are off; set Context limit below for compression. "
+                       "A cloud API receives everything in the chat: attachments, file tool results, knowledge passages. Do not use it for data that must not leave the company.", 0},
+    {"url", NULL, "llama-server: its address, e.g. http://127.0.0.1:8080 (models from /v1/models, context size and sampling defaults from /props). "
+                  "OpenAI-compatible API: the base URL including the version path, as in the provider's docs: https://api.openai.com/v1, https://generativelanguage.googleapis.com/v1beta/openai, https://api.anthropic.com/v1 (requests go to <URL>/chat/completions, the model list to <URL>/models).", 0},
+    {"key", NULL, "Sent as 'Authorization: Bearer <key>'. llama-server: only when started with --api-key. Cloud APIs: the API key from the provider's console. Stored encrypted for your Windows account.", 0},
+    {"model", NULL, "Model name sent with each request. Normally chosen in the list at the top of the main window; type one here when the server does not list its models (the name from the provider's docs, e.g. gpt-4.1 or claude-opus-5-5).", 0},
     {"#", "Chat template & profiles", NULL, 0},
     {"sys", NULL, "Sent as the system message at the start of every request. Save / Delete keep named profiles in data\\prompts.json: the prompt together with the reminder, tool set, temperature, top-k/p, min-p, reasoning budget and template kwargs.", 0},
     {"remind", "Reminder", "A few words added to the end of your latest message when it is sent (not stored, not shown), e.g. 'Answer in Hungarian. Keep it short.' Small models follow instructions at the end of the context better than ones at the start. Costs a few tokens; the prompt cache stays valid.", 0},
@@ -623,6 +628,8 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         else if (LOWORD(w) == IDOK)
         {
+            char conn0[1100]; /* server type, URL, key and model before: a change asks the server again */
+            snprintf(conn0, sizeof conn0, "%d|%s|%s|%s", G.provider, G.url, G.key, G.model);
             for (int i = 0; i < NFIELDS; i++)
             {
                 const Field *f = &FIELDS[i];
@@ -634,6 +641,11 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 {
                     int s = (int)SendMessageW(setCtl[i], CB_GETCURSEL, 0, 0);
                     G.toolset = s < 0 ? 0 : s;
+                }
+                else if (!strcmp(f->key, "provider"))
+                {
+                    int s = (int)SendMessageW(setCtl[i], CB_GETCURSEL, 0, 0);
+                    G.provider = s == 1 ? 1 : 0;
                 }
                 else
                 {
@@ -667,6 +679,12 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             skills_btn_update();
             set_theme();
             render_all();
+            {
+                char conn1[1100];
+                snprintf(conn1, sizeof conn1, "%d|%s|%s|%s", G.provider, G.url, G.key, G.model);
+                if (strcmp(conn0, conn1))
+                    refresh_models(); /* the model list, and with llama-server the context size and defaults */
+            }
             DestroyWindow(h);
         }
         else if (LOWORD(w) == IDCANCEL)
@@ -895,6 +913,15 @@ static void show_settings(void)
                     SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"Chat: date, memory, guides, MCP");
                     SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"None");
                     SendMessageW(setCtl[fi], CB_SETCURSEL, (WPARAM)G.toolset, 0);
+                }
+                else if (!strcmp(f->key, "provider"))
+                {
+                    setCtl[fi] = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
+                                                 x + lw, y, w - lw - 10, 200, pg, NULL, NULL, NULL);
+                    SetWindowTheme(setCtl[fi], G.dark ? L"DarkMode_CFD" : L"CFD", NULL);
+                    SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"llama-server");
+                    SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"OpenAI-compatible API (OpenAI, Gemini, Claude ...)");
+                    SendMessageW(setCtl[fi], CB_SETCURSEL, (WPARAM)G.provider, 0);
                 }
                 else if (!strcmp(f->key, "fsroot") || !strcmp(f->key, "kvdir") || !strcmp(f->key, "kbdir"))
                 { /* folder: edit box + "..." button that opens the folder picker */

@@ -40,6 +40,7 @@ typedef struct
     int copilot;                             /* 1 = copilot mode: tray icon, global hotkey, floating panel */
     char cphk[48];                           /* copilot hotkey, e.g. "Ctrl+Shift+Space" */
     int cpx, cpy, cpw, cpup;                 /* copilot panel: left, anchored edge y, width (0 = not placed yet), 1 = grows upwards */
+    int provider;                            /* 0 llama-server, 1 OpenAI-compatible API (OpenAI, Gemini, Claude, vLLM ...) */
 } Cfg;
 /* kind: 0 text, 1 number override (string, empty = server default), 2 integer, 3 checkbox */
 typedef struct
@@ -51,9 +52,10 @@ typedef struct
 } Field;
 #define FLD(k, l, t, m, rk, pk) {k, l, t, offsetof(Cfg, m), sizeof(((Cfg *)0)->m), rk, pk}
 static const Field FIELDS[] = {
+    FLD("provider", "Server type", 2, provider, NULL, NULL),
     FLD("url", "Server URL", 0, url, NULL, NULL),
     FLD("key", "API key", 0, key, NULL, NULL),
-    FLD("model", NULL, 0, model, NULL, NULL),
+    FLD("model", "Model", 0, model, NULL, NULL),
     FLD("sys", "System prompt", 0, sys, NULL, NULL),
     FLD("sysname", NULL, 0, sysname, NULL, NULL), /* name of the selected saved prompt */
     FLD("kwargs", "Jinja template kwargs (JSON)", 0, kwargs, NULL, NULL),
@@ -114,6 +116,27 @@ static const Field FIELDS[] = {
     FLD("cpup", NULL, 2, cpup, NULL, NULL),
 };
 #define NFIELDS ((int)(sizeof FIELDS / sizeof FIELDS[0]))
+
+/* ---------- server type ----------
+   llama-server: the URL is the server root and the paths start with /v1; the request may carry llama-server's own
+   fields (timings, progress, slots, sampling extras, template kwargs) and its own endpoints are used (/props,
+   /tokenize, /slots, /apply-template).
+   OpenAI-compatible: the URL is the API base INCLUDING its version path, as OpenAI's SDKs take it, e.g.
+   https://api.openai.com/v1, https://generativelanguage.googleapis.com/v1beta/openai or https://api.anthropic.com/v1.
+   Only OpenAI Chat Completions fields are sent: cloud APIs answer unknown fields with an error. */
+static int cfg_compat(const Cfg *g) { return g->provider == 1; }
+static const char *ep_chat(const Cfg *g) { return cfg_compat(g) ? "/chat/completions" : "/v1/chat/completions"; }
+static const char *ep_models(const Cfg *g) { return cfg_compat(g) ? "/models" : "/v1/models"; }
+/* request keys an OpenAI-compatible API accepts (llama-server's top_k, min_p, repeat_penalty, dry_multiplier and
+   reasoning_budget_tokens are not among them) */
+static int compat_key(const char *rkey)
+{
+    static const char *const ok[] = {"temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens", "seed", NULL};
+    for (int i = 0; ok[i]; i++)
+        if (!strcmp(ok[i], rkey))
+            return 1;
+    return 0;
+}
 static int fidx(const char *key)
 {
     for (int i = 0; i < NFIELDS; i++)
@@ -261,6 +284,8 @@ static void cfg_parse(Cfg *g, char *txt)
         g->compact_pct = 0;
     if (g->toolset < 0 || g->toolset > 2)
         g->toolset = 0;
+    if (g->provider < 0 || g->provider > 1)
+        g->provider = 0;
     if (g->sumbud < 0)
         g->sumbud = 0;
     if (g->kvmax < 0)
