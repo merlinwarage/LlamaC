@@ -56,6 +56,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
 
 - **Streaming chat** over llama-server's OpenAI-compatible API, with live token streaming and generation speed stats. Other OpenAI-compatible APIs (OpenAI, Gemini, Claude, vLLM, LM Studio) work too, without the llama-server-only features.
 - **Smooth output.** Text appears a whole word at a time and fades in (the reasoning in the Thinking block too), and the view glides down as lines are added instead of jumping a line at a time. The fade-in and the gliding can be switched off under **Settings > Display**.
+- **Model per reply.** Each answer's header names the model that wrote it (for a llama-server model, its `.gguf` file name), so a chat that switched models shows which reply came from which. It is saved with the chat.
 - **Branching conversations.** Regenerate or edit a message and flip between alternatives (`‹ 1 / 2 ›`).
 - **Edit a reply and continue.** Correct the model's answer and let it go on from your text, as a new branch. This also continues a reply that hit the token limit.
 - **Message queue.** Press Enter while the model is working, and the message is sent when the reply is complete.
@@ -107,7 +108,9 @@ To use a cloud API instead of llama-server, see the next section.
 
 ## OpenAI-compatible APIs (OpenAI, Gemini, Claude)
 
-Under **Settings > Connection**, set **Server type** to **OpenAI-compatible API**. Then enter the provider's base URL, **including its version path**, and your API key:
+Under **Settings > Connection**, set **Server type** to **OpenAI-compatible API**. Then enter the provider's base URL, **including its version path**, and your API key. In this mode **Server URL** is a list you can also type into: it offers the addresses below, and an address you save with **OK** moves to the top. The list is the `urls=` line in `data\settings.v2.txt` (addresses separated by `|`); edit that line to remove one.
+
+**Switching between servers.** The llama-server address is kept while you use an API, so switching **Server type** back brings it back. **API keys are kept per address:** picking another address, or switching Server type, shows the key saved for that address, or an empty box if there is none. A key is never sent to an address it was not entered for. All keys are stored encrypted for your Windows account (DPAPI). To forget a key, clear the box for that address and press **OK**.
 
 | Provider | Server URL | API key from |
 | --- | --- | --- |
@@ -168,6 +171,7 @@ Turn on **Copilot mode** under **Settings > Display** to keep LlamaC in the tray
 - The **hotkey** (default `Ctrl+Shift+Space`, set it under **Settings > Display**) or a click on the tray icon shows a small floating panel with the full input box: attachments, Think, Tools, MCP, Send/Stop and the message queue work as in the main window.
 - The panel shows only the latest exchange and grows with the answer. **New** clears it, **Copy** copies the last reply, **Open app** brings back the main window with the whole conversation, **Hide** (or `Esc`) hides it.
 - Drag the panel by its header and resize its width at the left or right edge. In the lower half of the screen it grows upwards, in the upper half downwards. Its position is remembered.
+- Turning **Copilot mode** on and pressing **OK** switches to the panel at once. After **Open app**, the **Copilot** button in the main window's header (shown only in copilot mode) brings the panel back, as the hotkey does.
 - Closing or minimizing the main window keeps LlamaC in the tray. To quit, use **Exit** in the tray icon's menu (right-click).
 - Hotkey format: modifiers `Ctrl`, `Alt`, `Shift`, `Win` plus a key (`A`-`Z`, `0`-`9`, `F1`-`F24`, `Space`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, `Pause`), for example `Win+Alt+L` or `F9`. If another program already uses it, the status line says so. Avoid `Ctrl+Alt` combinations on keyboards with AltGr.
 

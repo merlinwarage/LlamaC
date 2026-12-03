@@ -363,6 +363,63 @@ static void t_compat(Cfg *g)
     conv_free(c);
 }
 
+/* the Server URL list of OpenAI-compatible mode (G.urls): last used first, no duplicates, bounded */
+static void t_urls(void)
+{
+    char l[64] = "a/v1|b/v1|c/v1";
+    url_list_add(l, sizeof l, "b/v1");
+    CHECK(!strcmp(l, "b/v1|a/v1|c/v1"));
+    url_list_add(l, sizeof l, "new/v1");
+    CHECK(!strcmp(l, "new/v1|b/v1|a/v1|c/v1"));
+    url_list_add(l, sizeof l, "");
+    url_list_add(l, sizeof l, "x|y");
+    CHECK(!strcmp(l, "new/v1|b/v1|a/v1|c/v1"));
+    {
+        char s[16] = "aaaa|bbbb|cccc"; /* 15 bytes with the NUL: adding "dddd" must drop from the end */
+        url_list_add(s, sizeof s, "dddd");
+        CHECK(!strcmp(s, "dddd|aaaa|bbbb"));
+    }
+    {
+        Cfg d;
+        cfg_defaults(&d);
+        CHECK(strstr(d.urls, "https://api.openai.com/v1") == d.urls);
+        CHECK(strstr(d.urls, "|https://openrouter.ai/api/v1") != NULL);
+        /* llama-server URL: saved one, else the URL while in llama-server mode, else the default */
+        strcpy(d.url, "http://10.0.0.5:9000");
+        CHECK(!strcmp(cfg_llurl(&d), "http://10.0.0.5:9000"));
+        d.provider = 1;
+        CHECK(!strcmp(cfg_llurl(&d), "http://127.0.0.1:8080"));
+        strcpy(d.llurl, "http://10.0.0.5:9000");
+        CHECK(!strcmp(cfg_llurl(&d), "http://10.0.0.5:9000"));
+    }
+}
+
+/* API key per server URL (G.keys): set, replace, remove, never mixed up between URLs, bounded */
+static void t_keymap(void)
+{
+    char m[128] = "", k[64];
+    keymap_set(m, sizeof m, "https://a/v1", "ka");
+    keymap_set(m, sizeof m, "https://b/v1", "kb");
+    CHECK(keymap_get(m, "https://a/v1", k, sizeof k) && !strcmp(k, "ka"));
+    CHECK(keymap_get(m, "https://b/v1", k, sizeof k) && !strcmp(k, "kb"));
+    CHECK(!keymap_get(m, "https://a/v", k, sizeof k) && !k[0]); /* a prefix is another URL */
+    CHECK(!keymap_get(m, "https://c/v1", k, sizeof k) && !k[0]);
+    keymap_set(m, sizeof m, "https://a/v1", "ka2"); /* replaced and moved first */
+    CHECK(!strcmp(m, "https://a/v1\tka2\nhttps://b/v1\tkb\n"));
+    keymap_set(m, sizeof m, "https://b/v1", ""); /* emptied box: removed */
+    CHECK(!strcmp(m, "https://a/v1\tka2\n"));
+    keymap_set(m, sizeof m, "bad\turl", "k");
+    keymap_set(m, sizeof m, "u", "bad\nkey");
+    CHECK(!strcmp(m, "https://a/v1\tka2\n"));
+    {
+        char s[40] = "";
+        keymap_set(s, sizeof s, "u1", "0123456789"); /* 14 bytes per entry */
+        keymap_set(s, sizeof s, "u2", "0123456789");
+        keymap_set(s, sizeof s, "u3", "0123456789"); /* 42 > 40: the oldest (u1) goes */
+        CHECK(keymap_get(s, "u3", k, sizeof k) && keymap_get(s, "u2", k, sizeof k) && !keymap_get(s, "u1", k, sizeof k));
+    }
+}
+
 int main(int argc, char **argv)
 {
     Cfg g;
@@ -378,6 +435,8 @@ int main(int argc, char **argv)
     t_tool_image(&g);
     t_nothink(&g);
     t_compat(&g);
+    t_urls();
+    t_keymap();
     printf("%d checks, %d failed\n", runs, fails);
     return fails != 0;
 }

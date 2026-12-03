@@ -94,6 +94,7 @@ static LRESULT CALLBACK InputProc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     return CallWindowProcW(oldInput, h, m, w, l);
 }
+#define CHAT_TOP_GAP 10 /* px between the header line and the chat view: the first message touched the line */
 static void layout(void)
 {
     RECT rc;
@@ -122,10 +123,11 @@ static void layout(void)
     }
     SetRect(&rcHead, x0, 0, W, 60);
     {
-        const int ids[] = {IDC_REFRESH, IDC_SET, IDC_TEMPLATE, IDC_IMP, IDC_EXP};
-        const int wd[] = {38, 88, 84, 76, 76};
-        int x = W - 14;
-        for (int i = 0; i < 5; i++)
+        const int ids[] = {IDC_REFRESH, IDC_SET, IDC_TEMPLATE, IDC_IMP, IDC_EXP, IDC_CP_FLOAT};
+        const int wd[] = {38, 88, 84, 76, 76, 84};
+        int x = W - 14, nh = G.copilot ? 6 : 5; /* Copilot: back to the floating panel, only in copilot mode */
+        ShowWindow(B(IDC_CP_FLOAT), G.copilot ? SW_SHOW : SW_HIDE);
+        for (int i = 0; i < nh; i++)
         {
             x -= wd[i];
             MoveWindow(B(ids[i]), x, 12, wd[i], 36, TRUE);
@@ -133,7 +135,7 @@ static void layout(void)
         }
         x -= 250;
         MoveWindow(hModel, x, 17, 250, 300, TRUE);
-        SetRect(&rcTitle, x0 + 22, 0, x - 12, 60);
+        SetRect(&rcTitle, x0 + 22, 0, x - 12, 59); /* above the header line at y 59: its fill erased the line */
     }
     int cw = Wr - 48;
     if (cw < 300)
@@ -145,7 +147,7 @@ static void layout(void)
     int statusH = 20, actH = 30, boxH = g_boxH;
     int yStatus = H - statusH - 6, yBox = yStatus - 8 - boxH, yRow = yBox + boxH - DOCK_H, yAct = yBox - 8 - actH;
     g_ydock = yAct - 7;
-    MoveWindow(hChat, x0, 60, Wr, g_ydock - 60, TRUE);
+    MoveWindow(hChat, x0, 60 + CHAT_TOP_GAP, Wr, g_ydock - 60 - CHAT_TOP_GAP, TRUE); /* a gap below the header line */
     {
         int m = (Wr - cw) / 2;
         SendMessageW(hChat, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(m, m));
@@ -251,6 +253,7 @@ static void paint_main(HWND h)
         rrect(dc, &rcSearch, 16, cSurf, cBorder);
         DeleteObject(lb);
     }
+    FillRect(dc, &rcTitle, hbrBg);
     r = rcHead;
     r.top = r.bottom - 1;
     {
@@ -258,7 +261,6 @@ static void paint_main(HWND h)
         FillRect(dc, &r, lb);
         DeleteObject(lb);
     }
-    FillRect(dc, &rcTitle, hbrBg);
     if (cur)
     {
         wchar_t *w = w_from(cur->name);
@@ -341,6 +343,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         mkbtn(h, L"Export", IDC_EXP);
         mkbtn(h, L"Import", IDC_IMP);
         mkbtn(h, L"Template", IDC_TEMPLATE);
+        main_tip(mkbtn(h, L"Copilot", IDC_CP_FLOAT), "Back to the floating copilot panel (the hotkey does the same)");
         mkbtn(h, L"Settings", IDC_SET);
         mkbtn(h, L"\u21BB", IDC_REFRESH);
         mkbtn(h, L"Regenerate", IDC_REGEN);
@@ -406,6 +409,9 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_APP_KB:
         set_status((const char *)l);
         free((void *)l);
+        return 0;
+    case WM_APP_MODELS:
+        models_done((ModelsJob *)l);
         return 0;
     case WM_APP_INIT:
         layout();
@@ -609,6 +615,10 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             break;
         case IDC_SET:
             show_settings();
+            break;
+        case IDC_CP_FLOAT:
+            if (G.copilot)
+                cp_show(); /* hides this window, the panel takes the chat view and the input box */
             break;
         case IDC_TEMPLATE:
             act_template();
@@ -1167,7 +1177,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show)
             guides_register();
             skills_register();
             extra_register();
-            refresh_models(); /* context size, vision, slots */
+            refresh_models_sync(); /* context size, vision, slots: needed before the tool runs */
             if (!strcmp(name, "screenshot"))
             { /* bypasses the approval dialog that the tool always shows */
                 J *a = json_parse_strict(args ? args : "{}"); /* strict, like tool_execute: bad JSON must not mean "whole screen" */

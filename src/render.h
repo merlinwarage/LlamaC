@@ -697,6 +697,16 @@ static void shade_tokens(int node, LONG a, LONG b)
     free(txt);
 }
 /* ---------- tool calls and tool results ---------- */
+/* a model name for the message header: a file path (llama-server lists the .gguf path) becomes its file name */
+static const char *model_label(const char *m)
+{
+    const char *b = m;
+    if (strchr(m, '\\') || strstr(m, ".gguf"))
+        for (const char *p = m; *p; p++)
+            if (*p == '\\' || *p == '/')
+                b = p + 1;
+    return b;
+}
 static const char *role_label(int r) { return r == ROLE_USER ? "You" : r == ROLE_ASSIST ? "Assistant"
                                                                    : r == ROLE_TOOL     ? "Tool"
                                                                                         : "System"; }
@@ -830,6 +840,12 @@ static void render_node(const int *p, int i, int n, int base)
     re_add(hdr, strlen(hdr), m->role == ROLE_USER ? cUser : m->role == ROLE_TOOL || summ ? cDim
                                                                                          : cAsst,
            CFE_BOLD, FACE);
+    if (m->role == ROLE_ASSIST && !summ && m->model && *m->model)
+    { /* which model wrote it: a chat can switch models, so per message */
+        char mb[300];
+        snprintf(mb, sizeof mb, "   %.250s", model_label(m->model));
+        re_add(mb, strlen(mb), cDim, 0, FACE);
+    }
     re_nl();
     if (summ)
     {

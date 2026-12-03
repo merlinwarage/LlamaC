@@ -46,6 +46,7 @@ typedef struct
     TokInfo *tk;        /* assistant: uncertain tokens (Token confidence setting), memory only */
     int ntk, captk;
     int trunc;          /* assistant: generation stopped at max_tokens (memory only) */
+    char *model;        /* assistant: the model that generated it (saved as "model"; NULL = unknown) */
 } Node;
 typedef struct
 {
@@ -126,6 +127,7 @@ static void conv_free(Conv *c)
         free(n->tcalls);
         free(n->tcid);
         free(n->tname);
+        free(n->model);
         for (int k = 0; k < n->ntk; k++)
             free(n->tk[k].alts);
         free(n->tk);

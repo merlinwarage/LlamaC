@@ -331,6 +331,9 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     int a = node_add(cur, parent, ROLE_ASSIST);
     if (prefill)
         setstr(&cur->n[a].content, prefill);
+    if (G.model[0])
+        setstr(&cur->n[a].model, G.model); /* shown in the message header, saved with the chat */
+    cur->dirty = 1;
     g_meas_conv = cur;
     g_meas_node = a;
     cur->leaf = a;

@@ -5,6 +5,10 @@
 static void layout(void); /* main_window.h */
 /* ---------- settings window (values left empty = use llama-server's own) ---------- */
 static HWND hSet, setCtl[NFIELDS];
+static HWND hUrlEdit, hUrlCombo; /* Server URL: plain box for llama-server, editable list of APIs otherwise */
+/* API key per URL while the dialog is open: the key box follows the shown URL. s_keyurl = the URL the key box
+   belongs to now; s_keys = the map with what was typed for other URLs in this dialog (written to G.keys on OK). */
+static char s_keys[sizeof G.keys], s_keyurl[sizeof G.url];
 static int setDone;
 /* stored text uses \n; the edit control needs \r\n */
 static wchar_t *sys_to_edit(const char *u)
@@ -326,8 +330,9 @@ static const SItem SLAY_L[] = {
                        "OpenAI-compatible API: OpenAI, Gemini, Claude, vLLM, LM Studio and others - only standard request fields are sent, the llama-server features are off; set Context limit below for compression. "
                        "A cloud API receives everything in the chat: attachments, file tool results, knowledge passages. Do not use it for data that must not leave the company.", 0},
     {"url", NULL, "llama-server: its address, e.g. http://127.0.0.1:8080 (models from /v1/models, context size and sampling defaults from /props). "
-                  "OpenAI-compatible API: the base URL including the version path, as in the provider's docs: https://api.openai.com/v1, https://generativelanguage.googleapis.com/v1beta/openai, https://api.anthropic.com/v1 (requests go to <URL>/chat/completions, the model list to <URL>/models).", 0},
-    {"key", NULL, "Sent as 'Authorization: Bearer <key>'. llama-server: only when started with --api-key. Cloud APIs: the API key from the provider's console. Stored encrypted for your Windows account.", 0},
+                  "OpenAI-compatible API: the base URL including the version path, as in the provider's docs: https://api.openai.com/v1, https://generativelanguage.googleapis.com/v1beta/openai, https://api.anthropic.com/v1 (requests go to <URL>/chat/completions, the model list to <URL>/models). In that mode the box lists API addresses: pick one or type another; the one saved with OK moves to the top (the list is the urls= line in settings.v2.txt).", 0},
+    {"key", NULL, "Sent as 'Authorization: Bearer <key>'. llama-server: only when started with --api-key. Cloud APIs: the API key from the provider's console. "
+                "A key is kept per Server URL: picking another URL (or switching Server type) shows that URL's key, or an empty box. Stored encrypted for your Windows account.", 0},
     {"model", NULL, "Model name sent with each request. Normally chosen in the list at the top of the main window; type one here when the server does not list its models (the name from the provider's docs, e.g. gpt-4.1 or claude-opus-5-5).", 0},
     {"#", "Chat template & profiles", NULL, 0},
     {"sys", NULL, "Sent as the system message at the start of every request. Save / Delete keep named profiles in data\\prompts.json: the prompt together with the reminder, tool set, temperature, top-k/p, min-p, reasoning budget and template kwargs.", 0},
@@ -397,6 +402,62 @@ static int is_set_hdr(HWND hw)
         if (setHdr[i] == hw)
             return 1;
     return 0;
+}
+/* The key box follows the URL: what it holds is kept for the URL it belonged to, and the key saved for the new URL
+   (or nothing) is shown. Runs when a URL is picked, when a URL box loses the focus (not per keystroke: half-typed
+   URLs would get entries), when Server type changes, and on OK - so a key is never sent to a host it was not
+   entered for. */
+static void key_follow(const char *url)
+{
+    int fk = fidx("key");
+    char *box, found[sizeof G.key];
+    wchar_t *w;
+    if (fk < 0 || !setCtl[fk] || !url || !strcmp(url, s_keyurl))
+        return;
+    box = get_text(setCtl[fk]);
+    key_clean(box);
+    if (s_keyurl[0])
+        keymap_set(s_keys, sizeof s_keys, s_keyurl, box); /* an emptied box removes the key of that URL */
+    free(box);
+    keymap_get(s_keys, url, found, sizeof found);
+    w = w_from(found);
+    SetWindowTextW(setCtl[fk], w);
+    free(w);
+    SecureZeroMemory(found, sizeof found);
+    snprintf(s_keyurl, sizeof s_keyurl, "%s", url);
+}
+/* the URL in the shown box */
+static void key_follow_shown(void)
+{
+    int fi = fidx("url");
+    char *t;
+    if (fi < 0 || !setCtl[fi])
+        return;
+    t = get_text(setCtl[fi]);
+    path_clean(t);
+    key_follow(t);
+    free(t);
+}
+/* Server type changed in the dialog: show the URL box of that type (each keeps its own URL) and its key */
+static void url_show(int compat)
+{
+    int fi = fidx("url");
+    HWND from, to;
+    if (fi < 0 || !hUrlEdit || !hUrlCombo)
+        return;
+    from = compat ? hUrlEdit : hUrlCombo;
+    to = compat ? hUrlCombo : hUrlEdit;
+    if (setCtl[fi] == to)
+        return;
+    ShowWindow(from, SW_HIDE);
+    ShowWindow(to, SW_SHOW);
+    setCtl[fi] = to;
+    key_follow_shown();
+    {   /* a model name of the other server type does not exist on this one: start empty */
+        int fm = fidx("model");
+        if (fm >= 0 && setCtl[fm])
+            SetWindowTextW(setCtl[fm], L"");
+    }
 }
 static void tip_add(HWND tt, HWND ctl, const char *tip)
 {
@@ -562,7 +623,29 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         return TRUE;
     }
     case WM_COMMAND:
-        if (LOWORD(w) == IDC_SYSLIST)
+        if (LOWORD(w) == IDC_PROVIDER)
+        {
+            if (HIWORD(w) == CBN_SELCHANGE)
+                url_show((int)SendMessageW((HWND)l, CB_GETCURSEL, 0, 0) == 1);
+        }
+        else if (LOWORD(w) == IDC_URLCOMBO && HIWORD(w) == CBN_SELCHANGE)
+        { /* the edit part is updated after this notification: take the picked item */
+            int s = (int)SendMessageW((HWND)l, CB_GETCURSEL, 0, 0);
+            LRESULT n = s >= 0 ? SendMessageW((HWND)l, CB_GETLBTEXTLEN, (WPARAM)s, 0) : CB_ERR;
+            if (n != CB_ERR && n > 0)
+            {
+                wchar_t *wt = (wchar_t *)calloc((size_t)n + 1, sizeof(wchar_t));
+                char *t;
+                SendMessageW((HWND)l, CB_GETLBTEXT, (WPARAM)s, (LPARAM)wt);
+                t = u_from(wt);
+                free(wt);
+                key_follow(t);
+                free(t);
+            }
+        }
+        else if ((LOWORD(w) == IDC_URLCOMBO && HIWORD(w) == CBN_KILLFOCUS) || (LOWORD(w) == IDC_URLEDIT && HIWORD(w) == EN_KILLFOCUS))
+            key_follow_shown(); /* a URL typed by hand: its key once the box is left */
+        else if (LOWORD(w) == IDC_SYSLIST)
         {
             if (HIWORD(w) == CBN_SELCHANGE)
                 sysp_on_select();
@@ -628,8 +711,10 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         else if (LOWORD(w) == IDOK)
         {
+            int cp_was = G.copilot;
             char conn0[1100]; /* server type, URL, key and model before: a change asks the server again */
             snprintf(conn0, sizeof conn0, "%d|%s|%s|%s", G.provider, G.url, G.key, G.model);
+            key_follow_shown(); /* a URL changed without leaving its box (Enter): the key box must match it */
             for (int i = 0; i < NFIELDS; i++)
             {
                 const Field *f = &FIELDS[i];
@@ -670,12 +755,27 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             path_clean(G.url); /* pasted with blanks or quotes around it */
             path_clean(G.model);
             int keycut = key_clean(G.key); /* invisible characters copied with a key made every request fail */
+            if (G.provider == 1)
+                url_list_add(G.urls, sizeof G.urls, G.url); /* offered first next time */
+            if (hUrlEdit)
+            { /* the llama-server URL, also while an API is used */
+                char *t = get_text(hUrlEdit);
+                path_clean(t);
+                snprintf(G.llurl, sizeof G.llurl, "%s", t);
+                free(t);
+            }
+            memcpy(G.keys, s_keys, sizeof G.keys);
+            keymap_set(G.keys, sizeof G.keys, G.url, G.key); /* the key of the URL in use (empty: removed) */
+            SecureZeroMemory(s_keys, sizeof s_keys);
             snprintf(G.tooloff, sizeof G.tooloff, "%s", s_tooloff);
             snprintf(G.skillon, sizeof G.skillon, "%s", s_skillon);
             cfg_save();
             tools_apply_settings();
             kb_settings_apply(); /* knowledge folder: index it now, or drop the index when it was switched off */
             cp_apply(); /* copilot mode: tray icon and hotkey on / off */
+            if (!cp_was && G.copilot) /* just turned on: go to the panel now, not only after the tray (posted: it runs
+                                         once this dialog is gone and the main window is active again) */
+                PostMessageW(hMain, WM_COMMAND, IDC_CP_FLOAT, 0);
             layout(); /* the MCP and Tools buttons in the input box come and go with "Enable tools" */
             mcp_btn_update();
             tools_btn_update();
@@ -707,6 +807,9 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_DESTROY:
         sysp_free();
         hSysEdit = hSysCombo = NULL;
+        hUrlEdit = hUrlCombo = NULL;
+        SecureZeroMemory(s_keys, sizeof s_keys); /* Cancel: the typed keys go */
+        s_keyurl[0] = 0;
         hSetPage = NULL;
         setDone = 1;
         return 0;
@@ -926,11 +1029,48 @@ static void show_settings(void)
                 else if (!strcmp(f->key, "provider"))
                 {
                     setCtl[fi] = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                                 x + lw, y, w - lw - 10, 200, pg, NULL, NULL, NULL);
+                                                 x + lw, y, w - lw - 10, 200, pg, (HMENU)(INT_PTR)IDC_PROVIDER, NULL, NULL);
                     SetWindowTheme(setCtl[fi], G.dark ? L"DarkMode_CFD" : L"CFD", NULL);
                     SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"llama-server");
                     SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"OpenAI-compatible API (OpenAI, Gemini, Claude ...)");
                     SendMessageW(setCtl[fi], CB_SETCURSEL, (WPARAM)G.provider, 0);
+                }
+                else if (!strcmp(f->key, "url"))
+                { /* two controls in one place: the box for llama-server, an editable list of API base URLs (G.urls) for
+                     OpenAI-compatible APIs; url_show() swaps them when Server type changes */
+                    wchar_t *wl = w_from(cfg_llurl(&G)); /* each box keeps its own URL: switching type brings it back */
+                    hUrlEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wl, WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, x + lw, y, w - lw - 10, 24, pg,
+                                               (HMENU)(INT_PTR)IDC_URLEDIT, NULL, NULL);
+                    free(wl);
+                    hUrlCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN | CBS_AUTOHSCROLL,
+                                                x + lw, y, w - lw - 10, 240, pg, (HMENU)(INT_PTR)IDC_URLCOMBO, NULL, NULL);
+                    SetWindowTheme(hUrlCombo, G.dark ? L"DarkMode_CFD" : L"CFD", NULL);
+                    SendMessageW(hUrlCombo, CB_LIMITTEXT, (WPARAM)(sizeof G.url - 1), 0);
+                    SendMessageW(hUrlCombo, CB_SETDROPPEDWIDTH, 440, 0); /* whole URLs (the Gemini one is long) */
+                    for (const char *p = G.urls; *p;)
+                    {
+                        const char *e = strchr(p, '|');
+                        size_t n = e ? (size_t)(e - p) : strlen(p);
+                        if (n)
+                        {
+                            char *one = xstrndup(p, n);
+                            wchar_t *wo = w_from(one);
+                            SendMessageW(hUrlCombo, CB_ADDSTRING, 0, (LPARAM)wo);
+                            free(wo);
+                            free(one);
+                        }
+                        p += n + (e ? 1 : 0);
+                    }
+                    if (G.provider == 1)
+                        SetWindowTextW(hUrlCombo, wv);
+                    else if (SendMessageW(hUrlCombo, CB_GETCOUNT, 0, 0) > 0)
+                        SendMessageW(hUrlCombo, CB_SETCURSEL, 0, 0); /* the API used last */
+                    setCtl[fi] = G.provider == 1 ? hUrlCombo : hUrlEdit;
+                    /* the key box shows G.key, which belongs to G.url */
+                    memcpy(s_keys, G.keys, sizeof s_keys);
+                    snprintf(s_keyurl, sizeof s_keyurl, "%s", G.url);
+                    tip_add(tt, G.provider == 1 ? hUrlEdit : hUrlCombo, it->tip); /* the shown one gets it below */
+                    ShowWindow(setCtl[fi], SW_SHOW);
                 }
                 else if (!strcmp(f->key, "fsroot") || !strcmp(f->key, "kvdir") || !strcmp(f->key, "kbdir"))
                 { /* folder: edit box + "..." button that opens the folder picker */

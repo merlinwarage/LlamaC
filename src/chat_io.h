@@ -78,6 +78,11 @@ static void conv_json(SB *s, Conv *c)
             sb_puts(s, "null");
         sb_puts(s, ",\"reasoningContent\":");
         sb_json(s, m->reasoning);
+        if (m->model && *m->model)
+        { /* the WebUI keeps the generating model per message under the same key */
+            sb_puts(s, ",\"model\":");
+            sb_json(s, m->model);
+        }
         sb_puts(s, ",\"children\":[");
         for (int k = 0; k < m->nk; k++)
         {
@@ -171,6 +176,8 @@ static Conv *conv_from_json(J *o, int newid)
             setstr(&nd->tcid, s);
         if ((s = j_str(j_get(e, "toolName"))) != NULL)
             setstr(&nd->tname, s);
+        if ((s = j_str(j_get(e, "model"))) != NULL && *s)
+            setstr(&nd->model, s);
         nd->ts = (long long)j_num(j_get(e, "timestamp"), (double)nd->ts);
         nd->elided = j_num(j_get(e, "llamacElided"), 0) != 0;
         pids[idx] = j_str(j_get(e, "parent"));

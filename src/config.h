@@ -41,6 +41,10 @@ typedef struct
     char cphk[48];                           /* copilot hotkey, e.g. "Ctrl+Shift+Space" */
     int cpx, cpy, cpw, cpup;                 /* copilot panel: left, anchored edge y, width (0 = not placed yet), 1 = grows upwards */
     int provider;                            /* 0 llama-server, 1 OpenAI-compatible API (OpenAI, Gemini, Claude, vLLM ...) */
+    char urls[2048];                         /* OpenAI-compatible base URLs offered in Settings, "a|b|c", last used first */
+    char llurl[256];                         /* the llama-server URL, kept while an API is used ("" = not set yet) */
+    char keys[4096];                         /* API key per server URL, "url\tkey\n" lines, newest first. NOT in FIELDS:
+                                                storage.h saves it encrypted (keysenc=), never in clear text */
 } Cfg;
 /* kind: 0 text, 1 number override (string, empty = server default), 2 integer, 3 checkbox */
 typedef struct
@@ -53,6 +57,8 @@ typedef struct
 #define FLD(k, l, t, m, rk, pk) {k, l, t, offsetof(Cfg, m), sizeof(((Cfg *)0)->m), rk, pk}
 static const Field FIELDS[] = {
     FLD("provider", "Server type", 2, provider, NULL, NULL),
+    FLD("urls", NULL, 0, urls, NULL, NULL), /* no own control: the list of the Server URL box in OpenAI-compatible mode */
+    FLD("llurl", NULL, 0, llurl, NULL, NULL), /* no own control: the Server URL box in llama-server mode */
     FLD("url", "Server URL", 0, url, NULL, NULL),
     FLD("key", "API key", 0, key, NULL, NULL),
     FLD("model", "Model", 0, model, NULL, NULL),
@@ -149,6 +155,9 @@ static void cfg_defaults(Cfg *g)
 {
     memset(g, 0, sizeof *g);
     strcpy(g->url, "http://127.0.0.1:8080");
+    /* kept when an older settings file has no urls= line */
+    strcpy(g->urls, "https://api.openai.com/v1|https://generativelanguage.googleapis.com/v1beta/openai|"
+                    "https://api.anthropic.com/v1|https://openrouter.ai/api/v1");
     g->dark = 1;
     g->thoughts = 1;
     g->stats = 1;
@@ -221,6 +230,85 @@ static void unesc_to(char *dst, size_t cap, const char *s)
             dst[n++] = *s;
     }
     dst[n] = 0;
+}
+/* puts url first in the "a|b|c" list (removing an earlier copy); entries that no longer fit are dropped from the end.
+   Empty urls and urls containing '|' are ignored. */
+static void url_list_add(char *list, size_t cap, const char *url)
+{
+    SB o = {0};
+    size_t ul = strlen(url);
+    if (!ul || strchr(url, '|') || ul + 1 > cap)
+        return;
+    sb_puts(&o, url);
+    for (const char *p = list; *p;)
+    {
+        const char *e = strchr(p, '|');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        if (n && !(n == ul && !strncmp(p, url, n)) && o.n + 1 + n + 1 <= cap)
+        {
+            sb_putc(&o, '|');
+            sb_add(&o, p, n);
+        }
+        p += n + (e ? 1 : 0);
+    }
+    snprintf(list, cap, "%s", sbs(&o));
+    free(o.p);
+}
+/* the llama-server URL: the saved one, else the current URL while in llama-server mode, else the default */
+static const char *cfg_llurl(const Cfg *g)
+{
+    return g->llurl[0] ? g->llurl : g->provider == 0 && g->url[0] ? g->url : "http://127.0.0.1:8080";
+}
+/* key map "url\tkey\n...": the key stored for url into out (1), or "" (0) */
+static int keymap_get(const char *map, const char *url, char *out, size_t cap)
+{
+    size_t ul = strlen(url);
+    if (cap)
+        out[0] = 0;
+    if (!ul)
+        return 0;
+    for (const char *p = map; *p;)
+    {
+        const char *tab = strchr(p, '\t'), *nl = strchr(p, '\n');
+        if (!nl)
+            nl = p + strlen(p);
+        if (tab && tab < nl && (size_t)(tab - p) == ul && !strncmp(p, url, ul))
+        {
+            snprintf(out, cap, "%.*s", (int)(nl - tab - 1), tab + 1);
+            return 1;
+        }
+        p = *nl ? nl + 1 : nl;
+    }
+    return 0;
+}
+/* stores key for url first in the map (an empty key removes the entry); old entries that no longer fit are dropped */
+static void keymap_set(char *map, size_t cap, const char *url, const char *key)
+{
+    SB o = {0};
+    size_t ul = strlen(url);
+    if (!ul || strpbrk(url, "\t\n") || strpbrk(key, "\t\n"))
+        return;
+    if (*key && ul + 1 + strlen(key) + 2 <= cap)
+    {
+        sb_puts(&o, url);
+        sb_putc(&o, '\t');
+        sb_puts(&o, key);
+        sb_putc(&o, '\n');
+    }
+    for (const char *p = map; *p;)
+    {
+        const char *nl = strchr(p, '\n'), *tab = strchr(p, '\t');
+        size_t n = nl ? (size_t)(nl - p) : strlen(p);
+        int same = tab && tab < p + n && (size_t)(tab - p) == ul && !strncmp(p, url, ul);
+        if (n && !same && o.n + n + 2 <= cap)
+        {
+            sb_add(&o, p, n);
+            sb_putc(&o, '\n');
+        }
+        p += n + (nl ? 1 : 0);
+    }
+    snprintf(map, cap, "%s", sbs(&o));
+    free(o.p);
 }
 /* API keys are printable ASCII. A key copied from a web page can carry invisible characters (zero-width space, no-break
    space, BOM, line break); WinHTTP then refuses the Authorization header and the request fails before it is sent.

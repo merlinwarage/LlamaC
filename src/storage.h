@@ -150,6 +150,19 @@ static void cfg_save(void)
         else
             set_status("Could not encrypt the API key with Windows DPAPI - it was NOT saved");
     }
+    if (G.keys[0])
+    { /* the keys of every server URL, one encrypted blob */
+        char *e = dpapi_enc(G.keys);
+        if (e)
+        {
+            sb_puts(&o, "keysenc=");
+            sb_puts(&o, e);
+            sb_putc(&o, '\n');
+            free(e);
+        }
+        else
+            set_status("Could not encrypt the API keys with Windows DPAPI - they were NOT saved");
+    }
     if (!write_atomic(p, sbs(&o), o.n))
         save_fail("settings");
     free(o.p);
@@ -241,8 +254,13 @@ static void load_all(void)
     data_path(L"settings.v2.txt", p);
     if ((b = read_file(p, &len)) != NULL)
     {
-        char enc[2048] = "";
-        char *k = strstr((char *)b, "keyenc=");
+        char enc[2048] = "", *encs = NULL;
+        char *k = strstr((char *)b, "keysenc=");
+        while (k && k != (char *)b && k[-1] != '\n')
+            k = strstr(k + 1, "keysenc=");
+        if (k)
+            encs = xstrndup(k + 8, strcspn(k + 8, "\r\n")); /* longer than enc[]: copied before cfg_parse too */
+        k = strstr((char *)b, "keyenc=");
         while (k && k != (char *)b && k[-1] != '\n')
             k = strstr(k + 1, "keyenc=");
         if (k)
@@ -264,6 +282,18 @@ static void load_all(void)
             migrate_key = 1; /* plain-text key from an older version: re-save it encrypted */
         if (key_clean(G.key))
             migrate_key = 1; /* invisible characters pasted with the key: save it cleaned */
+        if (encs && !dpapi_dec(encs, G.keys, sizeof G.keys))
+            G.keys[0] = 0; /* other Windows user or machine */
+        free(encs);
+        if (G.key[0] && G.url[0])
+        { /* the key in use belongs to the URL in use (also: the one key of a version before per-URL keys) */
+            char have[256];
+            if (!keymap_get(G.keys, G.url, have, sizeof have) || strcmp(have, G.key))
+            {
+                keymap_set(G.keys, sizeof G.keys, G.url, G.key);
+                migrate_key = 1;
+            }
+        }
         free(b);
     }
     if (migrate_key)
