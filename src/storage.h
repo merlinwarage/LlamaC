@@ -262,6 +262,8 @@ static void load_all(void)
         }
         else if (G.key[0])
             migrate_key = 1; /* plain-text key from an older version: re-save it encrypted */
+        if (key_clean(G.key))
+            migrate_key = 1; /* invisible characters pasted with the key: save it cleaned */
         free(b);
     }
     if (migrate_key)

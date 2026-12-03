@@ -260,8 +260,14 @@ static DWORD WINAPI worker(LPVOID arg)
     hd = auth_headers(j->key, 1);
     if (!WinHttpSendRequest(req, hd, (DWORD)-1, j->body, (DWORD)blen, (DWORD)blen, 0) || !WinHttpReceiveResponse(req, NULL))
     {
+        DWORD e = GetLastError();
         if (!g_stop)
-            post_msg(3, "Connection to the server failed");
+        {
+            char m[300];
+            const char *why = winhttp_err(e);
+            snprintf(m, sizeof m, "Connection to the server failed: %s (error %lu)", *why ? why : "network error", (unsigned long)e);
+            post_msg(3, m);
+        }
         goto done;
     }
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &sz, NULL);

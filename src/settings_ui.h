@@ -667,6 +667,9 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             path_clean(G.fsroot);
             path_clean(G.kvdir);
             path_clean(G.kbdir);
+            path_clean(G.url); /* pasted with blanks or quotes around it */
+            path_clean(G.model);
+            int keycut = key_clean(G.key); /* invisible characters copied with a key made every request fail */
             snprintf(G.tooloff, sizeof G.tooloff, "%s", s_tooloff);
             snprintf(G.skillon, sizeof G.skillon, "%s", s_skillon);
             cfg_save();
@@ -684,6 +687,12 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 snprintf(conn1, sizeof conn1, "%d|%s|%s|%s", G.provider, G.url, G.key, G.model);
                 if (strcmp(conn0, conn1))
                     refresh_models(); /* the model list, and with llama-server the context size and defaults */
+            }
+            if (keycut)
+            { /* after refresh_models, whose status would replace it */
+                char st[160];
+                snprintf(st, sizeof st, "API key: %d invisible or non-ASCII character(s) removed (copied with the key)", keycut);
+                set_status(st);
             }
             DestroyWindow(h);
         }

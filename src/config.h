@@ -222,6 +222,21 @@ static void unesc_to(char *dst, size_t cap, const char *s)
     }
     dst[n] = 0;
 }
+/* API keys are printable ASCII. A key copied from a web page can carry invisible characters (zero-width space, no-break
+   space, BOM, line break); WinHTTP then refuses the Authorization header and the request fails before it is sent.
+   Keeps only 0x21-0x7E; returns how many bytes were removed. */
+static int key_clean(char *s)
+{
+    char *w = s;
+    int cut = 0;
+    for (const char *r = s; *r; r++)
+        if ((unsigned char)*r > 0x20 && (unsigned char)*r < 0x7F)
+            *w++ = *r;
+        else
+            cut++;
+    *w = 0;
+    return cut;
+}
 /* folder paths: drop surrounding blanks and quotes (Explorer's "Copy as path" adds quotes) */
 static void path_clean(char *s)
 {

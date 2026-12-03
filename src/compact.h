@@ -173,7 +173,13 @@ static char *llm_complete(const char *system, const char *user, int max_tokens, 
     if (!WinHttpSendRequest(req, hd, (DWORD)-1, body.p, (DWORD)body.n, (DWORD)body.n, 0) || !WinHttpReceiveResponse(req, NULL))
     {
         if (!*cancel)
-            snprintf(err, es, GetLastError() == ERROR_WINHTTP_TIMEOUT ? "no reply in time (timeout)" : "cannot connect to %s (server not running?)", G.url);
+        {
+            DWORD e = GetLastError();
+            if (e == ERROR_WINHTTP_TIMEOUT)
+                snprintf(err, es, "no reply in time (timeout)");
+            else
+                snprintf(err, es, "cannot connect to %s: %s (error %lu)", G.url, *winhttp_err(e) ? winhttp_err(e) : "network error", (unsigned long)e);
+        }
         goto done;
     }
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &sz, NULL);

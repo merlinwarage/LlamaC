@@ -38,6 +38,25 @@ static int url_parse(const char *base, const char *ep, Url *u)
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4 /* Windows 8.1+ */
 #endif
 static DWORD http_access(int compat) { return compat ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY; }
+/* what a WinHTTP / Win32 error code means, for status messages ("" when not one of these) */
+static const char *winhttp_err(DWORD e)
+{
+    switch (e)
+    {
+    case 12002: return "timeout";
+    case 12005: case 12006: return "invalid URL";
+    case 12007: return "host name not found (check the URL, DNS or proxy)";
+    case 12029: return "cannot connect (server down, wrong port, or a firewall / proxy blocks it)";
+    case 12030: return "connection aborted";
+    case 12031: return "connection reset";
+    case 12152: return "invalid reply from the server";
+    case 12153: case 87: return "invalid request header - check the API key for invisible or non-ASCII characters";
+    case 12157: case 12175: return "secure connection (TLS) failed - a proxy or antivirus may intercept HTTPS";
+    case 12178: return "proxy auto-configuration failed";
+    case 12180: return "proxy auto-detection failed";
+    default: return "";
+    }
+}
 static wchar_t *auth_headers(const char *key, int json)
 {
     SB h = {0};
@@ -105,7 +124,7 @@ static char *http_req_x(const wchar_t *method, const char *ep, const char *body,
         else if (e == ERROR_WINHTTP_CANNOT_CONNECT)
             snprintf(err, es, "cannot connect to %s (server not running?)", G.url);
         else
-            snprintf(err, es, "network error %lu", (unsigned long)e);
+            snprintf(err, es, "network error %lu %s", (unsigned long)e, winhttp_err(e));
     }
     if (req)
         WinHttpCloseHandle(req);
