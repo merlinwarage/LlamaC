@@ -2,6 +2,14 @@
 #ifndef LLAMAC_RENDER_H
 #define LLAMAC_RENDER_H
 
+/* the session number of the linked chat `id` (a deleted session in between leaves a gap), else `def` */
+static int loop_part_of(const char *id, int def)
+{
+    for (int i = 0; i < nconv; i++)
+        if (!strcmp(convs[i]->id, id))
+            return convs[i]->loop_part > 0 ? convs[i]->loop_part : 1;
+    return def;
+}
 static COLORREF blend(COLORREF a, COLORREF b, int pct)
 {
     return RGB(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * pct / 100, GetGValue(a) + (GetGValue(b) - GetGValue(a)) * pct / 100,
@@ -857,7 +865,7 @@ static void render_node(const int *p, int i, int n, int base)
         re_add(note, strlen(note), cDim, CFE_ITALIC, FACE);
         if (cur->loop_prev[0])
         {
-            snprintf(lb, sizeof lb, "Open session %d", cur->loop_part - 1);
+            snprintf(lb, sizeof lb, "Open session %d", loop_part_of(cur->loop_prev, cur->loop_part - 1));
             loop_link(cur->loop_prev, lb);
         }
         re_nl();
@@ -923,7 +931,7 @@ static void render_node(const int *p, int i, int n, int base)
     if (i == n - 1 && cur->loop_next[0] && !(busy && cur == genConv))
     { /* LlamaC Loop: the task went on in a new chat (part of the last node, so it moves when a node is added) */
         char lb[80];
-        snprintf(lb, sizeof lb, "Continued in session %d \xE2\x86\x92", (cur->loop_part > 0 ? cur->loop_part : 1) + 1);
+        snprintf(lb, sizeof lb, "Continued in session %d \xE2\x86\x92", loop_part_of(cur->loop_next, (cur->loop_part > 0 ? cur->loop_part : 1) + 1));
         re_nl();
         loop_link(cur->loop_next, lb);
         re_nl();

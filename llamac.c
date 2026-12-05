@@ -59,4 +59,5 @@
 #include "src/kb_ui.h"       /* knowledge folder: indexing thread, passages attached on send */
 #include "src/settings_ui.h" /* after the tool modules */
 #include "src/copilot.h"     /* tray, hotkey, floating panel */
+#include "src/conv_ui.h"     /* sidebar: task groups, marks, deleting */
 #include "src/main_window.h"

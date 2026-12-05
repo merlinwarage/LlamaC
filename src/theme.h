@@ -263,35 +263,6 @@ static void draw_btn(DRAWITEMSTRUCT *d)
     SetTextColor(dc, fg);
     DrawTextW(dc, t, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 }
-static void draw_list_item(DRAWITEMSTRUCT *d)
-{
-    if ((int)d->itemID < 0 || (int)d->itemID >= nmap)
-    {
-        FillRect(d->hDC, &d->rcItem, hbrPanel);
-        return;
-    }
-    Conv *c = convs[lmap[d->itemID]];
-    HDC dc = d->hDC;
-    RECT r = d->rcItem;
-    FillRect(dc, &r, hbrPanel);
-    int sel = (d->itemState & ODS_SELECTED) != 0;
-    RECT pill = {r.left + 6, r.top + 2, r.right - 6, r.bottom - 2};
-    if (sel)
-    {
-        rrect(dc, &pill, 12, cSurf, cSurf);
-        RECT bar = {pill.left + 2, pill.top + 9, pill.left + 5, pill.bottom - 9};
-        HBRUSH ab = CreateSolidBrush(cAccent);
-        FillRect(dc, &bar, ab);
-        DeleteObject(ab);
-    }
-    wchar_t *w = w_from(c->name);
-    RECT tr = {pill.left + 16, pill.top, pill.right - 10, pill.bottom};
-    SelectObject(dc, hFont);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, sel ? cFg : cDim);
-    DrawTextW(dc, w, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    free(w);
-}
 static LRESULT CALLBACK BtnSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR ref)
 {
     (void)id;

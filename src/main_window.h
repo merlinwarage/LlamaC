@@ -332,6 +332,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         hStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ENDELLIPSIS | SS_NOPREFIX, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_STATUS, hi, NULL);
         hModel = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST, 0, 0, 10, 300, h, (HMENU)(INT_PTR)IDC_MODEL, hi, NULL);
         SendMessageW(hList, LB_SETITEMHEIGHT, 0, 40);
+        SetWindowSubclass(hList, ListSub, 3, 0); /* conv_ui.h: task groups, marks, delete button */
         {
             HWND c[] = {hSearch, hList, hInput, hStatus, hModel};
             for (int i = 0; i < 5; i++)
@@ -383,6 +384,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         main_tip(B(IDC_ATTACH), "Attach files: images, audio, text, PDF, DOCX, XLSX. You can also drop files here or paste with Ctrl+V. With attachments waiting, a click lists them: remove one or all, or add more.");
         main_tip(B(IDC_SEND), "Send (Enter). Shift+Enter starts a new line. While the model works this is Stop, and Enter queues your message.");
+        main_tip(B(IDC_DELC), "Delete this chat (Ctrl+Shift+D). To delete several: Ctrl+click or Shift+click them in the list "
+                              "(Ctrl+A: all), then press Delete or this button. The x on a row deletes that chat.");
         main_tip(B(IDC_PREV), "Previous branch of this conversation");
         main_tip(B(IDC_NEXT), "Next branch of this conversation");
         main_tip(B(IDC_EDITREPLY), "Edit the last reply and let the model continue from your text");

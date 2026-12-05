@@ -66,7 +66,9 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
 - **Token confidence.** Words the model was unsure about are shaded. Click one to see the alternatives and continue from another choice.
 - **Search** across chat titles and contents.
 - **WebUI-compatible import/export** of chats as JSON.
-- **Chat list menu.** Right-click a chat (or press Shift+F10) to **Rename** it or **Copy original prompt**.
+- **Chat list menu.** Right-click a chat (or press Shift+F10) to **Rename** it, **Copy original prompt**, select it or delete it.
+- **LlamaC Loop tasks in the list.** The sessions of one loop task are one row with a chevron and the number of sessions. Click the chevron (or double-click the row, or press Right / Left) to show or hide them as `[1] Session 1`, `[2] Session 2`, ... Clicking the row opens the latest session. When an earlier session is open and the task is closed, the row says which one. **Rename task** in its menu renames every session.
+- **Deleting chats.** Hover over a chat and click its **x**, press **Delete** in the list, or use **Delete chat** (Ctrl+Shift+D). To delete several: **Ctrl+click** chats to select them (the first Ctrl+click also selects the open chat), **Shift+click** for a range, **Ctrl+A** for all, **Ctrl+Space** for the highlighted one; then press **Delete** or the button, which now says "Delete 3 chats". **Esc** or a plain click clears the selection. Selecting or deleting a task row covers all its sessions. Deleting asks first; a chat the model is working on is kept. Deleting one session of a loop task links its neighbours, so the task stays one group.
 
 ### Tools, memory, and context
 
@@ -455,7 +457,9 @@ Then rebuild.
 | Shortcut                      | Action                                                                 |
 | ----------------------------- | ---------------------------------------------------------------------- |
 | `Ctrl+Shift+N`                | New chat                                                               |
-| `Ctrl+Shift+D`                | Delete chat                                                            |
+| `Ctrl+Shift+D`                | Delete chat (the selected chats, when some are selected)               |
+| `Ctrl+click`, `Shift+click`   | In the chat list: select several chats (`Ctrl+A` all, `Esc` none)      |
+| `Delete`                      | In the chat list: delete the selected chats, else the highlighted one  |
 | `Ctrl+K`                      | Search chats                                                           |
 | `Ctrl+B`                      | Toggle sidebar                                                         |
 | `Enter` while the model works | Queue the message (Stop puts it back in the box)                       |
@@ -497,7 +501,7 @@ src/
   markdown.h        Markdown renderer
   render.h          thinking and tool-result blocks, streaming (word reveal, fade), render_all
   storage.h         data directory, persistence
-  conv_list.h       sidebar list and search
+  conv_list.h       sidebar list and search, loop task groups, row drawing
   attachments.h     attachment loading, the + button's attachment menu
   http.h            WinHTTP helpers
   worker.h          streaming worker thread
@@ -515,6 +519,7 @@ src/
   kb_ui.h           knowledge folder: indexing thread, text cache, passages attached on send
   settings_ui.h     settings dialog and profiles
   copilot.h         copilot mode: tray icon, global hotkey, floating panel
+  conv_ui.h         chat list mouse and keys, selecting several chats, deleting, list menu
   main_window.h     window procedure, layout, context gauge, WinMain
   compact.h         chat compression (tool-result stubs, streaming summary)
   loop.h            LlamaC Loop, portable: handoff note, plan / files / commands from the tool log

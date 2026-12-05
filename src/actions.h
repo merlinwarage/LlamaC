@@ -668,48 +668,6 @@ static void act_copy(void)
             return;
         }
 }
-static void act_delconv(void)
-{
-    if (busy || !cur)
-        return;
-    if (MessageBoxW(owner_wnd(), L"Delete this conversation?", L"llamac", MB_YESNO | MB_ICONQUESTION) != IDYES)
-        return;
-    for (int i = 0; i < nconv; i++)
-        if (convs[i] == cur)
-        {
-            memmove(&convs[i], &convs[i + 1], (size_t)(nconv - i - 1) * sizeof *convs);
-            nconv--;
-            break;
-        }
-    conv_file_delete(cur);
-    cp_delete_conv(cur->id);
-    {
-        wchar_t kf[MAX_PATH];
-        if (kv_file(cur->id, kf)) /* the server has no API for this: only possible with the folder set */
-            DeleteFileW(kf);
-    }
-    kv_forget(cur->id);
-    if (!strcmp(g_slot_conv, cur->id))
-        g_slot_conv[0] = 0;
-    if (g_compacting)
-        compact_cancel(); /* its result is matched by the Conv pointer, which a new chat can reuse */
-    if (g_meas_conv == cur)
-        g_meas_conv = NULL;
-    if (g_loop_fail_conv == cur) /* matched by pointer, which a new chat can reuse */
-        g_loop_fail_conv = NULL;
-    if (g_loop_conv == cur)
-    {
-        g_loop_conv = NULL;
-        g_loop_phase = 0;
-    }
-    conv_free(cur);
-    cur = NULL;
-    if (!nconv)
-        convs_add(conv_new());
-    qsort(convs, (size_t)nconv, sizeof(Conv *), cmp_mod);
-    select_conv(convs[0]);
-    save_all();
-}
 /* ---------- chat list context menu: rename / copy original prompt ---------- */
 static wchar_t g_ren_buf[256];
 static int g_ren_done, g_ren_ok;
@@ -1021,49 +979,6 @@ static void clip_put(const char *utf8, const char *okmsg)
         GlobalFree(g);
     free(w);
     free(s.p);
-}
-enum
-{
-    IDM_RENAME = 9001,
-    IDM_COPYPROMPT
-};
-static void conv_menu(int item, int x, int y)
-{
-    Conv *c;
-    HMENU m;
-    int cmd;
-    if (item < 0 || item >= nmap)
-        return;
-    c = convs[lmap[item]];
-    m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, IDM_RENAME, L"Rename...");
-    AppendMenuW(m, MF_STRING | (conv_orig_prompt(c)[0] ? 0 : MF_GRAYED), IDM_COPYPROMPT, L"Copy original prompt");
-    cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hMain, NULL);
-    DestroyMenu(m);
-    if (cmd == IDM_COPYPROMPT)
-        clip_put(conv_orig_prompt(c), "Original prompt copied");
-    else if (cmd == IDM_RENAME)
-    {
-        char *nm = ask_name(c->name);
-        if (nm)
-        {
-            char *t = nm;
-            size_t l;
-            while (*t == ' ')
-                t++;
-            l = strlen(t);
-            while (l && t[l - 1] == ' ')
-                t[--l] = 0;
-            if (*t)
-            {
-                setstr(&c->name, t);
-                c->dirty = 1;
-                refresh_list();
-                save_all();
-            }
-            free(nm);
-        }
-    }
 }
 static void act_export(void)
 {

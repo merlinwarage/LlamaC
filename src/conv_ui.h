@@ -1,0 +1,451 @@
+/* conv_ui.h - Sidebar list behaviour (the rows and their drawing are conv_list.h): open / close a LlamaC Loop task,
+   mark chats (Ctrl+click toggles, Shift+click a range, Ctrl+A all, Ctrl+Space the selected row, Esc clears), delete
+   one chat, a task's sessions or every marked chat (Delete key, the row's delete button, the menu, Delete chat). */
+#ifndef LLAMAC_CONV_UI_H
+#define LLAMAC_CONV_UI_H
+
+static int g_ltrack; /* WM_MOUSELEAVE requested */
+
+/* a chat that may not go now: the reply, the loop or the compression working on it */
+static int conv_in_use(const Conv *c)
+{
+    return busy && (c == genConv || c == g_loop_conv || (g_wait_gen && c == g_wait_conv) || (g_compacting && c == g_clast_conv));
+}
+/* deletes one chat: its file, checkpoints, KV file and every pointer to it (no question, no list refresh) */
+static void conv_delete(Conv *c)
+{
+    for (int i = 0; i < nconv; i++)
+        if (convs[i] == c)
+        {
+            memmove(&convs[i], &convs[i + 1], (size_t)(nconv - i - 1) * sizeof *convs);
+            nconv--;
+            break;
+        }
+    for (int i = 0; i < nconv; i++)
+    { /* a LlamaC Loop task stays one chain: its neighbours link past the deleted session */
+        Conv *o = convs[i];
+        if (!strcmp(o->loop_next, c->id))
+        {
+            snprintf(o->loop_next, sizeof o->loop_next, "%s", c->loop_next);
+            o->dirty = 1;
+        }
+        if (!strcmp(o->loop_prev, c->id))
+        {
+            snprintf(o->loop_prev, sizeof o->loop_prev, "%s", c->loop_prev);
+            o->dirty = 1;
+        }
+    }
+    conv_file_delete(c);
+    cp_delete_conv(c->id);
+    {
+        wchar_t kf[MAX_PATH];
+        if (kv_file(c->id, kf)) /* the server has no API for this: only possible with the folder set */
+            DeleteFileW(kf);
+    }
+    kv_forget(c->id);
+    if (!strcmp(g_slot_conv, c->id))
+        g_slot_conv[0] = 0;
+    if (g_compacting && c == g_clast_conv)
+        compact_cancel(); /* its result is matched by the Conv pointer, which a new chat can reuse */
+    if (g_clast_conv == c)
+        g_clast_conv = NULL;
+    if (g_meas_conv == c)
+        g_meas_conv = NULL;
+    if (g_loop_fail_conv == c)
+        g_loop_fail_conv = NULL;
+    if (g_loop_conv == c)
+    {
+        g_loop_conv = NULL;
+        g_loop_phase = 0;
+    }
+    if (g_wait_conv == c)
+        g_wait_conv = NULL;
+    if (g_cp_exconv == c)
+        g_cp_exconv = NULL;
+    if (cur == c)
+        cur = NULL;
+    conv_free(c);
+}
+static void list_inval(int row)
+{
+    RECT r;
+    if (row >= 0 && row < nmap && SendMessageW(hList, LB_GETITEMRECT, (WPARAM)row, (LPARAM)&r) != LB_ERR)
+        InvalidateRect(hList, &r, FALSE);
+}
+/* the marks changed: boxes on every row, the Delete chat button's text, a hint in the status line */
+static void marks_changed(void)
+{
+    int n = marks_count();
+    wchar_t t[64];
+    if (n)
+        _snwprintf(t, 64, L"Delete %d chat%s", n, n == 1 ? L"" : L"s");
+    else
+        wcscpy(t, L"Delete chat");
+    SetWindowTextW(B(IDC_DELC), t);
+    layout();
+    InvalidateRect(hList, NULL, FALSE);
+    if (!busy)
+    {
+        char s[200];
+        if (n)
+            snprintf(s, sizeof s, "%d chat%s selected - Delete removes %s, Esc clears the selection", n, n == 1 ? "" : "s",
+                     n == 1 ? "it" : "them");
+        else
+            s[0] = 0;
+        set_status(s);
+    }
+}
+static void marks_clear(void)
+{
+    for (int i = 0; i < nconv; i++)
+        convs[i]->lmark = 0;
+}
+static void mark_row(int row, int on)
+{
+    Conv **v;
+    int n = row_convs(row, &v);
+    for (int i = 0; i < n; i++)
+        v[i]->lmark = on;
+    free(v);
+}
+/* deletes the chats v[0..n) after asking (group: the sessions of one task); chats in use are kept */
+static void convs_delete(Conv **v, int n, int group)
+{
+    int keep = 0, del = 0, had_cur = 0;
+    wchar_t q[300];
+    char st[200];
+    for (int i = 0; i < n; i++)
+        keep += conv_in_use(v[i]);
+    if (n - keep <= 0)
+    {
+        set_status("That chat is in use: stop the reply first.");
+        return;
+    }
+    if (group)
+        _snwprintf(q, 300, L"Delete all %d sessions of this LlamaC Loop task?%ls", n - keep, keep ? L"\n(The session in use is kept.)" : L"");
+    else if (n == 1)
+        _snwprintf(q, 300, L"Delete this conversation?");
+    else
+        _snwprintf(q, 300, L"Delete %d conversations?%ls", n - keep, keep ? L"\n(The chat in use is kept.)" : L"");
+    q[299] = 0;
+    if (MessageBoxW(owner_wnd(), q, L"llamac", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+        return;
+    for (int i = 0; i < n; i++)
+        if (!conv_in_use(v[i]))
+        {
+            had_cur |= v[i] == cur;
+            conv_delete(v[i]);
+            del++;
+        }
+    marks_clear();
+    if (!nconv)
+        convs_add(conv_new());
+    qsort(convs, (size_t)nconv, sizeof(Conv *), cmp_mod);
+    g_lhot = g_lanchor = -1;
+    if (had_cur || !cur)
+    {
+        select_conv(convs[0]);
+        stats_reset();
+    }
+    else
+        refresh_list();
+    save_all();
+    marks_changed();
+    if (del > 1 || keep)
+    {
+        snprintf(st, sizeof st, "Deleted %d chat%s%s", del, del == 1 ? "" : "s", keep ? "; the one in use was kept" : "");
+        set_status(st);
+    }
+}
+static void row_delete(int row)
+{
+    Conv **v;
+    int n = row_convs(row, &v);
+    if (n)
+        convs_delete(v, n, lrows[row].kind == LR_GROUP);
+    free(v);
+}
+static void marked_delete(void)
+{
+    Conv **v = (Conv **)malloc((size_t)(nconv + 1) * sizeof(Conv *));
+    int n = 0;
+    for (int i = 0; i < nconv; i++)
+        if (convs[i]->lmark)
+            v[n++] = convs[i];
+    if (n)
+        convs_delete(v, n, 0);
+    free(v);
+}
+/* the Delete chat button (Ctrl+Shift+D): the marked chats, else the current one */
+static void act_delconv(void)
+{
+    if (marks_count())
+        marked_delete();
+    else if (cur)
+    {
+        Conv *one = cur; /* convs_delete clears cur */
+        convs_delete(&one, 1, 0);
+    }
+}
+static void group_toggle(int row)
+{
+    if (row < 0 || row >= nmap || !lrows[row].gid[0])
+        return;
+    lexp_set(lrows[row].gid, !(lrows[row].kind == LR_GROUP ? lrows[row].open : 1));
+    refresh_list();
+}
+
+/* ---------- chat list context menu ---------- */
+enum
+{
+    IDM_RENAME = 9001,
+    IDM_COPYPROMPT,
+    IDM_TOGGLE,
+    IDM_MARK,
+    IDM_MARKALL,
+    IDM_DEL,
+    IDM_DELMARKED
+};
+static char *trim_name(char *t)
+{
+    size_t l;
+    while (*t == ' ')
+        t++;
+    l = strlen(t);
+    while (l && t[l - 1] == ' ')
+        t[--l] = 0;
+    return t;
+}
+static void conv_menu(int item, int x, int y)
+{
+    Conv *c;
+    HMENU m;
+    int cmd, grp, mk, nm = marks_count();
+    wchar_t t[80];
+    if (item < 0 || item >= nmap)
+        return;
+    c = convs[lmap[item]];
+    grp = lrows[item].kind == LR_GROUP;
+    mk = row_marked(item);
+    m = CreatePopupMenu();
+    if (grp)
+    {
+        AppendMenuW(m, MF_STRING, IDM_TOGGLE, lrows[item].open ? L"Collapse" : L"Show sessions");
+        AppendMenuW(m, MF_STRING, IDM_RENAME, L"Rename task...");
+    }
+    else
+    {
+        AppendMenuW(m, MF_STRING, IDM_RENAME, L"Rename...");
+        AppendMenuW(m, MF_STRING | (conv_orig_prompt(c)[0] ? 0 : MF_GRAYED), IDM_COPYPROMPT, L"Copy original prompt");
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, IDM_MARK, mk == 1 ? L"Unselect\tCtrl+click" : L"Select\tCtrl+click");
+    AppendMenuW(m, MF_STRING, IDM_MARKALL, L"Select all\tCtrl+A");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    if (nm && mk)
+    {
+        _snwprintf(t, 80, L"Delete %d selected chat%ls\tDel", nm, nm == 1 ? L"" : L"s");
+        AppendMenuW(m, MF_STRING, IDM_DELMARKED, t);
+    }
+    else if (grp)
+    {
+        _snwprintf(t, 80, L"Delete all %d sessions", lrows[item].n);
+        AppendMenuW(m, MF_STRING, IDM_DEL, t);
+    }
+    else
+        AppendMenuW(m, MF_STRING, IDM_DEL, L"Delete chat\tDel");
+    cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hMain, NULL);
+    DestroyMenu(m);
+    if (cmd == IDM_COPYPROMPT)
+        clip_put(conv_orig_prompt(c), "Original prompt copied");
+    else if (cmd == IDM_TOGGLE)
+        group_toggle(item);
+    else if (cmd == IDM_MARK)
+    {
+        mark_row(item, mk != 1);
+        g_lanchor = item;
+        marks_changed();
+    }
+    else if (cmd == IDM_MARKALL)
+    {
+        for (int r = 0; r < nmap; r++)
+            mark_row(r, 1);
+        marks_changed();
+    }
+    else if (cmd == IDM_DELMARKED)
+        marked_delete();
+    else if (cmd == IDM_DEL)
+        row_delete(item);
+    else if (cmd == IDM_RENAME)
+    {
+        char base[600], *nm2, *tn;
+        if (grp)
+            conv_base_name(c->name, base, sizeof base);
+        else
+            snprintf(base, sizeof base, "%s", c->name);
+        nm2 = ask_name(base);
+        if (!nm2)
+            return;
+        tn = trim_name(nm2);
+        if (*tn && grp)
+        { /* every session: "Name", "Name - part 2", ... (the loop's own naming) */
+            Conv **v;
+            int n = row_convs(item, &v);
+            for (int i = 0; i < n; i++)
+            {
+                char nn[700];
+                if (v[i]->loop_part > 1)
+                    loop_title(tn, v[i]->loop_part, nn, sizeof nn);
+                else
+                    snprintf(nn, sizeof nn, "%s", tn);
+                setstr(&v[i]->name, nn);
+                v[i]->dirty = 1;
+            }
+            free(v);
+        }
+        else if (*tn)
+        {
+            setstr(&c->name, tn);
+            c->dirty = 1;
+        }
+        if (*tn)
+        {
+            refresh_list();
+            save_all();
+        }
+        free(nm2);
+    }
+}
+
+/* ---------- mouse and keys ---------- */
+static LRESULT CALLBACK ListSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR ref)
+{
+    (void)id;
+    (void)ref;
+    switch (m)
+    {
+    case WM_MOUSEMOVE:
+    {
+        int z, row = list_hit((short)LOWORD(l), (short)HIWORD(l), &z);
+        if (row != g_lhot || z != g_lhotz)
+        {
+            list_inval(g_lhot);
+            g_lhot = row;
+            g_lhotz = z;
+            list_inval(row);
+        }
+        if (!g_ltrack)
+        {
+            TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
+            TrackMouseEvent(&t);
+            g_ltrack = 1;
+        }
+        break;
+    }
+    case WM_MOUSELEAVE:
+        g_ltrack = 0;
+        list_inval(g_lhot);
+        g_lhot = -1;
+        break;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    {
+        int z, row = list_hit((short)LOWORD(l), (short)HIWORD(l), &z), ctrl = (w & MK_CONTROL) != 0, shift = (w & MK_SHIFT) != 0;
+        if (row < 0)
+            break;
+        if (z == LZ_DEL)
+        {
+            row_delete(row);
+            return 0;
+        }
+        if (z == LZ_CHEVRON || (m == WM_LBUTTONDBLCLK && lrows[row].kind == LR_GROUP && !ctrl && !shift))
+        {
+            group_toggle(row);
+            return 0;
+        }
+        if (shift)
+        { /* a range from the anchor (the last clicked row, else the selected one) */
+            int a = g_lanchor >= 0 ? g_lanchor : (int)SendMessageW(h, LB_GETCURSEL, 0, 0), lo, hi;
+            if (a < 0 || a >= nmap)
+                a = row;
+            if (!ctrl)
+                marks_clear();
+            lo = a < row ? a : row;
+            hi = a < row ? row : a;
+            for (int r = lo; r <= hi; r++)
+                mark_row(r, 1);
+            marks_changed();
+            SetFocus(h);
+            return 0;
+        }
+        if (ctrl || z == LZ_BOX)
+        {
+            int s = (int)SendMessageW(h, LB_GETCURSEL, 0, 0);
+            if (!marks_count() && ctrl && s >= 0 && s != row)
+                mark_row(s, 1); /* like Explorer: Ctrl+click adds to the selected chat */
+            mark_row(row, row_marked(row) != 1);
+            g_lanchor = row;
+            marks_changed();
+            SetFocus(h);
+            return 0;
+        }
+        if (marks_count())
+        {
+            marks_clear();
+            marks_changed();
+        }
+        g_lanchor = row;
+        break;
+    }
+    case WM_KEYDOWN:
+    {
+        int s = (int)SendMessageW(h, LB_GETCURSEL, 0, 0), ctrl = GetKeyState(VK_CONTROL) < 0;
+        if (w == VK_DELETE)
+        {
+            if (marks_count())
+                marked_delete();
+            else if (s >= 0)
+                row_delete(s);
+            return 0;
+        }
+        if (w == VK_ESCAPE && marks_count())
+        {
+            marks_clear();
+            marks_changed();
+            return 0;
+        }
+        if (ctrl && w == 'A')
+        {
+            for (int r = 0; r < nmap; r++)
+                mark_row(r, 1);
+            marks_changed();
+            return 0;
+        }
+        if (ctrl && w == VK_SPACE && s >= 0)
+        {
+            mark_row(s, row_marked(s) != 1);
+            g_lanchor = s;
+            marks_changed();
+            return 0;
+        }
+        if ((w == VK_RIGHT || w == VK_LEFT) && s >= 0 && s < nmap && lrows[s].gid[0])
+        { /* Right opens a task, Left closes it (also from one of its sessions) */
+            int open = lrows[s].kind == LR_GROUP ? lrows[s].open : 1;
+            if ((w == VK_RIGHT) != open)
+                group_toggle(s);
+            return 0;
+        }
+        break;
+    }
+    case WM_CHAR:
+        if (GetKeyState(VK_CONTROL) < 0 && (w == 1 || w == ' '))
+            return 0; /* Ctrl+A / Ctrl+Space: handled above, no type-ahead */
+        break;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(h, ListSub, 3);
+        break;
+    }
+    return DefSubclassProc(h, m, w, l);
+}
+
+#endif /* LLAMAC_CONV_UI_H */
