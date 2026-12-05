@@ -19,6 +19,7 @@
 #define LOOP_H_CMDS "## Recent commands"
 #define LOOP_H_NOTES "## Handoff notes"
 #define LOOP_H_SAVED "## Saved notes"
+#define LOOP_COPIED " (copied from "
 
 enum
 {
@@ -39,6 +40,9 @@ typedef struct
 {
     char *path;
     unsigned ops;
+    char *src;   /* copy_lines into this file: "a.html lines 12-179, 283-300" (NULL: none) */
+    char *lfrom; /* source of the last copy, and its last line: a following range is merged into it */
+    int lend;
 } LoopFile;
 typedef struct
 {
@@ -73,7 +77,8 @@ static const char *LOOP_HANDOFF =
 static const char *LOOP_CONTINUE =
     "[LlamaC Loop] Session %d. Continue the task from the handoff note in the system message. Check the state cheaply "
     "first: the plan and the notes say what is done; use list_directory, and read only the lines your next step needs "
-    "(offset/limit) - not whole files. Then do the next step and save its result at once. Keep the checklist current "
+    "(offset/limit) - not whole files; to verify a copy, use compare_lines with the ranges in Files touched. Then do the "
+    "next step and save its result at once. Keep the checklist current "
     "with update_plan. When everything is done, mark every item done and give the final answer.";
 static const char *LOOP_STALL =
     "\n\nWarning: the previous session filled its context by reading and saved nothing. Read at most about %d lines at "
@@ -86,7 +91,8 @@ static const char *LOOP_SYS_FMT =
     "conversation. So keep an update_plan checklist with exact positions (for example \"copy lines 401-600\"), and work "
     "in small steps that save their result at once: read at most about %d lines, then save what you got from them - "
     "write the file (copy_lines copies line ranges exactly, if you have it), or save_note for findings, sources and "
-    "conclusions - and go on. What you have only read is lost at a handoff.";
+    "conclusions - and go on. What you have only read is lost at a handoff. To check that copied text is exact, use "
+    "compare_lines (if you have it): one call per file, or one for all parts of a split, instead of reading both sides.";
 /* appended to a tool result when much has been read since the last save (loop_ui.h loop_tool_result) */
 static const char *LOOP_UNSAVED =
     "\n\n[LlamaC Loop: about %d KB read since your last save. Save your results now (write the output file, or "
@@ -100,7 +106,11 @@ static void loop_free(LoopState *st)
     for (int i = 0; i < st->nplan; i++)
         free(st->plan[i].text);
     for (int i = 0; i < st->nfiles; i++)
+    {
         free(st->files[i].path);
+        free(st->files[i].src);
+        free(st->files[i].lfrom);
+    }
     for (int i = 0; i < st->ncmds; i++)
         free(st->cmds[i]);
     free(st->users.p);
@@ -175,12 +185,12 @@ static void loop_plan_add(LoopState *st, char s, const char *text, size_t n)
     st->nplan++;
     st->have_plan = 1;
 }
-static void loop_file(LoopState *st, const char *path, unsigned op)
+static LoopFile *loop_file(LoopState *st, const char *path, unsigned op)
 {
     char *p;
     int i;
     if (!path || !*path)
-        return;
+        return NULL;
     p = loop_line(path, strlen(path), 400);
     for (i = 0; i < st->nfiles; i++)
         if (!strcmp(st->files[i].path, p))
@@ -192,17 +202,68 @@ static void loop_file(LoopState *st, const char *path, unsigned op)
         f.ops |= op;
         memmove(&st->files[i], &st->files[i + 1], (size_t)(st->nfiles - i - 1) * sizeof(LoopFile));
         st->files[st->nfiles - 1] = f;
-        return;
+        return &st->files[st->nfiles - 1];
     }
     if (st->nfiles == LOOP_MAX_FILES)
     {
         free(st->files[0].path);
+        free(st->files[0].src);
+        free(st->files[0].lfrom);
         memmove(&st->files[0], &st->files[1], (size_t)(LOOP_MAX_FILES - 1) * sizeof(LoopFile));
         st->nfiles--;
     }
+    memset(&st->files[st->nfiles], 0, sizeof(LoopFile));
     st->files[st->nfiles].path = p;
     st->files[st->nfiles].ops = op;
-    st->nfiles++;
+    return &st->files[st->nfiles++];
+}
+/* one copy_lines call into f: "from lines s-e", a range that continues the previous one is merged into it */
+static void loop_copied(LoopFile *f, const char *from, int s, int e, int append)
+{
+    SB o = {0};
+    char *fr;
+    if (!f || !from || !*from || s < 1 || e < s)
+        return;
+    fr = loop_line(from, strlen(from), 300);
+    if (!append)
+    {
+        free(f->src);
+        f->src = NULL;
+        free(f->lfrom);
+        f->lfrom = NULL;
+    }
+    if (f->src && f->lfrom && !strcmp(f->lfrom, fr) && f->lend + 1 == s && !strstr(f->src, "; more"))
+    { /* "a lines 12-179" + 180-200 -> "a lines 12-200": rewrite the last number */
+        char *d = strrchr(f->src, '-');
+        if (d)
+        {
+            sb_add(&o, f->src, (size_t)(d + 1 - f->src));
+            sb_printf(&o, "%d", e);
+        }
+        else
+            sb_puts(&o, f->src);
+    }
+    else if (f->src && strlen(f->src) < 400)
+    {
+        sb_puts(&o, f->src);
+        if (f->lfrom && !strcmp(f->lfrom, fr))
+            sb_printf(&o, ", %d-%d", s, e);
+        else
+            sb_printf(&o, "; %s lines %d-%d", fr, s, e);
+    }
+    else if (f->src)
+    {
+        sb_puts(&o, f->src);
+        if (!strstr(f->src, "; more"))
+            sb_puts(&o, "; more");
+    }
+    else
+        sb_printf(&o, "%s lines %d-%d", fr, s, e);
+    free(f->src);
+    f->src = o.p;
+    free(f->lfrom);
+    f->lfrom = fr;
+    f->lend = e;
 }
 static void loop_cmd(LoopState *st, const char *cmd, size_t n)
 {
@@ -264,8 +325,10 @@ static void loop_call(LoopState *st, const char *name, J *args)
     }
     else if (!strcmp(name, "copy_lines"))
     {
+        J *ap = j_get(args, "append");
         loop_file(st, j_str(j_get(args, "from")), LF_READ);
-        loop_file(st, j_str(j_get(args, "to")), LF_WRITE);
+        loop_copied(loop_file(st, j_str(j_get(args, "to")), LF_WRITE), j_str(j_get(args, "from")), (int)j_num(j_get(args, "start"), 0),
+                    (int)j_num(j_get(args, "end"), 0), !ap || ap->num != 0);
     }
     else if (!strcmp(name, "write_file"))
         loop_file(st, j_str(j_get(args, "path")), LF_WRITE);
@@ -357,8 +420,16 @@ static void loop_carry(LoopState *st, const Node *sys)
         size_t L = nl ? (size_t)(nl - s) : (size_t)(e - s);
         if (L > 2 && !strncmp(s, "- ", 2))
         { /* "- path: op, op" (the last ": " separates: a path may hold one) */
-            char *ln = xstrndup(s + 2, L - 2), *c = NULL, *q;
+            char *ln = xstrndup(s + 2, L - 2), *c = NULL, *q, *cp = strstr(ln, LOOP_COPIED), *src = NULL;
             unsigned ops = 0;
+            LoopFile *f;
+            if (cp)
+            { /* "- path: written (copied from a.html lines 12-179)" */
+                char *r = strrchr(cp, ')');
+                if (r && r > cp + strlen(LOOP_COPIED))
+                    src = xstrndup(cp + strlen(LOOP_COPIED), (size_t)(r - cp - strlen(LOOP_COPIED)));
+                *cp = 0;
+            }
             for (q = ln; (q = strstr(q, ": ")) != NULL; q++)
                 c = q;
             if (c)
@@ -368,7 +439,14 @@ static void loop_carry(LoopState *st, const Node *sys)
                     if (strstr(c + 2, LOOP_OPS[k]))
                         ops |= 1u << k;
             }
-            loop_file(st, ln, ops ? ops : LF_READ);
+            f = loop_file(st, ln, ops ? ops : LF_READ);
+            if (f && src)
+            {
+                free(f->src);
+                f->src = src;
+                src = NULL;
+            }
+            free(src);
             free(ln);
         }
         s += L + 1;
@@ -566,6 +644,54 @@ static const char *loop_notes(const char *s)
         s++;
     return s;
 }
+/* the notes without tool-call markup: asked for notes with tool calls off, a model wrote its save_note call as text
+   ("<tool_call>\n<function=save_note>\n<parameter=text>\n...", seen 2026-12-05). The tags go, the text inside stays;
+   runs of blank lines left by them become one. */
+static void loop_notes_clean(SB *o, const char *s)
+{
+    static const char *const tags[] = {"<tool_call", "</tool_call", "<function=", "</function", "<parameter=", "</parameter", NULL};
+    int nl = 0;
+    while (*s)
+    {
+        if (*s == '<')
+        {
+            int k;
+            const char *gt;
+            for (k = 0; tags[k]; k++)
+                if (!strncmp(s, tags[k], strlen(tags[k])))
+                    break;
+            if (tags[k] && (gt = strchr(s, '>')) != NULL && gt - s < 120)
+            {
+                s = gt + 1;
+                continue;
+            }
+        }
+        if (*s == '\n' || *s == '\r')
+        {
+            if (*s == '\n' && ++nl <= 2 && o->n)
+                sb_putc(o, '\n');
+            s++;
+            continue;
+        }
+        if (nl && (*s == ' ' || *s == '\t') && o->n && o->p[o->n - 1] == '\n')
+        { /* indentation is kept; spaces alone on a line are not */
+            const char *t = s;
+            while (*t == ' ' || *t == '\t')
+                t++;
+            if (*t == '\n' || *t == '\r' || !*t)
+            {
+                s = t;
+                continue;
+            }
+        }
+        nl = 0;
+        sb_putc(o, *s++);
+    }
+    while (o->n && (o->p[o->n - 1] == '\n' || o->p[o->n - 1] == ' '))
+        o->n--;
+    sb_putc(o, 0);
+    o->n--;
+}
 /* keeps the start (the first message: the task) and the most recent part */
 static void loop_clip(SB *o, const char *s, size_t cap)
 {
@@ -610,6 +736,8 @@ static void loop_doc(LoopState *st, const char *notes, int part, SB *doc, SB *us
                     sb_printf(doc, "%s%s", first ? "" : ", ", LOOP_OPS[k]);
                     first = 0;
                 }
+            if (st->files[i].src)
+                sb_printf(doc, LOOP_COPIED "%s)", st->files[i].src);
             sb_putc(doc, '\n');
         }
     }
@@ -641,11 +769,16 @@ static void loop_doc(LoopState *st, const char *notes, int part, SB *doc, SB *us
         sb_add(doc, ns, nl);
     }
     sb_printf(doc, "\n" LOOP_H_NOTES " from session %d\n", part - 1);
-    notes = loop_notes(notes);
-    L = strlen(notes);
-    sb_add(doc, notes, tx_cut(notes, L, LOOP_MAX_NOTES));
-    if (L > LOOP_MAX_NOTES)
-        sb_puts(doc, "\n[... notes cut ...]");
+    {
+        SB cl = {0};
+        loop_notes_clean(&cl, loop_notes(notes));
+        notes = sbs(&cl);
+        L = strlen(notes);
+        sb_add(doc, notes, tx_cut(notes, L, LOOP_MAX_NOTES));
+        if (L > LOOP_MAX_NOTES)
+            sb_puts(doc, "\n[... notes cut ...]");
+        free(cl.p);
+    }
     loop_clip(users, sbs(&st->users), LOOP_MAX_USER);
 }
 /* "Task name - part 3" from "Task name - part 2" or "Task name" */

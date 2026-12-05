@@ -322,6 +322,61 @@ static void t_notes(void)
     conv_free(c3);
 }
 /* a compression summary (fallback) on top: its stored prompt still counts as the user's first message */
+/* copy_lines ranges are carried in "Files touched" (for compare_lines in the next session); tool-call markup written
+   as text into the notes is removed */
+static void t_copies(void)
+{
+    Conv *c = conv_new(), *c2;
+    LoopState st;
+    SB doc = {0}, us = {0};
+    int k = add(c, c->root, ROLE_USER, "split it");
+    int s;
+    k = call(c, k, "copy_lines", "{\"from\":\"game.html\",\"start\":12,\"end\":179,\"to\":\"css/style.css\",\"append\":false}");
+    k = call(c, k, "copy_lines", "{\"from\":\"game.html\",\"start\":283,\"end\":300,\"to\":\"js/a.js\"}");
+    k = call(c, k, "copy_lines", "{\"from\":\"game.html\",\"start\":301,\"end\":320,\"to\":\"js/a.js\"}"); /* merged */
+    k = call(c, k, "copy_lines", "{\"from\":\"game.html\",\"start\":400,\"end\":410,\"to\":\"js/a.js\"}");
+    k = call(c, k, "copy_lines", "{\"from\":\"lib.js\",\"start\":1,\"end\":5,\"to\":\"js/a.js\"}");
+    k = call(c, k, "copy_lines", "{\"from\":\"game.html\",\"start\":500,\"end\":510,\"to\":\"js/b.js\"}");
+    k = call(c, k, "copy_lines", "{\"from\":\"game.html\",\"start\":600,\"end\":610,\"to\":\"js/b.js\",\"append\":false}"); /* overwritten */
+    loop_scan(c, &st);
+    loop_doc(&st, "<tool_call>\n<function=save_note>\n<parameter=text>\nTASK: split game.html\n  - css done\n</parameter>\n</function>\n</tool_call>", 2, &doc, &us, 100000);
+    loop_free(&st);
+    CHECK(strstr(doc.p, "- css/style.css: written (copied from game.html lines 12-179)\n") != NULL);
+    CHECK(strstr(doc.p, "- js/a.js: written (copied from game.html lines 283-320, 400-410; lib.js lines 1-5)\n") != NULL);
+    CHECK(strstr(doc.p, "- js/b.js: written (copied from game.html lines 600-610)\n") != NULL);
+    CHECK(strstr(doc.p, "- game.html: read\n") != NULL);
+    CHECK(strstr(doc.p, "tool_call") == NULL && strstr(doc.p, "parameter") == NULL && strstr(doc.p, "function=") == NULL);
+    CHECK(strstr(doc.p, "from session 1\nTASK: split game.html\n  - css done") != NULL);
+    /* session 2 carries the ranges and adds one; the note of session 3 has both */
+    c2 = conv_new();
+    s = node_add(c2, c2->root, ROLE_SYS);
+    setstr(&c2->n[s].content, doc.p);
+    c2->n[s].loop = 1;
+    k = add(c2, s, ROLE_USER, "[LlamaC Loop] continue");
+    c2->n[k].loop = 1;
+    k = call(c2, k, "copy_lines", "{\"from\":\"game.html\",\"start\":700,\"end\":720,\"to\":\"js/c.js\"}");
+    k = call(c2, k, "edit_file", "{\"path\":\"js/a.js\",\"old_text\":\"a\",\"new_text\":\"b\"}");
+    loop_scan(c2, &st);
+    free(doc.p);
+    free(us.p);
+    memset(&doc, 0, sizeof doc);
+    memset(&us, 0, sizeof us);
+    loop_doc(&st, "notes of session 2, long enough", 3, &doc, &us, 100000);
+    loop_free(&st);
+    CHECK(strstr(doc.p, "- css/style.css: written (copied from game.html lines 12-179)\n") != NULL);
+    CHECK(strstr(doc.p, "- js/a.js: written, edited (copied from game.html lines 283-320, 400-410; lib.js lines 1-5)\n") != NULL);
+    CHECK(strstr(doc.p, "- js/c.js: written (copied from game.html lines 700-720)\n") != NULL);
+    free(doc.p);
+    free(us.p);
+    conv_free(c);
+    conv_free(c2);
+    {
+        SB o = {0};
+        loop_notes_clean(&o, "a\n\n\n\n<parameter=x>b</parameter>\n   \n  c\n");
+        CHECK(o.p && !strcmp(o.p, "a\n\nb\n\n  c"));
+        free(o.p);
+    }
+}
 static void t_after_compression(void)
 {
     Conv *c = conv_new();
@@ -397,6 +452,7 @@ int main(void)
     t_carry();
     t_limits();
     t_after_compression();
+    t_copies();
     t_notes();
     t_title();
     t_io();

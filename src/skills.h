@@ -818,7 +818,7 @@ static void sys_extra_refresh(void)
     int same = 0;
     char *env = fs_env_text();
     { /* LlamaC Loop: how the work is carried over (loop.h); the same context size gives the same text (KV prefix) */
-        static char lbuf[900];
+        static char lbuf[1400];
         int lim = ctx_lim();
         g_loop_txt = NULL;
         if (loop_on() && lim > 0)

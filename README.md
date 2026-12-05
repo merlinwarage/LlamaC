@@ -206,6 +206,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 | `run_command`      | Run a `cmd.exe` command, return its output        | yes        |
 | `multi_edit`       | Several replacements in one file, all or nothing  | yes        |
 | `copy_lines`       | Copy a line range into another file, byte for byte | yes       |
+| `compare_lines`    | Check that a copy is exact: a line range against a file, a block of it, or several files in order; finds a block when no range is given | no |
 | `find_symbol`      | Where a function, class, type or macro is defined | no         |
 | `summarize_file`   | Summarize a long file in a separate model call    | no         |
 
@@ -385,11 +386,12 @@ With **Auto-compress when context is low** ticked, llamac keeps long chats withi
 - **Reading is capped, saving is checked:** while the loop is on, one `read_file` call returns at most that many lines. When a lot has been read since the last save (a write, `copy_lines`, `save_note`, ...), the tool result ends with a reminder to save first. Past about 1.6 times that amount, reading tools (`read_file`, `grep`, `search_files`, `find_symbol`, `summarize_file` and MCP tools) answer "save first" instead of running, until the model saves something; a save in the same tool round counts. Models in the tests ignored the advice in the system message and the reminder, so the gate is what makes them save.
 - **Research and other tasks without files:** `save_note` is what such a task saves instead of a file; it counts as progress. It exists only while the loop is on, and also in the Chat tool set (with `update_plan`).
 - **Splitting and moving code:** `copy_lines` copies a line range from one file to another byte for byte, so the model does not have to read and retype the code. It is a write tool: it needs **Allow file write / edit tools** and asks first unless auto-approve is on.
+- **Checking a copy:** `compare_lines` compares a source line range with the copy - one file, a block of it, or all parts of a split in order - and answers IDENTICAL, or lists each missing, extra, changed or moved line with its file and line number. Without a source range it finds where a file came from ("the copy is exactly source lines 1159-1174"). One call replaces dozens of small verifying reads: in a split test, verifying took 6 of 11 sessions, and the defects it found (a duplicated line that kept the game from starting, a missing `</body>`) are what `compare_lines` reports in one call of about 50 ms. The file list carried to the next session records the copied ranges (`js/a.js: written (copied from game.html lines 283-320)`), so the next session knows what to compare.
 - **New session:** a new chat named "*task* - part *N*" starts with one note in the system message and a "continue" message. The model is told to check the real state of the files first. The new chat links to the previous session, and the previous one ends with a link to the next.
 - **Carried over exactly** (from the chat and the tool log, not from the model's handoff notes):
     - your messages, verbatim, including text attachments (knowledge passages are left out: they are found again by search). Above 12,000 characters, the first message and the latest ones are kept;
     - the latest `update_plan` checklist, with its done / in progress / pending marks;
-    - the files read, written, edited, moved or deleted (the last 60);
+    - the files read, written, edited, moved or deleted (the last 60), with the line ranges copied into them by `copy_lines`;
     - the last 8 commands run with `run_command`.
     - the notes the model saved with `save_note` (findings, sources, conclusions), oldest first. Above about 12% of the context the oldest are left out and the model is asked to condense them (`save_note` with `replace`).
 - **Keeping it going:** when the model stops without a tool call while its checklist still has open items, the loop tells it to continue with the next one. After 3 such stops in a row without a tool call, the loop stops and waits for you. Without a checklist, a reply without tool calls ends the task as usual. A session that fills its context by reading and saves nothing (no file changed, no note saved, no plan item done) makes the next session start with a warning to read smaller parts; after two such sessions in a row the loop stops.
@@ -521,12 +523,12 @@ src/
   checkpoint.h      file checkpoints for rewinding a chat
   modelstats.h      per-model statistics and characters-per-token calibration
 tests/
-  textops_tests.c   whitespace-tolerant edit, log folding, diff, BM25
+  textops_tests.c   whitespace-tolerant edit, log folding, diff, BM25, compare_lines
   request_tests.c   request building: stubs, reminder, fitting, logprobs, prefill, tool images, OpenAI-compatible mode
   docs_tests.c      inflate, PDF / DOCX / XLSX text (fixtures from make_doc_fixtures.py)
   skills_tests.c    SKILL.md front matter
   kb_tests.c        knowledge folder: folding, chunking, search, follow-ups (optional timing run over files)
-  loop_tests.c      LlamaC Loop: what is carried over, plan, note round trip, chat file fields
+  loop_tests.c      LlamaC Loop: what is carried over, plan, note round trip, copied ranges, chat file fields
   make_doc_fixtures.py  writes the test documents (Python standard library only)
 ```
 

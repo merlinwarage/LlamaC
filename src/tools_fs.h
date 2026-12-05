@@ -1862,10 +1862,192 @@ static char *fs_copy(J *a)
     return m.p;
 }
 
+/* compare_lines: is a copy exact? Lines start..end of `from` against `to`: one file, a block of it (to_start / to_end),
+   or several files one after another (the parts of a split, in order). One call instead of reading both sides: in the
+   LlamaC Loop split test six sessions went on small verifying reads (diff and report: textops.h tx_cmp_report). */
+#define FS_CMP_MAXF 64
+typedef struct
+{
+    unsigned char *buf;
+    TxLine *L;
+    int n, crlf;
+    char *rel;
+} FsCmpFile;
+static void fs_cmp_free(FsCmpFile *f)
+{
+    free(f->buf);
+    free(f->L);
+    free(f->rel);
+    memset(f, 0, sizeof *f);
+}
+static int fs_cmp_load(const char *rel, FsCmpFile *f, char *err, size_t en)
+{
+    wchar_t p[MAX_PATH];
+    const char *e = fs_resolve(rel, p);
+    size_t len, i0 = 0;
+    memset(f, 0, sizeof *f);
+    if (e)
+    {
+        snprintf(err, en, "%s: %s", rel, e);
+        return 0;
+    }
+    if (!fs_isfile(p))
+    {
+        snprintf(err, en, "%s is not a file", rel);
+        return 0;
+    }
+    f->buf = read_file(p, &len);
+    if (!f->buf)
+    {
+        snprintf(err, en, "cannot read %s (or it is larger than 100 MB)", rel);
+        return 0;
+    }
+    if (fs_binary(f->buf, len))
+    {
+        snprintf(err, en, "%s is not a text file", rel);
+        fs_cmp_free(f);
+        return 0;
+    }
+    if (len >= 3 && f->buf[0] == 0xEF && f->buf[1] == 0xBB && f->buf[2] == 0xBF)
+        i0 = 3;
+    f->crlf = memchr(f->buf, '\r', len) != NULL;
+    f->L = tx_lines((const char *)f->buf + i0, &f->n);
+    if (f->n && !f->L[f->n - 1].n && (len == i0 || f->buf[len - 1] == '\n'))
+        f->n--; /* the empty "line" after the final break (or of an empty file) */
+    f->rel = fs_rel(p);
+    return 1;
+}
+static char *fs_compare(J *a)
+{
+    const char *from = j_str(j_get(a, "from")), *names[FS_CMP_MAXF];
+    J *to = j_get(a, "to"), *parsed = NULL;
+    int s = (int)j_num(j_get(a, "start"), 0), en = (int)j_num(j_get(a, "end"), 0);
+    int ts = (int)j_num(j_get(a, "to_start"), 0), te = (int)j_num(j_get(a, "to_end"), 0), nf = 0, bn = 0, crlf = 0, ok = 1;
+    FsCmpFile src, *fl = NULL;
+    TxPart pt[FS_CMP_MAXF];
+    TxLine *B = NULL;
+    char err[700] = "";
+    SB o = {0};
+    if (to && to->t == J_STR && to->str[0] == '[')
+    { /* a list sent as a JSON string */
+        parsed = json_parse(to->str);
+        if (parsed && parsed->t == J_ARR)
+            to = parsed;
+    }
+    if (!from || !to)
+        ok = 0, snprintf(err, sizeof err, "'from' and 'to' are required");
+    else if (to->t == J_STR)
+        names[nf++] = to->str;
+    else if (to->t == J_ARR)
+    {
+        for (J *e = to->child; e && ok; e = e->next)
+            if (e->t != J_STR || nf == FS_CMP_MAXF)
+                ok = 0, snprintf(err, sizeof err, "'to' must be a file name or a list of at most %d file names", FS_CMP_MAXF);
+            else
+                names[nf++] = e->str;
+    }
+    else
+        ok = 0, snprintf(err, sizeof err, "'to' must be a file name or a list of file names");
+    if (ok && !nf)
+        ok = 0, snprintf(err, sizeof err, "'to' is empty");
+    if (ok && (ts || te) && nf > 1)
+        ok = 0, snprintf(err, sizeof err, "to_start / to_end work only with one file in 'to'");
+    if (!ok)
+    {
+        j_free(parsed);
+        return fs_err(err);
+    }
+    if (!fs_cmp_load(from, &src, err, sizeof err))
+    {
+        j_free(parsed);
+        return fs_err(err);
+    }
+    if (s < 1)
+        s = 1;
+    if (en < 1 || en > src.n)
+        en = src.n;
+    if (s > src.n || s > en)
+    {
+        if (src.n)
+            snprintf(err, sizeof err, "start line %d is past the end of %s: it has %d lines", s, src.rel, src.n);
+        else
+            snprintf(err, sizeof err, "%s is empty", src.rel);
+        fs_cmp_free(&src);
+        j_free(parsed);
+        return fs_err(err);
+    }
+    fl = (FsCmpFile *)calloc((size_t)nf, sizeof(FsCmpFile));
+    for (int k = 0; k < nf && ok; k++)
+    {
+        int f0 = 0, f1;
+        if (!fs_cmp_load(names[k], &fl[k], err, sizeof err))
+        {
+            ok = 0;
+            break;
+        }
+        f1 = fl[k].n;
+        if (ts || te)
+        {
+            if (ts > fl[k].n)
+            {
+                snprintf(err, sizeof err, "to_start %d is past the end of %s: it has %d lines", ts, fl[k].rel, fl[k].n);
+                ok = 0;
+                break;
+            }
+            f0 = ts > 1 ? ts - 1 : 0;
+            if (te >= 1 && te < f1)
+                f1 = te;
+            if (f1 < f0)
+                f1 = f0;
+        }
+        crlf |= fl[k].n && fl[k].crlf != src.crlf;
+        pt[k].at = bn;
+        pt[k].first = f0 + 1;
+        pt[k].name = fl[k].rel;
+        B = (TxLine *)realloc(B, (size_t)(bn + (f1 - f0) + 1) * sizeof(TxLine));
+        memcpy(B + bn, fl[k].L + f0, (size_t)(f1 - f0) * sizeof(TxLine));
+        bn += f1 - f0;
+    }
+    if (ok)
+    {
+        sb_printf(&o, "Source: %s lines %d-%d (%d lines). Copy: ", src.rel, s, en, en - s + 1);
+        for (int k = 0; k < nf; k++)
+        {
+            int c = (k + 1 < nf ? pt[k + 1].at : bn) - pt[k].at;
+            if (k)
+                sb_puts(&o, " + ");
+            if (ts || te)
+                sb_printf(&o, "%s lines %d-%d", fl[k].rel, pt[k].first, pt[k].first + c - 1);
+            else
+                sb_printf(&o, "%s (%d lines)", fl[k].rel, c);
+        }
+        sb_puts(&o, nf > 1 ? ", one after another.\n" : ".\n");
+        if (!bn)
+            sb_puts(&o, "The copy is empty.\n");
+        tx_cmp_report(&o, src.L + s - 1, en - s + 1, s, B, bn, pt, nf, 15, !j_get(a, "start") && !j_get(a, "end"));
+        if (crlf)
+            sb_puts(&o, "Note: the line endings differ (CRLF / LF); they are not compared.\n");
+    }
+    for (int k = 0; k < nf; k++)
+        fs_cmp_free(&fl[k]);
+    free(fl);
+    free(B);
+    fs_cmp_free(&src);
+    j_free(parsed);
+    if (!ok)
+    {
+        free(o.p);
+        return fs_err(err);
+    }
+    return o.p;
+}
+
 static char *fs_call(const char *tool, J *a)
 {
     if (!strcmp(tool, "copy_lines"))
         return fs_copy(a);
+    if (!strcmp(tool, "compare_lines"))
+        return fs_compare(a);
     if (!strcmp(tool, "list_directory"))
         return fs_list(a);
     if (!strcmp(tool, "read_file"))
@@ -1916,6 +2098,19 @@ static void fs_register(void)
              "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"Exact identifier\"},\"path\":{\"type\":\"string\",\"description\":\"Start directory. Default: the root.\"},\"include\":{\"type\":\"string\",\"description\":\"File wildcard(s), e.g. *.c;*.h\"}},\"required\":[\"name\"]}", 0, 0, "find_symbol", 1, 0);
     tool_add("summarize_file", "Summarize a long file (also PDF, DOCX, XLSX) in a separate model call; only the summary enters this conversation, saving context. Use read_file for exact text.",
              "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"focus\":{\"type\":\"string\",\"description\":\"What to pay attention to (optional)\"}},\"required\":[\"path\"]}", 0, 0, "summarize_file", 1, 0);
+    tool_add("compare_lines", "Check that copied text is exact, without reading it: compares lines start..end of the source file 'from' "
+                              "(default: all) with 'to' - one file, a block of it (to_start / to_end), or a list of files taken one "
+                              "after another (the parts of a split, in order). Answers IDENTICAL, IDENTICAL BLOCK (the lines are in "
+                              "the file with other lines around them), SAME LINES, OTHER ORDER, or DIFFERENT with every missing, "
+                              "extra, changed or moved line and where it is. Use it after copy_lines and after edits that must "
+                              "keep lines unchanged, instead of reading both files.",
+             "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\",\"description\":\"Source file\"},"
+             "\"start\":{\"type\":\"integer\",\"description\":\"First source line (default 1)\"},\"end\":{\"type\":\"integer\",\"description\":\"Last source line (default: the end)\"},"
+             "\"to\":{\"description\":\"The copy: a file, or a list of files compared as one text in this order\",\"anyOf\":[{\"type\":\"string\"},{\"type\":\"array\",\"items\":{\"type\":\"string\"}}]},"
+             "\"to_start\":{\"type\":\"integer\",\"description\":\"Only with one file: first line of the block to compare (default 1)\"},"
+             "\"to_end\":{\"type\":\"integer\",\"description\":\"Only with one file: last line of the block (default: the end)\"}},"
+             "\"required\":[\"from\",\"to\"]}",
+             0, 0, "compare_lines", 1, 0);
     if (G.fswrite)
     {
     tool_add("multi_edit", "Apply several replacements to one file in one call, in order, all or nothing. Each works like edit_file.",
@@ -1926,7 +2121,8 @@ static void fs_register(void)
              "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_text\":{\"type\":\"string\"},\"new_text\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"old_text\",\"new_text\"]}", 0, 0, "edit_file", 0, 0);
     tool_add("copy_lines", "Copy lines start..end (1-based, inclusive) of a text file into another file, byte for byte, without retyping them: "
                            "for splitting a file or moving code exactly. Appends to the destination (created if missing) unless append is false. "
-                           "The result shows the first and last copied line, so check the boundaries there.",
+                           "The result shows the first and last copied line, so check the boundaries there; compare_lines "
+                           "checks a finished copy or split in one call.",
              "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\",\"description\":\"Source file\"},\"start\":{\"type\":\"integer\"},\"end\":{\"type\":\"integer\"},"
              "\"to\":{\"type\":\"string\",\"description\":\"Destination file\"},\"append\":{\"type\":\"boolean\",\"description\":\"Default true; false overwrites the destination\"}},"
              "\"required\":[\"from\",\"start\",\"end\",\"to\"]}",

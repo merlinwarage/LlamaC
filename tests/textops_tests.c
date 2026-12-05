@@ -150,8 +150,119 @@ static void t_symbols(void)
     CHECK(tx_sym_name_ok("$scope"));
 }
 
+/* compare_lines core: a and b as text ('\n' separated, a final break optional); b may hold several parts split at '|' */
+static int g_whole; /* compare as if no source range was given */
+static char *cmp_run(const char *a, int a1, const char *b, int maxrep)
+{
+    char *bb = xstrdup(b), *pa = xstrdup(a);
+    TxLine *A, *B = NULL;
+    TxPart pt[4];
+    int an, bn = 0, np = 0;
+    SB o = {0};
+    A = tx_lines(pa, &an);
+    if (an && !A[an - 1].n && strlen(pa) && pa[strlen(pa) - 1] == '\n')
+        an--;
+    for (char *s = bb, *e; s; s = e ? e + 1 : NULL)
+    { /* parts named f, g, h */
+        e = strchr(s, '|');
+        if (e)
+            *e = 0;
+        pt[np].first = 1;
+        pt[np].name = np == 0 ? "f" : np == 1 ? "g" : "h";
+        {
+            int c;
+            TxLine *L = tx_lines(s, &c);
+            if (c && !L[c - 1].n && (!*s || s[strlen(s) - 1] == '\n'))
+                c--; /* the empty "line" after the final break (or of an empty text) */
+            pt[np].at = bn;
+            B = (TxLine *)realloc(B, (size_t)(bn + c + 1) * sizeof(TxLine));
+            memcpy(B + bn, L, (size_t)c * sizeof(TxLine));
+            bn += c;
+            free(L);
+        }
+        np++;
+    }
+    tx_cmp_report(&o, A, an, a1, B, bn, pt, np, maxrep, g_whole);
+    free(A);
+    free(B);
+    free(bb);
+    free(pa);
+    return o.p;
+}
+static void t_compare(void)
+{
+    char *r;
+    r = cmp_run("a\nb\nc\n", 1, "a\nb\nc\n", 10);
+    CHECK(r && !strncmp(r, "IDENTICAL: all 3 source lines", 29));
+    free(r);
+    /* the duplicated line of the LlamaC Loop snake test */
+    r = cmp_run("let last=0;\nfunction frame(now){\n  requestAnimationFrame(frame);\n  draw();\n}\n", 1158,
+                "let last=0;\nfunction frame(now){\nfunction frame(now){\n  requestAnimationFrame(frame);\n  draw();\n}\n", 10);
+    CHECK(r && strstr(r, "DIFFERENT: 5 of 5 source lines match in order; 0 missing, 1 extra, 0 changed") == r);
+    CHECK(r && strstr(r, "- extra: 1 line(s) not in the source at f line 3: \"function frame(now){\"\n"));
+    free(r);
+    r = cmp_run("one\ntwo\nthree\nfour\nfive\n", 10, "one\ntwo\nfour\nfive\n", 10);
+    CHECK(r && strstr(r, "- missing: source line 12 is not in the copy (place: before f line 3): \"three\"\n"));
+    free(r);
+    r = cmp_run("one\ntwo\nthree\nfour\n", 1, "one\ntwo\n", 10);
+    CHECK(r && strstr(r, "- missing: source lines 3-4 (2 lines) are not in the copy (place: after its last line): \"three\" ... \"four\"\n"));
+    free(r);
+    r = cmp_run("if (a) {\n  x = 1;\n}\n", 1, "if (a) {\n    x  = 1;\n}\n", 10);
+    CHECK(r && strstr(r, "- changed: source line 2 \"x = 1;\" is f line 2 \"x  = 1;\" (only spaces / tabs differ)\n"));
+    free(r);
+    r = cmp_run("if (a) {\n  x = 1;\n}\n", 1, "if (a) {\n  x = 2;\n}\n", 10);
+    CHECK(r && strstr(r, "- changed: source line 2 \"x = 1;\" is f line 2 \"x = 2;\"\n"));
+    free(r);
+    /* an appended copy inside a larger file */
+    r = cmp_run("p\nq\nr\n", 40, "<html>\n<head>\np\nq\nr\n</html>\n", 10);
+    CHECK(r && strstr(r, "IDENTICAL BLOCK: all 3 source lines are in the copy, in order, at f line 3 to f line 5. The copy also has 2 other line(s) before and 1 after them.\n") == r);
+    free(r);
+    /* blocks in another order (a split grouped by topic) */
+    r = cmp_run("Alpha\nBravo\nCharlie\nDelta\nEcho\nFoxtrot\nGolf\nHotel\n", 1, "Alpha\nBravo\nFoxtrot\nGolf\nHotel\nCharlie\nDelta\nEcho\n", 10);
+    CHECK(r && strstr(r, "SAME LINES, OTHER ORDER: all 8 source lines") == r);
+    CHECK(r && strstr(r, "- moved: source lines 6-8 (3 lines) are in the copy, but at another place: f line 3: \"Foxtrot\" ... \"Hotel\"\n"));
+    free(r);
+    /* several files one after another: positions are named per file */
+    r = cmp_run("a1\na2\na3\nb1\nb2\nb3\n", 100, "a1\na2\na3\n|b1\nX\nb2\nb3\n", 10);
+    CHECK(r && strstr(r, "- extra: 1 line(s) not in the source at g line 2: \"X\"\n"));
+    free(r);
+    r = cmp_run("a1\na2\na3\nb1\nb2\nb3\n", 1, "a1\na2\na3\n|b1\nb2\nb3\n", 10);
+    CHECK(r && !strncmp(r, "IDENTICAL:", 10));
+    free(r);
+    /* blank lines do not mislead the resync */
+    r = cmp_run("x\n\ny\n\nz\n", 1, "x\n\n\ny\n\nz\n", 10);
+    CHECK(r && strstr(r, "1 extra") && strstr(r, "- extra: 1 line(s) not in the source at f line 3: \"\"\n"));
+    free(r);
+    /* the list is capped */
+    r = cmp_run("a\nb\nc\nd\ne\nf\n", 1, "a\nB\nc\nD\ne\nF\n", 2);
+    CHECK(r && strstr(r, "- ... and 1 more difference(s).\n") && strstr(r, "3 changed"));
+    free(r);
+    /* the whole source against one part: the copy is found in it */
+    g_whole = 1;
+    r = cmp_run("l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n", 1, "l4\nl5\nl6\nl7\n", 10);
+    CHECK(r && !strcmp(r, "COPY OF A BLOCK: the copy (4 lines) is exactly source lines 4-7, in order; the other 6 source line(s) are not in it.\n"));
+    free(r);
+    g_whole = 0; /* with a range given, the same is a defect */
+    r = cmp_run("l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n", 1, "l4\nl5\nl6\nl7\n", 10);
+    CHECK(r && strstr(r, "DIFFERENT: 4 of 10") == r && strstr(r, "- missing: source lines 8-10 (3 lines)"));
+    free(r);
+    /* ... and with a defect inside: the start is still found */
+    r = cmp_run("{\n}\nl1\n}\nl4\nl5\nl6\nl7\nl8\n}\nl9\nl10\n", 1, "l4\nl5\nl5\nl6\nl7\n", 10);
+    CHECK(r && strstr(r, "- missing: source lines 1-4 (4 lines)") && strstr(r, "- extra: 1 line(s) not in the source at f line 3: \"l5\""));
+    free(r);
+    /* a blank line at another place is not "moved" (blank lines repeat everywhere) */
+    r = cmp_run("\nx1\nx2\nx3\n", 1, "x1\nx2\nx3\n\n", 10);
+    CHECK(r && strstr(r, "1 missing, 1 extra, 0 changed, 0 moved"));
+    free(r);
+    /* an empty copy */
+    r = cmp_run("a\nb\n", 1, "", 10);
+    CHECK(r && strstr(r, "0 of 2 source lines match") && strstr(r, "2 missing"));
+    free(r);
+}
+
 int main(void)
 {
+    t_compare();
     t_symbols();
     t_ws_replace();
     t_fold();

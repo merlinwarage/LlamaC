@@ -276,6 +276,327 @@ static size_t tx_indent(const TxLine *l)
     return i;
 }
 
+/* ---------- line comparison (compare_lines) ----------
+   Source lines a[] against copy lines b[] (one file, a block of it, or several files one after another), exact per
+   line (line breaks not compared). A greedy diff: equal lines advance both sides; at a mismatch a changed line is
+   tried first (the lines after it agree again), then the nearest resync in either direction (an extra block in b or
+   a missing block of a), confirmed by the next 2 lines (3 when farther than 3 lines away). A missing block that is
+   found word for word as an extra block elsewhere is reported as moved. Written for the LlamaC Loop test: a model
+   checked a split with 30 small reads per session and still had to re-check, while a duplicated
+   "function frame(now){" line (the game would not start) was found only in the 7th verifying session. */
+#define TX_CMP_WIN 5000 /* farthest resync (lines); farther moves come out as changed lines */
+#define TX_CMP_MAXD 500 /* differences before the comparison gives up */
+typedef struct
+{
+    int at;           /* first index of this part in b[] */
+    int first;        /* its line number in its file */
+    const char *name; /* file name for messages */
+} TxPart;
+typedef struct
+{
+    char kind; /* 'x' extra lines in b, 'm' source lines missing from b, 'c' changed line, 'v' moved block, 0 = consumed */
+    int i, n;  /* a lines [i, i+n) */
+    int j, k;  /* b lines [j, j+k) ('v': where the block is) */
+} TxDiff;
+typedef struct
+{
+    int same, extra, missing, changed, moved; /* lines */
+    int lead, trail;                          /* extra lines before the first / after the last source line */
+    int mlead, mtrail;                        /* source lines missing before the first / after the last copied line */
+    int stopped;                              /* too many differences: the rest was not compared */
+} TxCmpStat;
+static int tx_leq(const TxLine *x, const TxLine *y) { return x->n == y->n && !memcmp(x->s, y->s, x->n); }
+/* the next `need` lines of a from i and of b from j agree, or both sides end together after at least one */
+static int tx_run(const TxLine *a, int an, int i, const TxLine *b, int bn, int j, int need)
+{
+    for (int k = 0; k < need; k++)
+    {
+        if (i + k >= an || j + k >= bn)
+            return k > 0 && i + k >= an && j + k >= bn;
+        if (!tx_leq(&a[i + k], &b[j + k]))
+            return 0;
+    }
+    return 1;
+}
+static int tx_runlen(const TxLine *a, int an, int i, const TxLine *b, int bn, int j)
+{
+    int k = 0;
+    while (i + k < an && j + k < bn && tx_leq(&a[i + k], &b[j + k]))
+        k++;
+    return k;
+}
+/* a block worth calling "moved": not only blank lines and brackets (those repeat everywhere) */
+static int tx_solid(const TxLine *l, int n)
+{
+    for (int r = 0; r < n; r++)
+    {
+        int c = 0;
+        for (size_t q = 0; q < l[r].n; q++)
+            c += l[r].s[q] != ' ' && l[r].s[q] != '\t';
+        if (c >= 4)
+            return 1;
+    }
+    return 0;
+}
+/* the differences (caller frees); *nd = their count */
+static TxDiff *tx_cmp(const TxLine *a, int an, const TxLine *b, int bn, int *nd, TxCmpStat *st)
+{
+    TxDiff *d = NULL;
+    int n = 0, cap = 0, i = 0, j = 0;
+    memset(st, 0, sizeof *st);
+    if (an && bn && !tx_leq(&a[0], &b[0]))
+    { /* the start: the longest agreeing run decides (the copy is a block of the source, or the block is inside the
+         copy), not the nearest one - a whole source file against one part of a split starts hundreds of lines apart */
+        int ka = 0, ra = 0, kb = 0, rb = 0;
+        for (int k = 1; k < an; k++)
+            if (tx_leq(&a[k], &b[0]))
+            {
+                int r = tx_runlen(a, an, k, b, bn, 0);
+                if (r > ra)
+                    ra = r, ka = k;
+            }
+        for (int k = 1; k < bn; k++)
+            if (tx_leq(&a[0], &b[k]))
+            {
+                int r = tx_runlen(a, an, 0, b, bn, k);
+                if (r > rb)
+                    rb = r, kb = k;
+            }
+        if (ra >= 2 || (ra && ka + ra == an) || rb >= 2 || (rb && kb + rb == bn))
+        {
+            d = (TxDiff *)malloc(16 * sizeof(TxDiff));
+            cap = 16;
+            memset(&d[0], 0, sizeof d[0]);
+            if (ra >= rb)
+                d[0].kind = 'm', d[0].n = ka, i = ka;
+            else
+                d[0].kind = 'x', d[0].k = kb, j = kb;
+            n = 1;
+        }
+    }
+    while (i < an || j < bn)
+    {
+        TxDiff e;
+        if (i < an && j < bn && tx_leq(&a[i], &b[j]))
+        {
+            i++, j++, st->same++;
+            continue;
+        }
+        if (n >= TX_CMP_MAXD)
+        {
+            st->stopped = 1;
+            break;
+        }
+        memset(&e, 0, sizeof e);
+        e.i = i;
+        e.j = j;
+        if (i >= an)
+            e.kind = 'x', e.k = bn - j;
+        else if (j >= bn)
+            e.kind = 'm', e.n = an - i;
+        else if ((i + 1 >= an && j + 1 >= bn) || tx_run(a, an, i + 1, b, bn, j + 1, 2))
+            e.kind = 'c', e.n = 1, e.k = 1;
+        else
+        {
+            int lim = an - i > bn - j ? an - i : bn - j;
+            e.kind = 'c', e.n = 1, e.k = 1; /* no resync found: a changed line */
+            if (lim > TX_CMP_WIN)
+                lim = TX_CMP_WIN;
+            for (int k = 1; k < lim; k++)
+            {
+                int need = k <= 3 ? 2 : 3;
+                if (j + k < bn && tx_run(a, an, i, b, bn, j + k, need))
+                {
+                    e.kind = 'x', e.n = 0, e.k = k;
+                    break;
+                }
+                if (i + k < an && tx_run(a, an, i + k, b, bn, j, need))
+                {
+                    e.kind = 'm', e.n = k, e.k = 0;
+                    break;
+                }
+            }
+        }
+        if (n == cap)
+        {
+            cap = cap ? cap * 2 : 16;
+            d = (TxDiff *)realloc(d, (size_t)cap * sizeof(TxDiff));
+        }
+        d[n++] = e;
+        i += e.n;
+        j += e.k;
+    }
+    for (int p = 0; p < n; p++) /* a missing block found word for word among the extra lines: moved */
+        if (d[p].kind == 'm' && tx_solid(&a[d[p].i], d[p].n))
+            for (int q = 0; q < n; q++)
+                if (d[q].kind == 'x' && d[q].k >= d[p].n)
+                {
+                    int off, hit = -1;
+                    for (off = 0; off + d[p].n <= d[q].k && hit < 0; off++)
+                    {
+                        int r = 0;
+                        while (r < d[p].n && tx_leq(&a[d[p].i + r], &b[d[q].j + off + r]))
+                            r++;
+                        if (r == d[p].n)
+                            hit = off;
+                    }
+                    if (hit < 0)
+                        continue;
+                    d[p].kind = 'v';
+                    d[p].j = d[q].j + hit;
+                    d[p].k = d[p].n;
+                    if (d[q].k == d[p].n)
+                        d[q].kind = 0;
+                    else if (hit == 0) /* the rest of the extra block stays extra */
+                        d[q].j += d[p].n, d[q].k -= d[p].n;
+                    else if (hit + d[p].n == d[q].k)
+                        d[q].k -= d[p].n;
+                    else
+                        d[q].k = hit; /* lines after the moved block inside it: not reported again (rare) */
+                    break;
+                }
+    for (int p = 0; p < n; p++)
+    {
+        if (d[p].kind == 'x')
+        {
+            st->extra += d[p].k;
+            if (d[p].j == 0 && d[p].i == 0)
+                st->lead = d[p].k;
+            else if (d[p].i >= an && d[p].j + d[p].k == bn)
+                st->trail = d[p].k;
+        }
+        else if (d[p].kind == 'm')
+        {
+            st->missing += d[p].n;
+            if (d[p].i == 0 && d[p].j == 0)
+                st->mlead = d[p].n;
+            else if (d[p].j >= bn && d[p].i + d[p].n == an)
+                st->mtrail = d[p].n;
+        }
+        else if (d[p].kind == 'c')
+            st->changed++;
+        else if (d[p].kind == 'v')
+            st->moved += d[p].n;
+    }
+    *nd = n;
+    return d;
+}
+static void tx_q(SB *o, const TxLine *l)
+{ /* a line for a message: quoted, indentation dropped, at most 100 bytes */
+    size_t s = tx_indent(l), n = l->n - s;
+    size_t c = tx_cut(l->s + s, n, 100);
+    sb_putc(o, '"');
+    sb_add(o, l->s + s, c);
+    sb_puts(o, c < n ? "...\"" : "\"");
+}
+static void tx_where(SB *o, const TxPart *pt, int np, int j)
+{ /* "js/loop.js line 3" for index j of b[] */
+    int p = 0;
+    while (p + 1 < np && pt[p + 1].at <= j)
+        p++;
+    sb_printf(o, "%s line %d", pt[p].name, pt[p].first + j - pt[p].at);
+}
+/* the verdict and the differences; a1 = line number of a[0] in the source; maxrep = most differences listed;
+   whole = the source range was not given (then a copy of one block of it is the expected answer, not a defect) */
+static void tx_cmp_report(SB *o, const TxLine *a, int an, int a1, const TxLine *b, int bn, const TxPart *pt, int np, int maxrep, int whole)
+{
+    TxCmpStat st;
+    int nd, shown = 0, real = 0;
+    TxDiff *d = tx_cmp(a, an, b, bn, &nd, &st);
+    for (int p = 0; p < nd; p++)
+        real += d[p].kind != 0;
+    if (!real)
+        sb_printf(o, "IDENTICAL: all %d source lines are in the copy, in order, and it has no other lines.\n", an);
+    else if (!st.missing && !st.changed && !st.moved && !st.stopped && st.extra == st.lead + st.trail)
+    {
+        sb_printf(o, "IDENTICAL BLOCK: all %d source lines are in the copy, in order, at ", an);
+        tx_where(o, pt, np, st.lead);
+        sb_printf(o, " to ");
+        tx_where(o, pt, np, st.lead + an - 1);
+        sb_printf(o, ". The copy also has %d other line(s) before and %d after them.\n", st.lead, st.trail);
+    }
+    else if (whole && bn && !st.extra && !st.changed && !st.moved && !st.stopped && st.missing == st.mlead + st.mtrail)
+    {
+        sb_printf(o, "COPY OF A BLOCK: the copy (%d lines) is exactly source lines %d-%d, in order; the other %d source line(s) "
+                     "are not in it.\n", bn, a1 + st.mlead, a1 + st.mlead + bn - 1, st.missing);
+        real = 0; /* nothing else to list */
+    }
+    else if (!st.missing && !st.changed && !st.extra && !st.stopped)
+        sb_printf(o, "SAME LINES, OTHER ORDER: all %d source lines are in the copy and it has no other lines, but %d line(s) are "
+                     "at another place than in the source (fine if the new order was intended).\n", an, st.moved);
+    else
+        sb_printf(o, "DIFFERENT: %d of %d source lines match in order; %d missing, %d extra, %d changed, %d moved (lines).%s\n",
+                  st.same, an, st.missing, st.extra, st.changed, st.moved,
+                  st.stopped ? " Too many differences: the comparison stopped early." : "");
+    for (int p = 0; p < nd && real; p++)
+    {
+        const TxDiff *e = &d[p];
+        if (!e->kind)
+            continue;
+        if (shown == maxrep)
+        {
+            int rest = 0;
+            for (int q = p; q < nd; q++)
+                rest += d[q].kind != 0;
+            sb_printf(o, "- ... and %d more difference(s).\n", rest);
+            break;
+        }
+        shown++;
+        if (e->kind == 'x')
+        {
+            sb_printf(o, "- extra: %d line(s) not in the source at ", e->k);
+            tx_where(o, pt, np, e->j);
+            sb_puts(o, ": ");
+            tx_q(o, &b[e->j]);
+            if (e->k > 1)
+            {
+                sb_puts(o, " ... ");
+                tx_q(o, &b[e->j + e->k - 1]);
+            }
+        }
+        else if (e->kind == 'm' || e->kind == 'v')
+        {
+            if (e->n > 1)
+                sb_printf(o, "- %s: source lines %d-%d (%d lines) are ", e->kind == 'm' ? "missing" : "moved", a1 + e->i, a1 + e->i + e->n - 1, e->n);
+            else
+                sb_printf(o, "- %s: source line %d is ", e->kind == 'm' ? "missing" : "moved", a1 + e->i);
+            if (e->kind == 'v')
+            {
+                sb_puts(o, "in the copy, but at another place: ");
+                tx_where(o, pt, np, e->j);
+                sb_puts(o, ": ");
+            }
+            else if (e->j < bn)
+            {
+                sb_puts(o, "not in the copy (place: before ");
+                tx_where(o, pt, np, e->j);
+                sb_puts(o, "): ");
+            }
+            else
+                sb_puts(o, "not in the copy (place: after its last line): ");
+            tx_q(o, &a[e->i]);
+            if (e->n > 1)
+            {
+                sb_puts(o, " ... ");
+                tx_q(o, &a[e->i + e->n - 1]);
+            }
+        }
+        else
+        {
+            sb_printf(o, "- changed: source line %d ", a1 + e->i);
+            tx_q(o, &a[e->i]);
+            sb_puts(o, " is ");
+            tx_where(o, pt, np, e->j);
+            sb_puts(o, " ");
+            tx_q(o, &b[e->j]);
+            if (tx_ws_eq(&a[e->i], &b[e->j]))
+                sb_puts(o, " (only spaces / tabs differ)");
+        }
+        sb_putc(o, '\n');
+    }
+    free(d);
+}
+
 /* ---------- whitespace-tolerant edit ----------
    Used when old_text does not occur exactly. Lines are compared ignoring indentation, trailing spaces and the
    width of inner whitespace; blank lines at the start and end of old_text are ignored. new_text is re-indented by
