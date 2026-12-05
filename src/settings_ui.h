@@ -376,7 +376,12 @@ static const SItem SLAY_R[] = {
     {"fswrite", NULL, "Adds write_file, edit_file, create_directory, move_path and delete_file. Each call asks for approval unless auto-approve is on.", 0},
     {"shell", NULL, "Adds run_command: runs cmd.exe commands starting in the root folder. A command can reach anything your Windows account can.", 0},
     {"autoappr", NULL, "Runs every tool call without asking, including writes, deletes and shell commands.", 0},
-    {"toolmax", "Max tool rounds", "How many tool-call rounds the model may do for one message before it is stopped. Empty or 0 = 10.", 0},
+    {"toolmax", "Max tool rounds", "How many tool-call rounds the model may do for one message before it is stopped. Empty or 0 = 10. With LlamaC Loop on: per session; reaching it starts the next session.", 0},
+    {"loop", "LlamaC Loop (long tasks in fresh sessions)", "For tasks far larger than the context window. Near the limit the model writes handoff notes, then the work continues in a new chat (\"... - part 2\") that starts with an empty context. "
+                                                      "Carried over exactly, not summarized: your messages, the update_plan checklist, the files touched and the recent commands. "
+                                                      "When the model stops while its checklist has open items, it is told to continue (3 times in a row at most without a tool call). Stop ends the loop. Needs tools and a known context size.", 0},
+    {"looppct", "Handoff at %", "Start the handoff when the prompt reaches this % of the context (30-90). The rest is room for the handoff notes. Default 70.", 1},
+    {"loopmax", "Max sessions", "Most sessions (chats) one task may use; then the loop stops and waits for you. Default 20.", 1},
     {"mem", NULL, "Saved facts about you are added to the system prompt - the ones that match the chat's first message first. With tools on, the model can save and search them (memory_save / memory_search).", 0},
     {"agentsmd", NULL, "Adds AGENTS.md to the system prompt when it exists: %USERPROFILE%\\.agents\\AGENTS.md (your rules for every project) and AGENTS.md in the root folder (the project's rules: build and test commands, conventions). Read again before every request; costs its tokens in every request: click the context gauge to see how many.", 0},
     {"shot", NULL, "Adds the screenshot tool: the model can ask to see the screen or a window (needs a vision model). Every screenshot asks first, even with auto-approve, because the screen can show anything, including personal or confidential data.", 0},

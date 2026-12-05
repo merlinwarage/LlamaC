@@ -159,6 +159,21 @@ static char *plan_call(J *a)
     return o.p;
 }
 
+/* ---------- save_note (LlamaC Loop only): a finding kept word for word for later sessions ----------
+   Nothing is stored here: the call's arguments are in the chat, and loop.h collects them at the handoff, like
+   update_plan. This is what a task without file writes (research) saves instead of a file. */
+static char *note_call(J *a)
+{
+    const char *t = j_str(j_get(a, "text"));
+    J *r = j_get(a, "replace");
+    char m[200];
+    if (!t || !*t)
+        return xstrdup("Error: 'text' is required");
+    snprintf(m, sizeof m, "%s (%llu characters). It is carried word for word into every later session of this task.",
+             r && r->num != 0 ? "All earlier notes replaced by this one" : "Note saved", (unsigned long long)strlen(t));
+    return xstrdup(m);
+}
+
 /* ---------- ask_user: a question with optional choices, answered in a dialog ----------
    The tool runs on the runner thread; the dialog must run on the UI thread, so the request is sent there. */
 typedef struct
@@ -365,6 +380,11 @@ static void extra_register(void)
              "{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"},\"options\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Up to 8 short answers to choose from (optional)\"}},\"required\":[\"question\"]}", 0, 0, "ask_user", 1, 0);
     tool_add("update_plan", "Keep a checklist for a task with several steps: send the whole list each time, marking steps done as you finish them.",
              "{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"status\":{\"type\":\"string\",\"enum\":[\"pending\",\"in_progress\",\"done\"]}},\"required\":[\"text\",\"status\"]}}},\"required\":[\"items\"]}", 0, 0, "update_plan", 1, 0);
+    if (G.loop)
+        tool_add("save_note", "Save a finding, result, source or conclusion for the later sessions of this long task: it is carried into every later "
+                              "session word for word (this conversation is not). Save each result as soon as you have it - what you have only read is "
+                              "lost when the context fills up. replace=true replaces all earlier notes with this one (to condense them when they grow long).",
+                 "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"replace\":{\"type\":\"boolean\"}},\"required\":[\"text\"]}", 0, 0, "save_note", 1, 0);
     if (G.shot)
         tool_add("screenshot", "Take a screenshot of the screen or of one window (by title) to see it. Asks the user every time.",
                  "{\"type\":\"object\",\"properties\":{\"window\":{\"type\":\"string\",\"description\":\"Part of the window title; empty = the whole primary screen\"},\"max_width\":{\"type\":\"integer\",\"description\":\"Default 1280\"}}}", 0, 0, "screenshot", 0, 0);

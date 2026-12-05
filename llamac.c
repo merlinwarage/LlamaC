@@ -26,6 +26,7 @@
 #include "src/tools_core.h" /* only needs SB and J, used by request.h and worker.h */
 #include "src/request.h"
 #include "src/chat_io.h"
+#include "src/loop.h" /* portable: LlamaC Loop handoff note; loop_ui.h is the UI side */
 #include "src/win_base.h"
 #include "src/win_util.h"
 #include "src/theme.h"
@@ -46,6 +47,7 @@
 #include "src/tools.h" /* tool registry, approval dialog, runner thread */
 #include "src/memory.h"
 #include "src/compact.h"
+#include "src/loop_ui.h" /* LlamaC Loop: handoff to a new session, plan nudges */
 #include "src/ctxview.h" /* context breakdown window */
 #include "src/mcp.h"
 #include "src/mcp_stdio.h"

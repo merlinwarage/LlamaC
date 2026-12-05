@@ -817,6 +817,16 @@ static void sys_extra_refresh(void)
     wchar_t p[MAX_PATH], up[MAX_PATH], rfull[MAX_PATH], rfinal[MAX_PATH];
     int same = 0;
     char *env = fs_env_text();
+    { /* LlamaC Loop: how the work is carried over (loop.h); the same context size gives the same text (KV prefix) */
+        static char lbuf[900];
+        int lim = ctx_lim();
+        g_loop_txt = NULL;
+        if (loop_on() && lim > 0)
+        {
+            loop_sys_text(lbuf, sizeof lbuf, lim);
+            g_loop_txt = lbuf;
+        }
+    }
     if (!(env && g_env_txt && !strcmp(env, g_env_txt)))
     { /* replaced only when it changed (a request built meanwhile never sees a freed pointer: same thread) */
         free(g_env_txt);

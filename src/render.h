@@ -834,10 +834,13 @@ static void render_node(const int *p, int i, int n, int base)
         if (pn->kids[k] == p[i])
             pos = k;
     int summ = (m->role == ROLE_SYS && i == 0); /* compression summary: always the first node */
-    snprintf(hdr, sizeof hdr, "\xE2\x97\x8F  %s", summ ? "Summary of earlier messages" : role_label(m->role));
+    if (summ && m->loop)
+        snprintf(hdr, sizeof hdr, "\xE2\x97\x8F  LlamaC Loop - session %d", cur->loop_part);
+    else
+        snprintf(hdr, sizeof hdr, "\xE2\x97\x8F  %s", summ ? "Summary of earlier messages" : m->role == ROLE_USER && m->loop ? "LlamaC Loop" : role_label(m->role));
     if (pn->nk > 1)
         snprintf(hdr + strlen(hdr), sizeof hdr - strlen(hdr), "     \xE2\x80\xB9 %d / %d \xE2\x80\xBA", pos + 1, pn->nk);
-    re_add(hdr, strlen(hdr), m->role == ROLE_USER ? cUser : m->role == ROLE_TOOL || summ ? cDim
+    re_add(hdr, strlen(hdr), m->role == ROLE_USER && !m->loop ? cUser : m->role == ROLE_TOOL || summ || m->loop ? cDim
                                                                                          : cAsst,
            CFE_BOLD, FACE);
     if (m->role == ROLE_ASSIST && !summ && m->model && *m->model)
@@ -847,7 +850,19 @@ static void render_node(const int *p, int i, int n, int base)
         re_add(mb, strlen(mb), cDim, 0, FACE);
     }
     re_nl();
-    if (summ)
+    if (summ && m->loop)
+    {
+        const char *note = "This session continues a long task with an empty context. The model gets this handoff note and your messages so far. ";
+        char lb[80];
+        re_add(note, strlen(note), cDim, CFE_ITALIC, FACE);
+        if (cur->loop_prev[0])
+        {
+            snprintf(lb, sizeof lb, "Open session %d", cur->loop_part - 1);
+            loop_link(cur->loop_prev, lb);
+        }
+        re_nl();
+    }
+    else if (summ)
     {
         const char *note = pn->nk > 1 ? "Older messages were compressed into this summary. Previous branch (\xE2\x80\xB9) shows the originals.\n"
                                       : "Older messages were compressed into this summary.\n";
@@ -905,6 +920,14 @@ static void render_node(const int *p, int i, int n, int base)
     }
     if (!(busy && cur == genConv && p[i] == genNode && i == n - 1)) /* still streaming: no closing newline yet */
         re_nl();
+    if (i == n - 1 && cur->loop_next[0] && !(busy && cur == genConv))
+    { /* LlamaC Loop: the task went on in a new chat (part of the last node, so it moves when a node is added) */
+        char lb[80];
+        snprintf(lb, sizeof lb, "Continued in session %d \xE2\x86\x92", (cur->loop_part > 0 ? cur->loop_part : 1) + 1);
+        re_nl();
+        loop_link(cur->loop_next, lb);
+        re_nl();
+    }
 }
 static void render_all(void)
 {

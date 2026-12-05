@@ -47,6 +47,8 @@ typedef struct
     int ntk, captk;
     int trunc;          /* assistant: generation stopped at max_tokens (memory only) */
     char *model;        /* assistant: the model that generated it (saved as "model"; NULL = unknown) */
+    int loop;           /* LlamaC Loop (loop.h), saved as "llamacLoop": system = handoff note of a new session,
+                           user = message written by the loop (handoff request, continue, nudge), not by the user */
 } Node;
 typedef struct
 {
@@ -56,6 +58,9 @@ typedef struct
     Node *n;
     int cnt, cap, root, leaf;
     int dirty; /* needs to be written to its chat file */
+    int loop_part;                  /* LlamaC Loop: session number of a long task (0 = not part of one) */
+    char loop_prev[40], loop_next[40]; /* chat ids of the previous / next session ("" = none) */
+    int loop_stall;                    /* sessions in a row before this one that saved nothing (loop_progress) */
 } Conv;
 
 static Conv *g_dig_conv; /* request.h: conversation the memory digest was snapshotted for */

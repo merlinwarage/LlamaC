@@ -24,6 +24,7 @@ static char *skill_call(J *args);                                /* skills.h */
 static void skills_register(void);                               /* skills.h */
 static char *sysinfo_call(void);                                 /* tools_extra.h */
 static char *plan_call(J *a);
+static char *note_call(J *a); /* tools_extra.h: save_note (LlamaC Loop) */
 static char *ask_call(J *a);
 static char *shot_call(J *a);
 static void extra_register(void);
@@ -147,7 +148,8 @@ static int toolset_allows(int set, const Tool *t) /* the tool set alone, ignorin
     if (set == 2)
         return 0;
     if (set == 1 && t->kind == 0)
-        return !strcmp(t->rname, "get_datetime") || !strncmp(t->rname, "memory_", 7) || !strcmp(t->rname, "read_guide") || !strcmp(t->rname, "use_skill") || !strcmp(t->rname, "ask_user");
+        return !strcmp(t->rname, "get_datetime") || !strncmp(t->rname, "memory_", 7) || !strcmp(t->rname, "read_guide") || !strcmp(t->rname, "use_skill") || !strcmp(t->rname, "ask_user") ||
+               (G.loop && (!strcmp(t->rname, "update_plan") || !strcmp(t->rname, "save_note"))); /* LlamaC Loop: checklist + notes */
     return 1;
 }
 static int tool_in_set(const Tool *t)
@@ -339,6 +341,15 @@ static char *tool_execute(const char *name, const char *args)
         return xstrdup("Error: tools are disabled in Settings");
     if (t.kind == 0 && name_in_list(G.tooloff, t.name))
         return xstrdup("Error: the user has switched this tool off. Do not call it again; continue without it.");
+    if (g_loop_noread && (t.kind != 0 || !strcmp(t.rname, "read_file") || !strcmp(t.rname, "grep") || !strcmp(t.rname, "search_files") ||
+                          !strcmp(t.rname, "find_symbol") || !strcmp(t.rname, "summarize_file")))
+    { /* LlamaC Loop read gate (loop_ui.h loop_gate_tools): models ignored "save first" advice and read until the handoff */
+        char m[600];
+        snprintf(m, sizeof m, "Not run: LlamaC Loop - about %d KB read since your last save (the limit is %d KB). First save what you "
+                              "have learned: save_note (findings, the structure you found, exact line numbers) or write / copy the output. "
+                              "Then read on.", g_loop_unsaved_kb, g_loop_gate_kb);
+        return xstrdup(m);
+    }
     if (!tool_allowed(&t, args))
         return xstrdup("The user denied this tool call.");
     a = (args && *args) ? json_parse_strict(args) : NULL;
@@ -386,6 +397,8 @@ static char *tool_execute(const char *name, const char *args)
         res = sysinfo_call();
     else if (t.kind == 0 && !strcmp(t.rname, "update_plan"))
         res = plan_call(a);
+    else if (t.kind == 0 && !strcmp(t.rname, "save_note"))
+        res = note_call(a);
     else if (t.kind == 0 && !strcmp(t.rname, "ask_user"))
         res = ask_call(a);
     else if (t.kind == 0 && !strcmp(t.rname, "screenshot"))
@@ -410,7 +423,7 @@ static int tool_is_ro(const char *name)
 }
 static int tool_changes_files(const char *name)
 {
-    static const char *w[] = {"write_file", "edit_file", "multi_edit", "move_path", "delete_file", "create_directory", NULL};
+    static const char *w[] = {"write_file", "edit_file", "multi_edit", "move_path", "delete_file", "create_directory", "copy_lines", NULL};
     for (int i = 0; w[i]; i++)
         if (!strcmp(name, w[i]))
             return 1;

@@ -127,6 +127,10 @@ static char *g_agents_txt;
 /* Where the file tools work (the root folder's full path), right after the system prompt; NULL = no file tools.
    Without it models guess Documents or the program folder. Filled by sys_extra_refresh() like g_agents_txt. */
 static char *g_env_txt;
+/* LlamaC Loop (loop.h): how the work is carried over, after AGENTS.md; NULL = loop off. g_req_notools = the next
+   request sends tool_choice "none" (the handoff notes: the tools stay in the prompt, so its cache stays valid) */
+static const char *g_loop_txt;
+static int g_req_notools;
 static char *mem_digest_for(const char *query); /* memory.h */
 /* The memory digest is snapshotted per conversation: a memory_save in the middle of a chat must not change
    the system prompt, because that invalidates llama-server's KV prefix cache for the whole history. It is
@@ -284,6 +288,12 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
             sb_puts(&sy, "\n\n");
         sb_puts(&sy, g_agents_txt);
     }
+    if (g_loop_txt && *g_loop_txt)
+    {
+        if (sy.n)
+            sb_puts(&sy, "\n\n");
+        sb_puts(&sy, g_loop_txt);
+    }
     if (md)
     {
         if (sy.n)
@@ -297,11 +307,17 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
     {
         if (sy.n)
             sb_puts(&sy, "\n\n");
-        sb_puts(&sy, "Summary of the earlier part of this conversation (older messages were compressed):\n");
-        sb_puts(&sy, c->n[p[0]].content);
+        if (c->n[p[0]].loop) /* LlamaC Loop handoff: the note describes itself (loop.h) */
+            sb_puts(&sy, c->n[p[0]].content);
+        else
+        {
+            sb_puts(&sy, "Summary of the earlier part of this conversation (older messages were compressed):\n");
+            sb_puts(&sy, c->n[p[0]].content);
+        }
         if (c->n[p[0]].reasoning[0])
         {
-            sb_puts(&sy, "\n\nThe user's original prompt that started this conversation:\n");
+            sb_puts(&sy, c->n[p[0]].loop ? "\n\n## The user's messages in this task (verbatim, oldest first)\n"
+                                         : "\n\nThe user's original prompt that started this conversation:\n");
             sb_puts(&sy, c->n[p[0]].reasoning);
         }
         i0 = 1;
@@ -473,6 +489,8 @@ static char *build_request(Conv *c, const Cfg *g)
         sb_puts(&s, ",\"tools\":");
         sb_puts(&s, tl);
         free(tl);
+        if (g_req_notools) /* measured (b12436, Qwen3 27B): no tool call, prompt cache reused */
+            sb_puts(&s, ",\"tool_choice\":\"none\"");
     }
     else if (g->logprobs && !compat) /* llama-server rejects logprobs together with tools in streaming mode */
         sb_puts(&s, ",\"logprobs\":true,\"top_logprobs\":5");

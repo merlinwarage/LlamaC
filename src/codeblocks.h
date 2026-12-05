@@ -74,11 +74,12 @@ static int nblk, capblk;
 typedef struct
 {
     LONG a, b;
-    int blk, act; /* act: 0 copy, 1 download, 2 think toggle, 3 open url, 4 uncertain token (blk = node) */
-    char *url;    /* act 3 only */
+    int blk, act; /* act: 0 copy, 1 download, 2 think toggle, 3 open url, 4 uncertain token (blk = node), 5 open chat (LlamaC Loop) */
+    char *url;    /* act 3: the URL, act 5: the chat id */
     int tok;      /* act 4: index into the node's TokInfo */
 } LinkR;
 static void act_branch_token(int node, int tok, const char *alt); /* actions.h */
+static void loop_open_chat(const char *id);                        /* loop_ui.h */
 static LinkR *links;
 static int nlinks, caplinks;
 typedef struct
@@ -233,6 +234,16 @@ static void re_link(const char *txt, int blk, int act)
     re_bg = CLR_INVALID;
     re_track = 0;
     link_new(re_s, re_e, blk, act);
+}
+/* LlamaC Loop: a link to another session (chat id) of the same task */
+static void loop_link(const char *id, const char *txt)
+{
+    LinkR *k;
+    re_track = 1;
+    re_add(txt, strlen(txt), cAccent, CFE_UNDERLINE, FACE);
+    re_track = 0;
+    k = link_new(re_s, re_e, -1, 5);
+    k->url = xstrdup(id);
 }
 static int code_cols(void)
 {
@@ -562,6 +573,8 @@ static LRESULT CALLBACK ChatSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
                 url_open(links[k].url);
             else if (links[k].act == 4)
                 token_menu(links[k].blk, links[k].tok);
+            else if (links[k].act == 5)
+                loop_open_chat(links[k].url);
             else
                 think_toggle(links[k].blk);
         }

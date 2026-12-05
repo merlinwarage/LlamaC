@@ -38,6 +38,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
     - [Long-term memory](#long-term-memory)
     - [Knowledge folder](#knowledge-folder)
     - [Context compression](#context-compression)
+    - [LlamaC Loop: long tasks in fresh sessions](#llamac-loop-long-tasks-in-fresh-sessions)
     - [Getting the most from small models](#getting-the-most-from-small-models)
         - [KV cache per chat](#kv-cache-per-chat)
     - [Build](#build)
@@ -73,6 +74,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
 - **Long-term memory.** Facts the model saves are stored locally and injected into every chat. See [Memory](#long-term-memory).
 - **Knowledge folder.** Point LlamaC at a folder of documents; passages that match your message are attached to it automatically. No embedding model, works with any model. See [Knowledge folder](#knowledge-folder).
 - **Context management for small models.** Old tool results are shortened before anything is summarized, every request is fitted into the context, and a gauge shows how full it is. See [Context compression](#context-compression) and [Getting the most from small models](#getting-the-most-from-small-models).
+- **LlamaC Loop.** Tasks far larger than the context window: near the limit the model writes handoff notes and the work continues in a new chat with an empty context. Your messages, the plan, the files touched and the recent commands are carried over exactly. See [LlamaC Loop](#llamac-loop-long-tasks-in-fresh-sessions).
 - **File checkpoints.** Files changed by tools are saved first. Going back to an earlier message can restore them.
 - **Tool and MCP switches.** The **Tools** and **MCP** buttons in the input box switch single built-in tools and whole MCP servers on or off, with the token cost of each tool shown.
 - **Guides** let you keep longer instructions in separate Markdown files and load them only when needed.
@@ -203,6 +205,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 | `delete_file`      | Delete one file                                   | yes        |
 | `run_command`      | Run a `cmd.exe` command, return its output        | yes        |
 | `multi_edit`       | Several replacements in one file, all or nothing  | yes        |
+| `copy_lines`       | Copy a line range into another file, byte for byte | yes       |
 | `find_symbol`      | Where a function, class, type or macro is defined | no         |
 | `summarize_file`   | Summarize a long file in a separate model call    | no         |
 
@@ -235,6 +238,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 | `system_info` | Windows version, CPU, RAM, GPU, drives, locale and the developer tools found on PATH (no user or computer names)    | no                                 |
 | `ask_user`    | The model asks you a question, with up to 8 answers to click or your own text, instead of guessing                  | no (it is a question to you)       |
 | `update_plan` | The model keeps a checklist for a multi-step task. The chat shows it with ☑ done, ▶ current and ☐ pending           | no                                 |
+| `save_note`   | Only while LlamaC Loop is on: the model saves a finding, carried word for word into every later session          | no                                 |
 | `screenshot`  | The model sees the screen or one window (by title). Only for vision models; the image is downscaled to 1280 px wide | **always**, even with auto-approve |
 
 `screenshot` exists only when **Allow screenshot tool** is ticked (off by default). The screen can show anything, including personal or confidential data, so every capture asks first. The image is saved in the chat with the tool result. It is sent to the model as a user message right after the tool results, because tool results can only carry text.
@@ -371,6 +375,29 @@ With **Auto-compress when context is low** ticked, llamac keeps long chats withi
 
 - **What is in the context:** click the gauge right of the status bar. It shows token counts from the server's tokenizer for the system prompt, memory, summary, tool definitions, messages, tool results and attachments, the largest tool results, and the model's statistics. It also has buttons to shorten old tool results or compress now.
 
+## LlamaC Loop: long tasks in fresh sessions
+
+**LlamaC Loop** (Settings > Tools & memory) is for agent tasks far larger than the context window, for example a refactoring that reads and edits hundreds of files with a 32k-64k model. Compression keeps one chat going by summarizing it again and again, so details drift. The loop instead starts each stretch of work in a new chat with an empty context, and carries over the parts that must not drift unchanged.
+
+- **When:** before a generation, when the prompt passes **Handoff at %** of the context (default 70) and the session has done at least two tool rounds. A message you just sent is answered first; the handoff comes after its tool rounds.
+- **Handoff notes:** a message from the loop asks the model, in the same context, for handoff notes with fixed sections (status, what is already used, findings, decisions, next steps). The server's prompt cache stays valid, so only the notes are generated. The remaining 30% is room for them. The request asks for no tool call (`tool_choice: none`; the tools stay in the prompt, so the cache still applies), and tool calls in that reply are not run.
+- **How the model is told:** while the loop is on, a short note in the system message gives the context size and about how many lines to read at once (context / 80), and explains that only the notes, your messages, the checklist and the file list reach the next session, so the model should save each result right after the reading it needs, and keep an `update_plan` checklist.
+- **Reading is capped, saving is checked:** while the loop is on, one `read_file` call returns at most that many lines. When a lot has been read since the last save (a write, `copy_lines`, `save_note`, ...), the tool result ends with a reminder to save first. Past about 1.6 times that amount, reading tools (`read_file`, `grep`, `search_files`, `find_symbol`, `summarize_file` and MCP tools) answer "save first" instead of running, until the model saves something; a save in the same tool round counts. Models in the tests ignored the advice in the system message and the reminder, so the gate is what makes them save.
+- **Research and other tasks without files:** `save_note` is what such a task saves instead of a file; it counts as progress. It exists only while the loop is on, and also in the Chat tool set (with `update_plan`).
+- **Splitting and moving code:** `copy_lines` copies a line range from one file to another byte for byte, so the model does not have to read and retype the code. It is a write tool: it needs **Allow file write / edit tools** and asks first unless auto-approve is on.
+- **New session:** a new chat named "*task* - part *N*" starts with one note in the system message and a "continue" message. The model is told to check the real state of the files first. The new chat links to the previous session, and the previous one ends with a link to the next.
+- **Carried over exactly** (from the chat and the tool log, not from the model's handoff notes):
+    - your messages, verbatim, including text attachments (knowledge passages are left out: they are found again by search). Above 12,000 characters, the first message and the latest ones are kept;
+    - the latest `update_plan` checklist, with its done / in progress / pending marks;
+    - the files read, written, edited, moved or deleted (the last 60);
+    - the last 8 commands run with `run_command`.
+    - the notes the model saved with `save_note` (findings, sources, conclusions), oldest first. Above about 12% of the context the oldest are left out and the model is asked to condense them (`save_note` with `replace`).
+- **Keeping it going:** when the model stops without a tool call while its checklist still has open items, the loop tells it to continue with the next one. After 3 such stops in a row without a tool call, the loop stops and waits for you. Without a checklist, a reply without tool calls ends the task as usual. A session that fills its context by reading and saves nothing (no file changed, no note saved, no plan item done) makes the next session start with a warning to read smaller parts; after two such sessions in a row the loop stops.
+- **Limits:** **Max sessions** (default 20) caps the chats one task may use; then the loop stops. **Max tool rounds** counts per session: reaching it starts the next session. **Stop** ends the loop at any time.
+- **Fallbacks:** if the handoff request fails or the notes come back empty, the chat goes on in place with the normal compression, and the loop tries the handoff again after 3 more tool rounds. If the system prompt, tool definitions and note alone are over the mark, the status bar says so and the chat goes on without a handoff.
+- **Needs:** tools on (Tool set not None) and a known context size (the server's `n_ctx`, or **Context limit** with an OpenAI-compatible API). The KV cache of a finished session is not saved (KV cache per chat).
+- **Cost and data:** with a cloud API, every session sends the task again, and the whole conversation goes to the provider as usual.
+
 ## Getting the most from small models
 
 Small (9B-35B) models lose track of instructions in long contexts, choose wrong tools when they have many, and often get whitespace wrong when editing. These settings address that:
@@ -488,6 +515,8 @@ src/
   copilot.h         copilot mode: tray icon, global hotkey, floating panel
   main_window.h     window procedure, layout, context gauge, WinMain
   compact.h         chat compression (tool-result stubs, streaming summary)
+  loop.h            LlamaC Loop, portable: handoff note, plan / files / commands from the tool log
+  loop_ui.h         LlamaC Loop: handoff trigger, new session, plan nudges
   ctxview.h         "What is in the context" window
   checkpoint.h      file checkpoints for rewinding a chat
   modelstats.h      per-model statistics and characters-per-token calibration
@@ -497,6 +526,7 @@ tests/
   docs_tests.c      inflate, PDF / DOCX / XLSX text (fixtures from make_doc_fixtures.py)
   skills_tests.c    SKILL.md front matter
   kb_tests.c        knowledge folder: folding, chunking, search, follow-ups (optional timing run over files)
+  loop_tests.c      LlamaC Loop: what is carried over, plan, note round trip, chat file fields
   make_doc_fixtures.py  writes the test documents (Python standard library only)
 ```
 

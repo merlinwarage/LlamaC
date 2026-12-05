@@ -45,6 +45,9 @@ typedef struct
     char llurl[256];                         /* the llama-server URL, kept while an API is used ("" = not set yet) */
     char keys[4096];                         /* API key per server URL, "url\tkey\n" lines, newest first. NOT in FIELDS:
                                                 storage.h saves it encrypted (keysenc=), never in clear text */
+    int loop;                                /* 1 = LlamaC Loop: long tasks continue in fresh sessions (loop.h) */
+    int loop_pct;                            /* handoff to a new session at this % of the context (30-90) */
+    int loop_max;                            /* most sessions of one task, then the loop stops */
 } Cfg;
 /* kind: 0 text, 1 number override (string, empty = server default), 2 integer, 3 checkbox */
 typedef struct
@@ -84,6 +87,9 @@ static const Field FIELDS[] = {
     FLD("kbtop", "Passages per message", 2, kbtop, NULL, NULL),
     FLD("autoappr", "Auto-approve ALL tool calls (unsafe)", 3, autoappr, NULL, NULL),
     FLD("toolmax", "Max tool rounds per message", 0, toolmax, NULL, NULL),
+    FLD("loop", "LlamaC Loop (long tasks in fresh sessions)", 3, loop, NULL, NULL),
+    FLD("looppct", "Loop handoff at % of context", 2, loop_pct, NULL, NULL),
+    FLD("loopmax", "Loop max sessions", 2, loop_max, NULL, NULL),
     FLD("temp", "Temperature", 1, temp, "temperature", "temperature"),
     FLD("top_k", "Top K", 1, top_k, "top_k", "top_k"),
     FLD("top_p", "Top P", 1, top_p, "top_p", "top_p"),
@@ -175,6 +181,8 @@ static void cfg_defaults(Cfg *g)
     g->precompact = 1;
     g->budget = 1;
     g->sumbud = 1024;
+    g->loop_pct = 70;
+    g->loop_max = 20;
     g->kvmax = 10;
     strcpy(g->cphk, "Ctrl+Shift+Space");
 }
@@ -393,6 +401,14 @@ static void cfg_parse(Cfg *g, char *txt)
         g->sumbud = 0;
     if (g->kvmax < 0)
         g->kvmax = 0;
+    if (g->loop_pct <= 0)
+        g->loop_pct = 70;
+    if (g->loop_pct < 30)
+        g->loop_pct = 30;
+    if (g->loop_pct > 90)
+        g->loop_pct = 90;
+    if (g->loop_max <= 0)
+        g->loop_max = 20;
     path_clean(g->fsroot);
     path_clean(g->kvdir);
 }

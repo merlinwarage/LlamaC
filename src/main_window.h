@@ -782,6 +782,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             {
                 char b[700];
                 snprintf(b, sizeof b, "\n[Error] %s\n", g->text);
+                g_loop_err = 1; /* no handoff / nudge after a failed request */
                 if (cur == genConv)
                 {
                     ScrollKeep k;
@@ -794,7 +795,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             }
             else if (g->kind == 4)
             {
-                int cont = 0;
+                int cont = 0, rlim = 0, looped;
                 g_gen_live = 0; /* the next render_all() shows the reply as finished (no live thinking block) */
                 if (g_timer_on)
                 {
@@ -820,6 +821,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                         {
                             free(n->tcalls);
                             n->tcalls = NULL;
+                            rlim = 1;
                             set_status("Tool round limit reached (Settings > Max tool rounds)");
                         }
                         else
@@ -828,7 +830,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
                     {
                         int lim = ctx_lim(), used = g_last_prompt_n + g_last_pred_n;
-                        if (G.autocompact && lim > 0 && !g_stop)
+                        if (G.autocompact && lim > 0 && !g_stop && !loop_owns(genConv)) /* the loop decides before the next generation */
                         {
                             int trig = ctx_trigger(lim);
                             if (used > trig)
@@ -853,9 +855,13 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                             genConv->leaf = n->parent;
                     }
                 }
+                /* LlamaC Loop: handoff reply -> new session, open plan items -> continue (starts a generation) */
+                looped = loop_after_reply(genConv, genNode, &cont, rlim);
                 if (genConv)
                     genConv->mod = now_ms();
-                if (cont)
+                if (looped)
+                    ; /* busy with the next generation */
+                else if (cont)
                 {
                     int lim = ctx_lim();
                     size_t cap = 60000;
@@ -867,6 +873,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                         int nc = tc_count(genConv->n[genNode].tcalls);
                         cap = fr > 0 ? (size_t)(fr * 0.4 * g_cpt / (nc > 0 ? nc : 1)) : 4000;
                     }
+                    loop_gate_tools(genConv); /* LlamaC Loop: reading waits for a save when much is unsaved */
                     tool_run_start(genConv->n[genNode].tcalls, cap, genConv->id);
                 } /* stays busy until the tools finish */
                 else
@@ -922,6 +929,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     setstr(&tn->tcid, id);
                     setstr(&tn->tname, nm);
                     genConv->leaf = t;
+                    loop_tool_result(genConv, t); /* LlamaC Loop: "save before reading more" when much is unsaved */
                     if (cur == genConv)
                         render_all();
                 }

@@ -1,0 +1,406 @@
+/* loop_tests.c - portable tests for LlamaC Loop (src/loop.h): what is carried over to a new session, the plan,
+   the note format and its round trip through a second handoff, the request's system message, chat file fields.
+   Build: cl /nologo /W3 /utf-8 tests\loop_tests.c */
+#define _CRT_SECURE_NO_WARNINGS
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <time.h>
+#include <math.h>
+#include <ctype.h>
+#include "../src/util.h"
+#include "../src/json.h"
+#include "../src/config.h"
+#include "../src/chat_tree.h"
+#include "../src/regex.h"
+#include "../src/textops.h"
+#include "../src/tools_core.h"
+#include "../src/request.h"
+#include "../src/chat_io.h"
+#include "../src/loop.h"
+
+static const char *g_tools_json;
+static char *tools_schema_build(void) { return g_tools_json ? xstrdup(g_tools_json) : NULL; }
+static char *mem_digest_for(const char *q)
+{
+    (void)q;
+    return NULL;
+}
+
+static int fails, runs;
+#define CHECK(c)                                                \
+    do                                                          \
+    {                                                           \
+        runs++;                                                 \
+        if (!(c))                                               \
+        {                                                       \
+            fails++;                                            \
+            printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); \
+        }                                                       \
+    } while (0)
+
+static int add(Conv *c, int parent, int role, const char *text)
+{
+    int i = node_add(c, parent, role);
+    setstr(&c->n[i].content, text);
+    c->leaf = i;
+    return i;
+}
+/* an assistant turn with one tool call (arguments given as a JSON object text) */
+static int call(Conv *c, int parent, const char *name, const char *args)
+{
+    SB t = {0};
+    int a = add(c, parent, ROLE_ASSIST, "");
+    sb_puts(&t, "[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":");
+    sb_json(&t, name);
+    sb_puts(&t, ",\"arguments\":");
+    sb_json(&t, args);
+    sb_puts(&t, "}}]");
+    setstr(&c->n[a].tcalls, t.p);
+    free(t.p);
+    {
+        int r = add(c, a, ROLE_TOOL, "ok");
+        setstr(&c->n[r].tcid, "c1");
+        setstr(&c->n[r].tname, name);
+        return r;
+    }
+}
+static Conv *session1(void)
+{
+    Conv *c = conv_new();
+    int u = add(c, c->root, ROLE_USER, "Port the parser to C99. Keep the public API.");
+    int k;
+    att_add(&c->n[u], ATT_TEXT, "spec.txt", "SPEC: no malloc in the hot path", "");
+    att_add(&c->n[u], ATT_TEXT, "knowledge: notes.md, line 4", "passage that is found again by search", "");
+    k = call(c, u, "update_plan", "{\"items\":[{\"text\":\"read parser\",\"status\":\"done\"},{\"text\":\"port lexer\",\"status\":\"in_progress\"},{\"text\":\"port tests\",\"status\":\"pending\"}]}");
+    k = call(c, k, "read_file", "{\"path\":\"src/parser.c\"}");
+    k = call(c, k, "edit_file", "{\"path\":\"src/lexer.c\",\"old_text\":\"a\",\"new_text\":\"b\"}");
+    k = call(c, k, "run_command", "{\"command\":\"build.bat\\r\\n\"}");
+    k = call(c, k, "write_file", "{\"path\":\"src/parser.c\",\"content\":\"x\"}");
+    k = call(c, k, "move_path", "{\"from\":\"old/a.h\",\"to\":\"inc/a.h\"}");
+    k = add(c, k, ROLE_ASSIST, "Lexer half done.");
+    k = add(c, k, ROLE_USER, "Also: use tabs.");
+    k = add(c, k, ROLE_USER, "[LlamaC Loop] auto message");
+    c->n[k].loop = 1;
+    return c;
+}
+static void t_scan(void)
+{
+    Conv *c = session1();
+    LoopState st;
+    char next[100];
+    loop_scan(c, &st);
+    CHECK(st.have_plan && st.nplan == 3);
+    CHECK(st.plan[0].st == 'x' && st.plan[1].st == '~' && st.plan[2].st == ' ');
+    CHECK(!strcmp(st.plan[1].text, "port lexer"));
+    CHECK(st.nfiles == 4); /* parser.c (read + written, moved last), lexer.c, a.h twice */
+    CHECK(!strcmp(st.files[0].path, "src/lexer.c") && st.files[0].ops == LF_EDIT);
+    CHECK(!strcmp(st.files[1].path, "src/parser.c") && st.files[1].ops == (LF_READ | LF_WRITE));
+    CHECK(!strcmp(st.files[3].path, "inc/a.h") && st.files[3].ops == LF_MOVETO);
+    CHECK(st.ncmds == 1 && !strcmp(st.cmds[0], "build.bat")); /* trimmed, one line */
+    CHECK(st.nusers == 2);                                    /* the loop's own message is not the user's */
+    CHECK(strstr(sbs(&st.users), "Port the parser to C99") != NULL);
+    CHECK(strstr(sbs(&st.users), "SPEC: no malloc") != NULL);
+    CHECK(strstr(sbs(&st.users), "found again by search") == NULL);
+    CHECK(strstr(sbs(&st.users), "### Message 2\nAlso: use tabs.") != NULL);
+    CHECK(strstr(sbs(&st.users), "auto message") == NULL);
+    loop_free(&st);
+    CHECK(loop_plan_open(c, next, sizeof next) == 2 && !strcmp(next, "port lexer"));
+    CHECK(loop_rounds(c) == 6);
+    conv_free(c);
+    c = conv_new();
+    add(c, c->root, ROLE_USER, "hi");
+    CHECK(loop_plan_open(c, next, sizeof next) == -1 && !next[0]);
+    conv_free(c);
+}
+/* session 1 -> note of session 2 -> session 2 does more -> note of session 3 keeps everything */
+static void t_carry(void)
+{
+    Conv *c = session1(), *c2;
+    LoopState st;
+    SB doc = {0}, us = {0};
+    int s, k;
+    char next[100];
+    loop_scan(c, &st);
+    loop_doc(&st, "<think>hmm</think>\n## Status\n- lexer: tokens done, numbers not\n## Next steps\n- numbers in lexer.c", 2, &doc, &us, 100000);
+    loop_free(&st);
+    CHECK(strstr(doc.p, "# LlamaC Loop - session 2") != NULL);
+    CHECK(strstr(doc.p, "- [~] port lexer\n") != NULL);
+    CHECK(strstr(doc.p, "- src/parser.c: read, written\n") != NULL);
+    CHECK(strstr(doc.p, "- old/a.h: moved away\n") != NULL);
+    CHECK(strstr(doc.p, "## Handoff notes from session 1\n## Status") != NULL);
+    CHECK(strstr(doc.p, "hmm") == NULL); /* reasoning left in the text is dropped */
+    CHECK(strstr(us.p, "Also: use tabs.") != NULL);
+
+    c2 = conv_new();
+    s = node_add(c2, c2->root, ROLE_SYS);
+    setstr(&c2->n[s].content, doc.p);
+    setstr(&c2->n[s].reasoning, us.p);
+    c2->n[s].loop = 1;
+    k = add(c2, s, ROLE_USER, "[LlamaC Loop] Session 2. Continue");
+    c2->n[k].loop = 1;
+    c2->leaf = k;
+    CHECK(loop_plan_open(c2, next, sizeof next) == 2); /* the carried plan counts before any update_plan */
+    CHECK(loop_rounds(c2) == 0);
+    CHECK(loop_progress(c2) == 0);
+    k = call(c2, k, "read_file", "{\"path\":\"src/lexer.c\",\"limit\":100}");
+    CHECK(loop_progress(c2) == 0); /* reading is not progress */
+    k = call(c2, k, "update_plan", "{\"items\":[{\"text\":\"read parser\",\"status\":\"done\"},{\"text\":\"port lexer\",\"status\":\"in_progress\"},{\"text\":\"port tests\",\"status\":\"pending\"}]}");
+    CHECK(loop_progress(c2) == 0); /* the same plan sent again: no item more done than the carried one */
+    k = call(c2, k, "edit_file", "{\"path\":\"src/lexer.c\",\"old_text\":\"a\",\"new_text\":\"b\"}");
+    k = call(c2, k, "delete_file", "{\"path\":\"tmp/x.txt\"}");
+    CHECK(loop_progress(c2) == 2);
+    k = add(c2, k, ROLE_USER, "Numbers as doubles.");
+    loop_scan(c2, &st);
+    CHECK(st.nplan == 3 && st.plan[1].st == '~');
+    CHECK(st.nfiles == 5);
+    CHECK(!strcmp(st.files[3].path, "src/lexer.c") && st.files[3].ops == (LF_READ | LF_EDIT)); /* read, then edited: moved to the end */
+    CHECK(!strcmp(st.files[4].path, "tmp/x.txt") && st.files[4].ops == LF_DEL);
+    CHECK(!strcmp(st.files[0].path, "src/parser.c") && st.files[0].ops == (LF_READ | LF_WRITE));
+    CHECK(st.ncmds == 1);
+    CHECK(st.nusers == 3 && strstr(st.users.p, "### Message 3\nNumbers as doubles.") != NULL);
+    CHECK(strstr(st.users.p, "Port the parser") != NULL);
+    loop_free(&st);
+    free(doc.p);
+    free(us.p);
+
+    /* a later update_plan replaces the carried one */
+    k = call(c2, k, "update_plan", "{\"items\":[{\"text\":\"port lexer\",\"status\":\"done\"},{\"text\":\"port tests\",\"status\":\"done\"}]}");
+    CHECK(loop_plan_open(c2, next, sizeof next) == 0);
+    CHECK(loop_progress(c2) == 3); /* two changes + more plan items done */
+
+    /* the request: the note as it is, then the user's messages under their own heading */
+    {
+        Cfg g;
+        char *b;
+        cfg_defaults(&g);
+        b = build_request(c2, &g);
+        CHECK(strstr(b, "# LlamaC Loop - session 2") != NULL);
+        CHECK(strstr(b, "Summary of the earlier part") == NULL);
+        CHECK(strstr(b, "## The user's messages in this task (verbatim, oldest first)") != NULL);
+        CHECK(strstr(b, "Continue from the summary above.") == NULL); /* the kept part starts with a user turn */
+        CHECK(strstr(b, "tool_choice") == NULL);
+        free(b);
+        /* loop on: the note about how work is carried over; the handoff request: tool_choice none, tools kept */
+        g_tools_json = "[{\"type\":\"function\",\"function\":{\"name\":\"read_file\"}}]";
+        {
+            static char lb[900];
+            loop_sys_text(lb, sizeof lb, 16384);
+            g_loop_txt = lb;
+            CHECK(strstr(lb, "context (16384 tokens)") != NULL && strstr(lb, "about 204 lines") != NULL);
+        }
+        g_req_notools = 1;
+        b = build_request(c2, &g);
+        CHECK(strstr(b, "LlamaC Loop is on:") != NULL);
+        CHECK(strstr(b, ",\"tool_choice\":\"none\"") != NULL && strstr(b, "\"tools\":[") != NULL);
+        free(b);
+        g_req_notools = 0;
+        b = build_request(c2, &g);
+        CHECK(strstr(b, "tool_choice") == NULL);
+        free(b);
+        g_loop_txt = NULL;
+        g_tools_json = NULL;
+    }
+    conv_free(c);
+    conv_free(c2);
+}
+static void t_limits(void)
+{
+    LoopState st;
+    SB doc = {0}, us = {0};
+    Conv *c = conv_new();
+    int k = c->root;
+    char path[64], *big;
+    for (int i = 0; i < LOOP_MAX_FILES + 10; i++)
+    {
+        snprintf(path, sizeof path, "{\"path\":\"f%d.c\"}", i);
+        k = call(c, k, "read_file", path);
+    }
+    for (int i = 0; i < LOOP_MAX_CMDS + 3; i++)
+    {
+        snprintf(path, sizeof path, "{\"command\":\"cmd %d\"}", i);
+        k = call(c, k, "run_command", path);
+    }
+    big = (char *)malloc(30001);
+    memset(big, 'q', 30000);
+    big[30000] = 0;
+    big[0] = 'F'; /* the start of the first message survives */
+    k = add(c, k, ROLE_USER, big);
+    k = add(c, k, ROLE_USER, "latest wish");
+    loop_scan(c, &st);
+    CHECK(st.nfiles == LOOP_MAX_FILES && !strcmp(st.files[0].path, "f10.c"));
+    CHECK(st.ncmds == LOOP_MAX_CMDS && !strcmp(st.cmds[0], "cmd 3"));
+    loop_doc(&st, big, 2, &doc, &us, 100000);
+    CHECK(us.n < LOOP_MAX_USER + 200);
+    CHECK(us.p[strlen("### Message 1\n")] == 'F');
+    CHECK(strstr(us.p, "latest wish") != NULL);
+    CHECK(strstr(us.p, "characters of the user's messages left out") != NULL);
+    CHECK(strstr(doc.p, "[... notes cut ...]") != NULL);
+    CHECK(strstr(doc.p, "(none yet - make one with update_plan)") != NULL);
+    loop_free(&st);
+    free(doc.p);
+    free(us.p);
+    free(big);
+    conv_free(c);
+    /* missing sections in a hand-edited note: nothing is taken from the notes */
+    {
+        Node n;
+        memset(&n, 0, sizeof n);
+        n.content = "# LlamaC Loop - session 2\n## Handoff notes from session 1\n## Files touched\n- evil.c: written\n";
+        n.reasoning = "";
+        memset(&st, 0, sizeof st);
+        loop_carry(&st, &n);
+        CHECK(st.nfiles == 1); /* documented limit: the first heading found counts */
+        loop_free(&st);
+    }
+}
+/* save_note: kept word for word across two handoffs, a "## " line inside cannot end the section, replace condenses,
+   the cap drops the oldest; copy_lines counts as a save and fills the file ledger; reading since the last save */
+static void t_notes(void)
+{
+    Conv *c = conv_new(), *c2, *c3;
+    LoopState st;
+    SB doc = {0}, us = {0};
+    int k = add(c, c->root, ROLE_USER, "Research X.");
+    char *carry = NULL, *carry_us = NULL;
+    CHECK(loop_unsaved_bytes(c) == 0);
+    k = call(c, k, "read_file", "{\"path\":\"a.txt\"}");
+    setstr(&c->n[k].content, "0123456789");
+    k = call(c, k, "grep", "{\"pattern\":\"x\"}");
+    setstr(&c->n[k].content, "abcde");
+    CHECK(loop_unsaved_bytes(c) == 15);
+    CHECK(loop_progress(c) == 0);
+    k = call(c, k, "save_note", "{\"text\":\"Finding 1: X uses Y.\\n## not a heading\\n\\n\\nsource: a.txt\"}");
+    CHECK(loop_unsaved_bytes(c) == 0); /* the note's own result is after the save */
+    CHECK(loop_progress(c) == 1);
+    k = call(c, k, "copy_lines", "{\"from\":\"big.html\",\"start\":1,\"end\":9,\"to\":\"js/a.js\"}");
+    loop_scan(c, &st);
+    CHECK(st.nnotes == 1);
+    CHECK(!strcmp(sbs(&st.notes), "- Finding 1: X uses Y.\n  ## not a heading\n  source: a.txt\n"));
+    CHECK(st.nfiles == 3 && !strcmp(st.files[2].path, "js/a.js") && st.files[2].ops == LF_WRITE && st.files[1].ops == LF_READ);
+    CHECK(st.saves == 2);
+    loop_doc(&st, "notes of session 1, long enough", 2, &doc, &us, 100000);
+    loop_free(&st);
+    CHECK(strstr(doc.p, LOOP_H_SAVED " (save_note, word for word, oldest first)\n- Finding 1: X uses Y.\n  ## not a heading\n") != NULL);
+    carry = doc.p;
+    carry_us = us.p;
+    /* session 2: the note comes back, a second one is added */
+    c2 = conv_new();
+    k = add(c2, c2->root, ROLE_SYS, carry);
+    setstr(&c2->n[k].reasoning, carry_us);
+    c2->n[k].loop = 1;
+    k = add(c2, k, ROLE_USER, "continue");
+    c2->n[k].loop = 1;
+    k = call(c2, k, "save_note", "{\"text\":\"Finding 2\"}");
+    loop_scan(c2, &st);
+    CHECK(st.nnotes == 2 && strstr(sbs(&st.notes), "  source: a.txt\n- Finding 2\n") != NULL);
+    memset(&doc, 0, sizeof doc);
+    memset(&us, 0, sizeof us);
+    loop_doc(&st, "notes of session 2, long enough", 3, &doc, &us, 20); /* tiny cap: the oldest goes */
+    loop_free(&st);
+    CHECK(strstr(doc.p, "(1 older notes were left out") != NULL);
+    CHECK(strstr(doc.p, "Finding 1") == NULL && strstr(doc.p, "- Finding 2\n") != NULL);
+    free(doc.p);
+    free(us.p);
+    /* replace condenses everything into one note */
+    k = call(c2, k, "save_note", "{\"text\":\"All findings: 1 and 2\",\"replace\":true}");
+    loop_scan(c2, &st);
+    CHECK(st.nnotes == 1 && !strcmp(sbs(&st.notes), "- All findings: 1 and 2\n"));
+    loop_free(&st);
+    /* a session that only reads: no progress */
+    c3 = conv_new();
+    k = add(c3, c3->root, ROLE_SYS, carry);
+    c3->n[k].loop = 1;
+    k = call(c3, k, "read_file", "{\"path\":\"a.txt\"}");
+    CHECK(loop_progress(c3) == 0);
+    free(carry);
+    free(carry_us);
+    conv_free(c);
+    conv_free(c2);
+    conv_free(c3);
+}
+/* a compression summary (fallback) on top: its stored prompt still counts as the user's first message */
+static void t_after_compression(void)
+{
+    Conv *c = conv_new();
+    LoopState st;
+    int s = add(c, c->root, ROLE_SYS, "summary text"), k;
+    setstr(&c->n[s].reasoning, "Original task");
+    k = add(c, s, ROLE_USER, "later wish");
+    (void)k;
+    loop_scan(c, &st);
+    CHECK(st.nusers == 2);
+    CHECK(strstr(sbs(&st.users), "### Message 1\nOriginal task") != NULL);
+    CHECK(strstr(sbs(&st.users), "### Message 2\nlater wish") != NULL);
+    loop_free(&st);
+    conv_free(c);
+}
+static void t_title(void)
+{
+    char t[300];
+    loop_title("Port parser", 2, t, sizeof t);
+    CHECK(!strcmp(t, "Port parser - part 2"));
+    loop_title("Port parser - part 2", 3, t, sizeof t);
+    CHECK(!strcmp(t, "Port parser - part 3"));
+    CHECK(!strcmp(loop_notes("  \n notes"), "notes"));
+    CHECK(!strcmp(loop_notes("<think>a</think>x<think>b</think> y"), "y"));
+}
+/* chat file: node flag and the session links survive a save and load */
+static void t_io(void)
+{
+    Conv *c = conv_new(), *d;
+    SB s = {0};
+    J *o;
+    int k = add(c, c->root, ROLE_SYS, "note");
+    c->n[k].loop = 1;
+    k = add(c, k, ROLE_USER, "go");
+    c->loop_part = 3;
+    c->loop_stall = 1;
+    strcpy(c->loop_prev, "p-1");
+    strcpy(c->loop_next, "n-1");
+    conv_json(&s, c);
+    o = json_parse(s.p);
+    d = conv_from_json(o, 0);
+    CHECK(d && d->loop_part == 3 && !strcmp(d->loop_prev, "p-1") && !strcmp(d->loop_next, "n-1") && d->loop_stall == 1);
+    CHECK(d && d->n[1].loop == 1 && d->n[2].loop == 0);
+    j_free(o);
+    free(s.p);
+    conv_free(c);
+    if (d)
+        conv_free(d);
+    c = conv_new();
+    add(c, c->root, ROLE_USER, "plain");
+    memset(&s, 0, sizeof s);
+    conv_json(&s, c);
+    CHECK(strstr(s.p, "llamacLoop") == NULL); /* nothing added to ordinary chats */
+    free(s.p);
+    conv_free(c);
+}
+static void t_cfg(void)
+{
+    Cfg g;
+    char buf[200];
+    cfg_defaults(&g);
+    CHECK(g.loop == 0 && g.loop_pct == 70 && g.loop_max == 20);
+    strcpy(buf, "loop=1\nlooppct=5\nloopmax=0\n");
+    cfg_parse(&g, buf);
+    CHECK(g.loop == 1 && g.loop_pct == 30 && g.loop_max == 20);
+    strcpy(buf, "looppct=99\nloopmax=50\n");
+    cfg_parse(&g, buf);
+    CHECK(g.loop_pct == 90 && g.loop_max == 50);
+}
+int main(void)
+{
+    t_scan();
+    t_carry();
+    t_limits();
+    t_after_compression();
+    t_notes();
+    t_title();
+    t_io();
+    t_cfg();
+    printf("%d checks, %d failed\n", runs, fails);
+    return fails != 0;
+}

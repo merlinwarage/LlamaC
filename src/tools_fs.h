@@ -289,14 +289,31 @@ static char *fs_read(J *a)
     char *t = (char *)b;
     if (len >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF)
         t += 3;
-    int off = (int)j_num(j_get(a, "offset"), 1), lim = (int)j_num(j_get(a, "limit"), 0), total = 1, paged = 0;
+    int off = (int)j_num(j_get(a, "offset"), 1), lim = (int)j_num(j_get(a, "limit"), 0), total = 1, paged = 0, lcap = 0;
     const char *st = t, *en;
     for (const char *q = t; *q; q++)
         total += *q == '\n';
+    if (off > total)
+    { /* an empty result made a model retry offsets past the end again and again (LlamaC Loop test) */
+        char m[160];
+        free(b);
+        snprintf(m, sizeof m, "Offset %d is past the end of the file: it has %d lines. Nothing more to read.", off, total);
+        return xstrdup(m);
+    }
     if (lim <= 0 && total > FS_READ_PAGE)
     { /* no range given: one page, so a big file does not flood the context of a small model */
         lim = FS_READ_PAGE;
         paged = 1;
+    }
+    if (loop_on() && ctx_lim() > 0)
+    { /* LlamaC Loop: one read may not take more than the line budget (models ignored the advice and read 1000 lines,
+         then had no room left to write them out before the handoff) */
+        int ll = loop_lines(ctx_lim());
+        if (lim > ll || (lim <= 0 && total - (off > 1 ? off : 1) + 1 > ll))
+        {
+            lim = ll;
+            lcap = 1;
+        }
     }
     if (off > 1)
     {
@@ -339,8 +356,15 @@ static char *fs_read(J *a)
     if (trunc)
         sb_puts(&s, "\n[truncated at 100000 characters; use offset/limit to read further]");
     else if (lim > 0 && *en)
-        sb_printf(&s, "\n[%s lines %d-%d of %d; use offset/limit to read further]", paged ? "showing" : "read",
+    {
+        sb_printf(&s, "\n[%s lines %d-%d of %d; use offset/limit to read further", paged || lcap ? "showing" : "read",
                   off > 1 ? off : 1, (off > 1 ? off : 1) + lim - 1, total);
+        if (lcap)
+            sb_printf(&s, ". LlamaC Loop: at most %d lines per read - save what you need from them before reading on", lim);
+        sb_putc(&s, ']');
+    }
+    else if (off > 1 || lim > 0)
+        sb_printf(&s, "\n[lines %d-%d of %d: end of file]", off > 1 ? off : 1, total, total);
     free(b);
     return s.p ? s.p : xstrdup("(empty file)");
 }
@@ -1698,8 +1722,150 @@ static char *fs_preview(const char *tool, J *a)
     return o.p;
 }
 
+/* copy_lines: lines start..end (1-based, inclusive) of one text file to the end of another (or over it), byte for byte.
+   Splitting or moving code then costs a few tokens instead of retyping it (LlamaC Loop test: a 59 KB file had to be
+   read and typed out again through a 16k context). A missing final line break is added, so later appends start on a
+   new line; a destination without one at its end gets one first. */
+static void fs_line_at(SB *o, const unsigned char *b, size_t from, size_t to)
+{ /* one line of b[from, to) for the result, trimmed, at most 100 bytes */
+    while (from < to && (b[from] == ' ' || b[from] == '\t'))
+        from++;
+    while (to > from && (b[to - 1] == '\n' || b[to - 1] == '\r' || b[to - 1] == ' ' || b[to - 1] == '\t'))
+        to--;
+    sb_puts(o, "\"");
+    sb_add(o, (const char *)b + from, tx_cut((const char *)b + from, to - from, 100));
+    sb_puts(o, to - from > 100 ? "...\"" : "\"");
+}
+static char *fs_copy(J *a)
+{
+    const char *from = j_str(j_get(a, "from")), *to = j_str(j_get(a, "to")), *e;
+    int s = (int)j_num(j_get(a, "start"), 0), en = (int)j_num(j_get(a, "end"), 0), total = 1, ln = 1, app, dlines = 0;
+    J *ap = j_get(a, "append");
+    wchar_t ps[MAX_PATH], pd[MAX_PATH], dir[MAX_PATH];
+    unsigned char *b, *db = NULL;
+    size_t len, dlen = 0, i0 = 0, sp = (size_t)-1, ep, q;
+    const char *nl;
+    SB out = {0}, m = {0};
+    HANDLE f;
+    DWORD w = 0;
+    int ok;
+    app = !ap || ap->num != 0; /* default: append */
+    if (!from || !to || s < 1 || en < s)
+        return fs_err("'from', 'to', 'start' and 'end' are required (lines are 1-based, start <= end)");
+    if ((e = fs_resolve(from, ps)) != NULL || (e = fs_resolve(to, pd)) != NULL)
+        return fs_err(e);
+    if (!fs_isfile(ps))
+        return fs_err("'from' is not a file");
+    if (fs_isdir(pd))
+        return fs_err("'to' is a directory: give a file name");
+    if (!_wcsicmp(ps, pd))
+        return fs_err("'from' and 'to' are the same file");
+    b = read_file(ps, &len);
+    if (!b)
+        return fs_err("cannot read the source file (or it is larger than 100 MB)");
+    if (fs_binary(b, len))
+    {
+        free(b);
+        return fs_err("the source is not a text file");
+    }
+    if (len >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF)
+        i0 = 3; /* the BOM stays out of the copy */
+    for (q = i0; q < len; q++)
+        total += b[q] == '\n';
+    if (s > total)
+    {
+        char t[160];
+        free(b);
+        snprintf(t, sizeof t, "start line %d is past the end of the source: it has %d lines", s, total);
+        return fs_err(t);
+    }
+    if (en > total)
+        en = total;
+    if (s == 1)
+        sp = i0;
+    ep = len;
+    for (q = i0; q < len; q++)
+        if (b[q] == '\n')
+        {
+            ln++;
+            if (ln == s)
+                sp = q + 1;
+            if (ln == en + 1)
+            {
+                ep = q + 1;
+                break;
+            }
+        }
+    if (sp == (size_t)-1 || sp >= ep)
+    {
+        free(b);
+        return fs_err("those lines are empty");
+    }
+    nl = memchr(b + sp, '\r', ep - sp) ? "\r\n" : "\n";
+    if (app && fs_isfile(pd) && (db = read_file(pd, &dlen)) != NULL)
+    {
+        for (q = 0; q < dlen; q++)
+            dlines += db[q] == '\n';
+        if (dlen && db[dlen - 1] != '\n')
+        {
+            sb_puts(&out, nl); /* the destination's last line was not ended */
+            dlines++;
+        }
+    }
+    sb_add(&out, (const char *)b + sp, ep - sp);
+    if (b[ep - 1] != '\n')
+        sb_puts(&out, nl);
+    dlines += en - s + 1;
+    {
+        wchar_t *sl;
+        wcscpy(dir, pd);
+        sl = wcsrchr(dir, L'\\');
+        if (sl)
+        {
+            *sl = 0;
+            fs_mkdirs(dir);
+        }
+    }
+    cp_record(pd);
+    f = CreateFileW(pd, app ? FILE_APPEND_DATA : GENERIC_WRITE, FILE_SHARE_READ, NULL, app ? OPEN_ALWAYS : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    ok = f != INVALID_HANDLE_VALUE && WriteFile(f, out.p, (DWORD)out.n, &w, NULL) && w == out.n;
+    if (f != INVALID_HANDLE_VALUE)
+        CloseHandle(f);
+    if (!ok)
+    {
+        char t[120];
+        snprintf(t, sizeof t, "could not write the destination (Win32 error %lu)", (unsigned long)GetLastError());
+        free(b);
+        free(db);
+        free(out.p);
+        return fs_err(t);
+    }
+    {
+        char *rs = fs_rel(ps), *rd = fs_rel(pd);
+        size_t l1 = sp;
+        while (l1 < ep && b[l1] != '\n')
+            l1++;
+        q = ep - 1;
+        while (q > sp && b[q - 1] != '\n')
+            q--;
+        sb_printf(&m, "Copied lines %d-%d of %s (%d lines, %llu bytes) to %s (%s; it now has %d lines).\nFirst line: ", s, en, rs,
+                  en - s + 1, (unsigned long long)(ep - sp), rd, app ? "appended" : "overwritten", dlines);
+        fs_line_at(&m, b, sp, l1);
+        sb_puts(&m, "\nLast line: ");
+        fs_line_at(&m, b, q, ep);
+        free(rs);
+        free(rd);
+    }
+    free(b);
+    free(db);
+    free(out.p);
+    return m.p;
+}
+
 static char *fs_call(const char *tool, J *a)
 {
+    if (!strcmp(tool, "copy_lines"))
+        return fs_copy(a);
     if (!strcmp(tool, "list_directory"))
         return fs_list(a);
     if (!strcmp(tool, "read_file"))
@@ -1758,6 +1924,13 @@ static void fs_register(void)
              "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"append\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"content\"]}", 0, 0, "write_file", 0, 0);
     tool_add("edit_file", "Replace an exact piece of text in an existing file. old_text must match exactly once (include enough surrounding lines to make it unique) unless replace_all is true. Returns the edited region so you can verify it.",
              "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_text\":{\"type\":\"string\"},\"new_text\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"old_text\",\"new_text\"]}", 0, 0, "edit_file", 0, 0);
+    tool_add("copy_lines", "Copy lines start..end (1-based, inclusive) of a text file into another file, byte for byte, without retyping them: "
+                           "for splitting a file or moving code exactly. Appends to the destination (created if missing) unless append is false. "
+                           "The result shows the first and last copied line, so check the boundaries there.",
+             "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\",\"description\":\"Source file\"},\"start\":{\"type\":\"integer\"},\"end\":{\"type\":\"integer\"},"
+             "\"to\":{\"type\":\"string\",\"description\":\"Destination file\"},\"append\":{\"type\":\"boolean\",\"description\":\"Default true; false overwrites the destination\"}},"
+             "\"required\":[\"from\",\"start\",\"end\",\"to\"]}",
+             0, 0, "copy_lines", 0, 0);
     tool_add("create_directory", "Create a directory (and missing parents) inside the root folder.",
              "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}", 0, 0, "create_directory", 0, 0);
     tool_add("move_path", "Move or rename a file or folder inside the root folder. Fails if the destination exists.",

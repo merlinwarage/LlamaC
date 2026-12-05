@@ -56,6 +56,15 @@ static void conv_json(SB *s, Conv *c)
     sb_json(s, c->name);
     sb_printf(s, ",\"lastModified\":%lld,\"currNode\":", c->mod);
     sb_json(s, c->n[c->leaf].id);
+    if (c->loop_part > 0)
+    { /* LlamaC Loop: session number and the neighbouring sessions (ignored by the WebUI) */
+        sb_printf(s, ",\"llamacLoopPart\":%d,\"llamacLoopPrev\":", c->loop_part);
+        sb_json(s, c->loop_prev);
+        sb_puts(s, ",\"llamacLoopNext\":");
+        sb_json(s, c->loop_next);
+        if (c->loop_stall > 0)
+            sb_printf(s, ",\"llamacLoopStall\":%d", c->loop_stall);
+    }
     sb_puts(s, "},\"messages\":[");
     for (int i = 0; i < c->cnt; i++)
     {
@@ -91,6 +100,8 @@ static void conv_json(SB *s, Conv *c)
             sb_json(s, c->n[m->kids[k]].id);
         }
         sb_puts(s, "]");
+        if (m->loop)
+            sb_puts(s, ",\"llamacLoop\":1");
         if (m->na)
         {
             sb_puts(s, ",\"extra\":[");
@@ -155,6 +166,16 @@ static Conv *conv_from_json(J *o, int newid)
         mkid(c->id);
     c->name = xstrdup((s = j_str(j_get(cj, "name"))) ? s : "Imported chat");
     c->mod = (long long)j_num(j_get(cj, "lastModified"), (double)time(NULL) * 1000);
+    c->loop_part = (int)j_num(j_get(cj, "llamacLoopPart"), 0);
+    if (c->loop_part < 0)
+        c->loop_part = 0;
+    c->loop_stall = (int)j_num(j_get(cj, "llamacLoopStall"), 0);
+    if (c->loop_stall < 0)
+        c->loop_stall = 0;
+    if ((s = j_str(j_get(cj, "llamacLoopPrev"))) != NULL)
+        snprintf(c->loop_prev, sizeof c->loop_prev, "%s", s);
+    if ((s = j_str(j_get(cj, "llamacLoopNext"))) != NULL)
+        snprintf(c->loop_next, sizeof c->loop_next, "%s", s);
     for (J *e = ms->child; e; e = e->next, i++)
     {
         const char *type = j_str(j_get(e, "type"));
@@ -180,6 +201,7 @@ static Conv *conv_from_json(J *o, int newid)
             setstr(&nd->model, s);
         nd->ts = (long long)j_num(j_get(e, "timestamp"), (double)nd->ts);
         nd->elided = j_num(j_get(e, "llamacElided"), 0) != 0;
+        nd->loop = j_num(j_get(e, "llamacLoop"), 0) != 0;
         pids[idx] = j_str(j_get(e, "parent"));
         if (isroot && c->root < 0)
             c->root = idx;

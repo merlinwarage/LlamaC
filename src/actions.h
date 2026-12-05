@@ -39,6 +39,19 @@ static int compact_maybe(Conv *c, int est, int threshold, int early); /* compact
 static void compact_cancel(void);
 static int g_compact_early;
 static volatile LONG g_ccancel;
+/* LlamaC Loop (loop_ui.h): phase 1 = the running generation writes the handoff notes of g_loop_conv (asked after
+   node g_loop_parent); g_loop_fail_conv = the loop gave up on that chat (compression takes over); nudges = "continue"
+   messages in a row without a tool call; err = the running generation ended with an error */
+static int g_loop_phase, g_loop_parent, g_loop_nudges, g_loop_err;
+static Conv *g_loop_conv, *g_loop_fail_conv;
+static int g_loop_fail_left; /* tool rounds until the loop tries g_loop_fail_conv again; -1 = not again (limit) */
+/* read gate for the tool round about to run (set on the UI thread before tool_run_start, read by tool threads) */
+static volatile LONG g_loop_noread;
+static int g_loop_unsaved_kb, g_loop_gate_kb;
+static int loop_gen_hook(int parent, int lim, int est); /* loop_ui.h */
+static int loop_on(void) { return G.loop && G.tools_on && G.toolset != 2; }
+static int loop_owns(Conv *c) { return loop_on() && c && c != g_loop_fail_conv; }
+static int loop_trigger(int lim) { return (int)((long long)lim * G.loop_pct / 100); }
 static size_t g_job_chars;  /* request size of the running generation (token calibration) */
 static char g_slot_conv[40]; /* chat whose KV cache is in server slot 0 (KV cache per chat) */
 /* chats whose KV cache was saved on the server (data\kvslots.txt, one id per line): only these are restored */
@@ -305,9 +318,13 @@ static void start_gen_px(int parent, int cont, const char *prefill)
         g_follow = 1; /* a new message (send, regenerate, edit): show it and follow the reply */
     cur->leaf = parent;
     est = est_tokens(cur);
+    g_loop_err = 0;
+    if (loop_gen_hook(parent, lim, est))
+        return; /* LlamaC Loop: handoff to a new session instead (or the loop stopped) */
     if (g_compacting && g_compact_early && !g_ccancel && (lim <= 0 || est < 0 || est <= ctx_trigger(lim)))
         compact_cancel(); /* an early summary is not needed yet: the user's message goes first */
-    if (!g_compacting && G.autocompact && lim > 0 && est > ctx_trigger(lim))
+    if (!g_compacting && G.autocompact && lim > 0 && est > ctx_trigger(lim) && !g_loop_phase &&
+        !(loop_owns(cur) && est <= loop_trigger(lim))) /* the loop hands off first; compression is its fallback */
         /* a big tool result or attachment can push the next prompt over the limit before any generation
            reports its usage, so check the estimate before sending */
         compact_maybe(cur, est, ctx_trigger(lim), 0); /* tier 1, then a summary if still needed */
@@ -341,7 +358,9 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     g_req_lim = lim;
     g_cpt = ms_cpt();
     sys_extra_refresh();
+    g_req_notools = g_loop_phase == 1; /* LlamaC Loop handoff notes: tool_choice "none" */
     j->body = build_request(cur, &G);
+    g_req_notools = 0;
     g_job_chars = g_req_chars;
     j->base_off = prefill ? (int)strlen(prefill) : 0;
     gl[0] = strlen(cur->n[a].content); /* streamed text is appended after the prefill */
@@ -676,6 +695,13 @@ static void act_delconv(void)
         compact_cancel(); /* its result is matched by the Conv pointer, which a new chat can reuse */
     if (g_meas_conv == cur)
         g_meas_conv = NULL;
+    if (g_loop_fail_conv == cur) /* matched by pointer, which a new chat can reuse */
+        g_loop_fail_conv = NULL;
+    if (g_loop_conv == cur)
+    {
+        g_loop_conv = NULL;
+        g_loop_phase = 0;
+    }
     conv_free(cur);
     cur = NULL;
     if (!nconv)
