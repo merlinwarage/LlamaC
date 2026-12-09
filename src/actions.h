@@ -11,14 +11,15 @@ static void set_busy(int b)
     SetWindowTextW(B(IDC_SEND), b ? L"Stop" : L"Send");
     InvalidateRect(B(IDC_SEND), NULL, FALSE);
 }
-/* the Think button in the input box: off sends chat_template_kwargs {"enable_thinking": false} (request.h) */
+/* the Think button in the input box: off sends chat_template_kwargs {"enable_thinking": false}, plus reasoning_effort
+   "off" when the server's template takes it (g_effort_off, request.h) */
 static void think_btn_update(void)
 {
     HWND b = B(IDC_THINKBTN);
     if (!b)
         return;
     SetWindowTextW(b, G.nothink ? L"\x273B\toff" : L"\x273B\ton"); /* glyph with an on / off badge */
-    main_tip(b, G.nothink ? "Thinking is OFF: requests send enable_thinking = false (chat template kwargs). Click to turn it on."
+    main_tip(b, G.nothink ? "Thinking is OFF: requests send enable_thinking = false (chat template kwargs; also reasoning_effort = off when the model's template uses it, e.g. Qwen4). Click to turn it on."
                           : "Thinking is ON (the model's default). Click to send enable_thinking = false with the next requests.");
     InvalidateRect(b, NULL, FALSE);
 }
@@ -27,7 +28,7 @@ static void act_think(void)
     G.nothink = !G.nothink;
     cfg_save();
     think_btn_update();
-    set_status(G.nothink ? "Thinking off: the next request sends enable_thinking = false." : "Thinking on: enable_thinking is no longer sent.");
+    set_status(G.nothink ? (g_effort_off ? "Thinking off: the next request sends enable_thinking = false and reasoning_effort = off." : "Thinking off: the next request sends enable_thinking = false.") : "Thinking on: enable_thinking is no longer sent.");
 }
 static int g_toolround; /* tool rounds used for the current user message */
 /* A generation requested while compression runs waits for it, so the request is built from the

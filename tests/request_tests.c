@@ -472,6 +472,50 @@ static void t_keepthink(Cfg *g)
     free(b);
     free(old);
 }
+/* Think off with a template that takes reasoning_effort (Qwen4): both kwargs say off; other templates unchanged */
+static void t_effort(Cfg *g)
+{
+    static const char *const props[] = {
+        /* Qwen4-like (from b13101's /props, shortened) */
+        "{\"chat_template\":\"{%- if reasoning_effort == 'off' -%}x{%- endif -%}\",\"chat_template_caps\":{\"supports_reasoning_effort\":true,"
+        "\"reasoning_effort_levels\":[\"low\",\"high\",\"xhigh\"],\"reasoning_effort_rejected\":[\"minimal\",\"medium\",\"max\"]}}",
+        /* levels without off in the template text */
+        "{\"chat_template\":\"Reasoning: {{ reasoning_effort }}\",\"chat_template_caps\":{\"supports_reasoning_effort\":true}}",
+        /* off rejected by the server's probe */
+        "{\"chat_template\":\"'off'\",\"chat_template_caps\":{\"supports_reasoning_effort\":true,\"reasoning_effort_rejected\":[\"off\"]}}",
+        /* no reasoning_effort support / older server without caps */
+        "{\"chat_template\":\"'off'\",\"chat_template_caps\":{\"supports_reasoning_effort\":false}}",
+        "{\"chat_template\":\"'off'\"}"};
+    static const int want[] = {1, 0, 0, 0, 0};
+    Conv *c = agent_chat(1, 100);
+    Cfg h = *g;
+    char *b;
+    for (int i = 0; i < 5; i++)
+    {
+        J *r = json_parse(props[i]);
+        CHECK(props_effort_off(r) == want[i]);
+        j_free(r);
+    }
+    g_req_lim = 0;
+    h.provider = 0;
+    h.nothink = 1;
+    strcpy(h.kwargs, "{\"reasoning_effort\":\"high\",\"x\":1}");
+    g_effort_off = 1;
+    b = build_request(c, &h);
+    CHECK(valid_json(b));
+    CHECK(strstr(b, "\"chat_template_kwargs\":{\"enable_thinking\":false,\"reasoning_effort\":\"off\",\"x\":1}") != NULL);
+    free(b);
+    g_effort_off = 0; /* other templates: as before, the user's kwargs pass through */
+    b = build_request(c, &h);
+    CHECK(strstr(b, "\"chat_template_kwargs\":{\"enable_thinking\":false,\"reasoning_effort\":\"high\",\"x\":1}") != NULL);
+    free(b);
+    g_effort_off = 1;
+    h.nothink = 0; /* Think on: nothing added */
+    b = build_request(c, &h);
+    CHECK(strstr(b, "\"off\"") == NULL);
+    free(b);
+    g_effort_off = 0;
+}
 int main(int argc, char **argv)
 {
     Cfg g;
@@ -488,6 +532,7 @@ int main(int argc, char **argv)
     t_nothink(&g);
     t_compat(&g);
     t_keepthink(&g);
+    t_effort(&g);
     t_urls();
     t_keymap();
     printf("%d checks, %d failed\n", runs, fails);

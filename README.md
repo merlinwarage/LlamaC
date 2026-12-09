@@ -411,6 +411,7 @@ Small (9B-35B) models lose track of instructions in long contexts, choose wrong 
 - **Tool set** _Chat_ or _None_ for conversations that need no files: with every built-in tool on, the tool definitions take about 2k tokens per request. The **Tools** button shows the cost of each tool and switches single tools off.
 - **Reminder** (in a profile): a line such as "Answer in Hungarian. Keep it short." is appended to your latest message when it is sent. It is not stored, and the prompt cache stays valid.
 - **Guides** instead of a long system prompt (see [Guides](#guides)).
+- The **Think** button (input box) switches thinking off with `enable_thinking: false`. For models whose template also takes `reasoning_effort` and accepts `off` (Qwen4; read from llama-server's `/props`), it sends `reasoning_effort: "off"` as well: llama-server fills in the missing setting with its default, and the template rejects two that disagree.
 - **Think budget** (sampling) and **Summary budget** limit reasoning tokens (`reasoning_budget_tokens`, recent llama-server builds).
 - **Profiles:** **Save** next to the prompt name stores the prompt with the reminder, tool set, temperature, top-k, top-p, min-p, think budget and kwargs. Picking the profile sets them all. This fits per-model recommended sampling values.
 - **Edit reply:** correct the one wrong step of an answer and let the model continue from there (llama-server continues a final assistant message), instead of regenerating everything.

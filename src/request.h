@@ -131,6 +131,25 @@ static char *g_env_txt;
    request sends tool_choice "none" (the handoff notes: the tools stay in the prompt, so its cache stays valid) */
 static const char *g_loop_txt;
 static int g_req_notools;
+/* 1 = the server's chat template takes reasoning_effort and accepts "off" (Qwen4): the Think button off then sends
+   reasoning_effort "off" next to enable_thinking false. llama-server fills a missing one from its defaults
+   (enable_thinking true, reasoning_effort high), and that template raises "Conflicting thinking settings" when
+   only one of the two says off (checked 2026-12-10, b13101). Set by models_apply from /props. */
+static int g_effort_off;
+/* /props -> g_effort_off: chat_template_caps.supports_reasoning_effort, "off" not in reasoning_effort_rejected, and
+   the template text names 'off' (a template with other levels only, e.g. low/medium/high, may raise on it) */
+static int props_effort_off(J *props)
+{
+    J *caps = j_get(props, "chat_template_caps"), *se, *rej;
+    const char *tp = j_str(j_get(props, "chat_template"));
+    if (!caps || !(se = j_get(caps, "supports_reasoning_effort")) || se->num == 0)
+        return 0;
+    if ((rej = j_get(caps, "reasoning_effort_rejected")) && rej->t == J_ARR)
+        for (J *c = rej->child; c; c = c->next)
+            if (j_str(c) && !strcmp(j_str(c), "off"))
+                return 0;
+    return tp && (strstr(tp, "'off'") || strstr(tp, "\"off\""));
+}
 static char *mem_digest_for(const char *query); /* memory.h */
 /* The memory digest is snapshotted per conversation: a memory_save in the middle of a chat must not change
    the system prompt, because that invalidates llama-server's KV prefix cache for the whole history. It is
@@ -561,9 +580,11 @@ static char *build_request(Conv *c, const Cfg *g)
         if (g->nothink)
         { /* Think button off: enable_thinking false, merged with the user's kwargs (which may not override it) */
             sb_puts(&s, ",\"chat_template_kwargs\":{\"enable_thinking\":false");
+            if (g_effort_off)
+                sb_puts(&s, ",\"reasoning_effort\":\"off\"");
             if (k && k->t == J_OBJ)
                 for (J *c = k->child; c; c = c->next)
-                    if (c->key && strcmp(c->key, "enable_thinking"))
+                    if (c->key && strcmp(c->key, "enable_thinking") && !(g_effort_off && !strcmp(c->key, "reasoning_effort")))
                     {
                         sb_putc(&s, ',');
                         sb_json(&s, c->key);
