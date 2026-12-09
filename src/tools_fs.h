@@ -134,7 +134,7 @@ static const char *fs_resolve(const char *rel, wchar_t *out)
 static char *fs_env_text(void)
 {
     wchar_t rfull[MAX_PATH], rfinal[MAX_PATH];
-    int any = 0, shell = 0;
+    int any = 0, shell = 0, edit = 0, write = 0, search = 0, plan = 0, ask = 0;
     char *r;
     SB o = {0};
     if (!G.tools_on || !G.fsroot[0] || !fs_root(rfull, rfinal))
@@ -148,6 +148,16 @@ static char *fs_env_text(void)
                 any = 1;
             if (!strcmp(n, "run_command"))
                 any = shell = 1;
+            if (!strcmp(n, "edit_file"))
+                edit = 1;
+            if (!strcmp(n, "write_file") || !strcmp(n, "edit_file") || !strcmp(n, "copy_lines"))
+                write = 1;
+            if (!strcmp(n, "grep") || !strcmp(n, "glob") || !strcmp(n, "find_symbol"))
+                search = 1;
+            if (!strcmp(n, "update_plan"))
+                plan = 1;
+            if (!strcmp(n, "ask_user"))
+                ask = 1;
         }
     tl_leave();
     if (!any)
@@ -162,6 +172,32 @@ static char *fs_env_text(void)
     sb_puts(&o, "- Other places (Documents, Desktop, other drives) cannot be read or written. If the user asks for one, tell them instead of trying.");
     if (shell)
         sb_puts(&o, "\n- run_command starts in the root folder.");
+    if (G.workrules)
+    { /* how to work: the method coding harnesses give their models (setting workrules). Only lines for tools in the
+         request; nothing that changes per request (the text is part of the cached prefix). */
+        sb_puts(&o, "\n\n# How to work\n- Understand before you act: read the files, or the parts that matter, before you change or explain them");
+        sb_puts(&o, search ? ". Find code with grep, glob or find_symbol instead of guessing names, paths or APIs.\n" : ".\n");
+        sb_puts(&o, "- Never present file contents, command output or test results you have not seen as fact.\n");
+        if (write)
+            sb_puts(&o, "- Change only what the task needs, in the style of the surrounding code: no unrelated rewrites, renames or new files.\n");
+        if (edit)
+            sb_puts(&o, "- edit_file: copy old_text exactly from what you read, never with line numbers. When an edit fails, read those lines again before retrying.\n");
+        if (write && shell)
+            sb_puts(&o, "- After a change, check it: build, run the tests or run the program with run_command, and fix what fails before you report.\n");
+        if (shell)
+            sb_puts(&o, "- run_command uses cmd.exe: Windows commands and backslash paths; for PowerShell call powershell -NoProfile -Command \"...\".\n");
+        if (write && G.verify[0])
+        {
+            sb_puts(&o, "- After every round that changed files, the user's check runs by itself (");
+            sb_puts(&o, G.verify);
+            sb_puts(&o, "); its output follows the write result: read it and fix what fails.\n");
+        }
+        if (plan)
+            sb_puts(&o, "- For work with several steps, keep a checklist with update_plan and mark steps done as you finish them.\n");
+        sb_puts(&o, ask ? "- Keep going until the task is done; do not stop to ask for permission between steps. Ask (ask_user) only when the request is ambiguous or a choice is the user's to make.\n"
+                        : "- Keep going until the task is done; do not stop to ask for permission between steps.\n");
+        sb_puts(&o, "- Finish with a short report: what you changed (files), how you checked it, and anything left open or not verified.");
+    }
     free(r);
     return o.p;
 }

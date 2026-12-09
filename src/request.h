@@ -248,8 +248,21 @@ static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, char 
         g_req_fit_dropped = k - i0;
     }
 }
+/* Does this assistant message carry its reasoning back (setting keepthink: 0 none, 1 after the last user message =
+   the current tool loop, 2 all)? Thinking models plan in their reasoning; without it they lose the plan after every
+   tool round. The chat template still decides what it renders (Qwen3 keeps only the current turn, Qwen4 with
+   preserve_thinking all), and the server's cache holds the reasoning it generated, so sending it back also keeps the
+   cached prefix. thin = the request is over budget: mode 2 falls back to 1. llama-server only: an OpenAI-style API
+   may reject the field. */
+static int keep_reasoning(const Cfg *g, const Node *m, int i, int lastu, int thin)
+{
+    if (m->role != ROLE_ASSIST || !m->reasoning[0] || g->keepthink <= 0 || cfg_compat(g))
+        return 0;
+    return i > lastu || (g->keepthink >= 2 && !thin);
+}
 static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
 {
+    int thin = 0;
     int first = 1;
     int *p;
     int n;
@@ -334,13 +347,25 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
     }
     if (g->budget && g_req_lim > 0)
     {
-        long long total = (long long)sy.n + (long long)tools_chars + (long long)rem.n, budget;
+        long long total = (long long)sy.n + (long long)tools_chars + (long long)rem.n, budget, rold = 0;
         for (int i = i0; i < n; i++)
         {
             Node *m = &c->n[p[i]];
             total += m->role == ROLE_TOOL && m->elided ? 250 : (long long)node_chars(m);
+            if (keep_reasoning(g, m, i, lastu, 0))
+            {
+                long long r = (long long)strlen(m->reasoning) + 24;
+                total += r;
+                if (!keep_reasoning(g, m, i, lastu, 1))
+                    rold += r; /* earlier turns' reasoning: the first thing left out when over budget */
+            }
         }
         budget = (long long)((g_req_lim - reply_reserve(g, g_req_lim)) * g_cpt);
+        if (total > budget && rold)
+        {
+            thin = 1;
+            total -= rold;
+        }
         if (total > budget)
             fit_plan(c, p, n, i0, total - budget, mode, cap);
     }
@@ -449,6 +474,11 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
             sb_puts(s, "null");
         else
             put_msg_content(s, m, i == lastu && rem.n ? sbs(&rem) : NULL);
+        if (keep_reasoning(g, m, i, lastu, thin))
+        {
+            sb_puts(s, ",\"reasoning_content\":");
+            sb_json(s, m->reasoning);
+        }
         if (tc)
         {
             sb_puts(s, ",\"tool_calls\":");

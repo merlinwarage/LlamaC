@@ -420,6 +420,58 @@ static void t_keymap(void)
     }
 }
 
+/* keepthink: reasoning goes back as reasoning_content (1 = after the last user message, 2 = all; over budget 2 -> 1) */
+static void t_keepthink(Cfg *g)
+{
+    Conv *c = agent_chat(2, 100);
+    Cfg h = *g;
+    int *p, n, k = 0;
+    char *b, *old = big('o', 25000);
+    n = conv_path(c, &p); /* u0 a0(tc) t0 a0 u1 a1(tc) t1 a1 */
+    for (int i = 0; i < n; i++)
+        if (c->n[p[i]].role == ROLE_ASSIST)
+        {
+            char t[16];
+            snprintf(t, sizeof t, "THINK_%d", k++);
+            setstr(&c->n[p[i]].reasoning, k <= 2 ? old : t);
+            if (k <= 2)
+                memcpy(c->n[p[i]].reasoning, t, strlen(t)); /* marker at the start of the big text */
+        }
+    free(p);
+    g_req_lim = 0;
+    h.provider = 0;
+    h.keepthink = 1;
+    b = build_request(c, &h);
+    CHECK(valid_json(b));
+    CHECK(!strstr(b, "THINK_0") && !strstr(b, "THINK_1"));
+    CHECK(strstr(b, "\"reasoning_content\":\"THINK_2\"") && strstr(b, "\"reasoning_content\":\"THINK_3\""));
+    dump("keepthink1", b);
+    free(b);
+    h.keepthink = 2;
+    b = build_request(c, &h);
+    CHECK(valid_json(b));
+    CHECK(strstr(b, "THINK_0") && strstr(b, "THINK_1") && strstr(b, "THINK_2") && strstr(b, "THINK_3"));
+    free(b);
+    h.budget = 1; /* 50k chars of old reasoning cannot fit 16k tokens at 3 chars/token: left out, nothing else */
+    g_cpt = 3.0;
+    g_req_lim = 16384;
+    b = build_request(c, &h);
+    CHECK(valid_json(b));
+    CHECK(!strstr(b, "THINK_0") && !strstr(b, "THINK_1") && strstr(b, "THINK_2") && strstr(b, "THINK_3"));
+    CHECK(g_req_fit_elided == 0 && g_req_fit_dropped == 0);
+    free(b);
+    g_req_lim = 0;
+    h.keepthink = 0;
+    b = build_request(c, &h);
+    CHECK(!strstr(b, "reasoning_content"));
+    free(b);
+    h.keepthink = 2;
+    h.provider = 1; /* OpenAI-compatible API: never */
+    b = build_request(c, &h);
+    CHECK(!strstr(b, "reasoning_content"));
+    free(b);
+    free(old);
+}
 int main(int argc, char **argv)
 {
     Cfg g;
@@ -435,6 +487,7 @@ int main(int argc, char **argv)
     t_tool_image(&g);
     t_nothink(&g);
     t_compat(&g);
+    t_keepthink(&g);
     t_urls();
     t_keymap();
     printf("%d checks, %d failed\n", runs, fails);

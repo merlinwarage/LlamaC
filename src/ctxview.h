@@ -69,6 +69,7 @@ static void ctxview_fill(HWND e)
     int *p, n, lim = G.ctx_limit > 0 ? G.ctx_limit : g_nctx, exact = 1, ntool = 0, nel = 0, ntl = 0;
     char *tl, *dig, note[160];
     int big[5] = {-1, -1, -1, -1, -1};
+    int cv_lastu = -1;
     int t_sys, t_agm, t_dig, t_sum, t_tools, t_usr, t_asst, t_tcall, t_tres, t_att, total;
     if (!cur)
         return;
@@ -87,6 +88,9 @@ static void ctxview_fill(HWND e)
         for (const char *q = tl; *q; q++)
             ntl += !strncmp(q, "\"function\":{", 12);
     for (int i = 0; i < n; i++)
+        if (cur->n[p[i]].role == ROLE_USER)
+            cv_lastu = i;
+    for (int i = 0; i < n; i++)
     {
         Node *m = &cur->n[p[i]];
         if (m->role == ROLE_SYS)
@@ -100,6 +104,8 @@ static void ctxview_fill(HWND e)
         else if (m->role == ROLE_ASSIST)
         {
             sb_puts(&asst, m->content);
+            if (keep_reasoning(&G, m, i, cv_lastu, 0)) /* sent back with the message (request.h) */
+                sb_puts(&asst, m->reasoning);
             if (m->tcalls)
                 sb_puts(&tcall, m->tcalls);
         }
