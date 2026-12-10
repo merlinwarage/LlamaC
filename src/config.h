@@ -51,6 +51,8 @@ typedef struct
     int loop;                                /* 1 = LlamaC Loop: long tasks continue in fresh sessions (loop.h) */
     int loop_pct;                            /* handoff to a new session at this % of the context (30-90) */
     int loop_max;                            /* most sessions of one task, then the loop stops */
+    int updcheck;                            /* 1 = ask GitHub for a newer release at start (update.h) */
+    char updskip[32];                        /* version the user chose to skip ("4.4.0"): no reminder at start */
 } Cfg;
 /* kind: 0 text, 1 number override (string, empty = server default), 2 integer, 3 checkbox */
 typedef struct
@@ -132,6 +134,8 @@ static const Field FIELDS[] = {
     FLD("cpy", NULL, 2, cpy, NULL, NULL),
     FLD("cpw", NULL, 2, cpw, NULL, NULL),
     FLD("cpup", NULL, 2, cpup, NULL, NULL),
+    FLD("updcheck", "Check for updates at start", 3, updcheck, NULL, NULL),
+    FLD("updskip", NULL, 0, updskip, NULL, NULL), /* no settings control: "Skip this version" in the update dialog */
 };
 #define NFIELDS ((int)(sizeof FIELDS / sizeof FIELDS[0]))
 
@@ -192,6 +196,7 @@ static void cfg_defaults(Cfg *g)
     g->loop_pct = 70;
     g->loop_max = 20;
     g->kvmax = 10;
+    g->updcheck = 1;
     strcpy(g->cphk, "Ctrl+Shift+Space");
 }
 /* default_generation_settings.params from GET /props -> out[NFIELDS] ("" = unknown) */

@@ -456,6 +456,14 @@ static const SItem SLAY[] = {
      "LlamaC lives in the tray. The hotkey (or a click on the tray icon) shows a small floating panel with the input box; it shows only the latest exchange and grows with the answer. Open app in the panel or the tray menu brings back this window. Closing this window keeps LlamaC in the tray; Exit is in the tray menu."},
     {"cphk", "Hotkey", "e.g. Ctrl+Shift+Space, Win+Alt+L or F9.",
      "Shows / hides the copilot panel from anywhere, e.g. Ctrl+Shift+Space, Win+Alt+L or F9. Modifiers: Ctrl, Alt, Shift, Win; keys: A-Z, 0-9, F1-F24, Space, Insert, Home, End, PageUp, PageDown, Pause. Avoid Ctrl+Alt combinations on keyboards with AltGr."},
+
+    {"#", "Updates", "New versions from the LlamaC releases on GitHub.", NULL, 0xE777},
+    {"updcheck", "Check for updates at start", "Asks GitHub in the background. Nothing is downloaded until you choose Update.",
+     "At start LlamaC asks api.github.com for the latest release of merlinwarage/LlamaC (only a generic 'LlamaC/<version>' user agent is sent). "
+     "When there is a newer one, an Update button appears at the top. Updating downloads the release zip, checks it against the SHA-256 that GitHub lists, "
+     "replaces llamac.exe and README.md, and restarts LlamaC. Nothing else is changed: the data folder, chats and settings stay as they are."},
+    {"!update", "Check for updates", NULL,
+     "Ask GitHub now for the latest release and show what is new. Works also when the check at start is off, and offers a version you skipped."},
     {NULL, NULL, NULL, NULL, 0}};
 
 /* what the page paints: cards (title, description), section headers, the frames around edit boxes. Content
@@ -464,36 +472,51 @@ typedef struct
 {
     RECT rc, tr, dr;
     wchar_t *title, *desc;
-    HWND tgl; /* a click anywhere on the card flips its switch */
+    HWND tgl;         /* a click anywhere on the card flips its switch */
+    const SItem *it;  /* what the search looks in */
+    int sec, hid, dy; /* its section; hidden by the search; dy = move of the last re-layout */
 } SCard;
 typedef struct
 {
-    int y, dh;
+    int y, dh, hid;
     wchar_t *title, *desc;
     unsigned icon;
+    const SItem *it;
 } SSec;
 typedef struct
 {
     RECT rc;
     HWND ed;
+    int card;
 } SFrame;
+typedef struct
+{ /* every control on the page, with its card: the search hides and moves them with it */
+    HWND h;
+    int card, x, y; /* content coordinates */
+} SCtl;
 #define S_MAXCARD 96
 #define S_MAXSEC 16
 #define S_MAXFR 48
+#define S_MAXCTL 160
 static SCard sCard[S_MAXCARD];
 static SSec sSec[S_MAXSEC];
 static SFrame sFr[S_MAXFR];
-static int nCard, nSec, nFr;
-static HWND hSetPage, hSetNav, hSetTip;
+static SCtl sCtl[S_MAXCTL];
+static int nCard, nSec, nFr, nCtl;
+static HWND hSetPage, hSetNav, hSetTip, hSetSearch;
 static HFONT sfSec, sfNavT, sfIcon;
 static COLORREF cCard, cCardLn;
 static int setScrollY, setContentH, setPageH;
-#define SNAV_W 248  /* left list */
-#define SPAGE_W 800 /* the scrolling page, scroll bar included */
-#define SCARD_X 28  /* card margin left (right: 28 + the scroll bar) */
-#define SBAR_H 64   /* OK / Cancel row under the page */
-#define SNAV_TOP 84 /* first list row */
+static wchar_t sQuery[128]; /* the search text, for "No settings match" */
+static int sNavRow[S_MAXSEC], nNavRow; /* list row -> section (sections without a match are left out) */
+#define SNAV_W 248   /* left list */
+#define SPAGE_W 800  /* the scrolling page, scroll bar included */
+#define SCARD_X 28   /* card margin left (right: 28 + the scroll bar) */
+#define SBAR_H 64    /* OK / Cancel row under the page */
+#define SNAV_Y0 116  /* the list window starts under the title and the search box (painted by the dialog) */
+#define SNAV_TOP 4   /* first list row, in the list window */
 #define SNAV_ROW 40
+static const RECT SSRCH_RC = {12, 70, SNAV_W - 12, 106}; /* the search box frame, dialog coordinates */
 static void tip_add(HWND tt, HWND ctl, const char *tip)
 {
     if (!tt || !ctl || !tip)
@@ -539,6 +562,8 @@ static void setpage_tips(void)
         ti.hwnd = hSetPage;
         ti.uId = 1000 + (UINT_PTR)i;
         ti.rect = sCard[i].rc;
+        if (sCard[i].hid)
+            SetRectEmpty(&ti.rect); /* left out by the search */
         OffsetRect(&ti.rect, 0, -setScrollY);
         SendMessageW(hSetTip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
     }
@@ -578,6 +603,14 @@ static void key_follow_shown(void)
     key_follow(t);
     free(t);
 }
+/* 1 = the control's card is left out by the search */
+static int sctl_hidden(HWND h)
+{
+    for (int i = 0; i < nCtl; i++)
+        if (sCtl[i].h == h)
+            return sCtl[i].card >= 0 && sCtl[i].card < nCard && sCard[sCtl[i].card].hid;
+    return 0;
+}
 /* Server type changed in the dialog: show the URL box of that type (each keeps its own URL) and its key */
 static void url_show(int compat)
 {
@@ -590,7 +623,7 @@ static void url_show(int compat)
     if (setCtl[fi] == to)
         return;
     ShowWindow(from, SW_HIDE);
-    ShowWindow(to, SW_SHOW);
+    ShowWindow(to, sctl_hidden(to) ? SW_HIDE : SW_SHOW); /* a search may have hidden the Server URL card */
     setCtl[fi] = to;
     InvalidateRect(hSetPage, NULL, FALSE); /* the painted frame belongs to the edit box only */
     key_follow_shown();
@@ -771,25 +804,41 @@ static int setpage_max(void)
     int m = setContentH - setPageH;
     return m < 0 ? 0 : m;
 }
+/* the list rows: the sections that have cards left after the search */
+static void nav_rows(void)
+{
+    nNavRow = 0;
+    for (int i = 0; i < nSec; i++)
+        if (!sSec[i].hid)
+            sNavRow[nNavRow++] = i;
+}
+static int nav_row(int sec)
+{
+    for (int r = 0; r < nNavRow; r++)
+        if (sNavRow[r] == sec)
+            return r;
+    return -1;
+}
+/* the section under list y, -1 = none */
 static int nav_hit(int y)
 {
-    int i;
+    int r;
     if (y < SNAV_TOP)
         return -1;
-    i = (y - SNAV_TOP) / SNAV_ROW;
-    return i < nSec ? i : -1;
+    r = (y - SNAV_TOP) / SNAV_ROW;
+    return r < nNavRow ? sNavRow[r] : -1;
 }
 static void nav_sync(void)
 {
-    int a = 0, max = setpage_max();
-    if (sNavLock >= 0)
+    int a = -1, max = setpage_max();
+    if (sNavLock >= 0 && !sSec[sNavLock].hid)
         a = sNavLock;
-    else if (max > 0 && setScrollY >= max - 2)
-        a = nSec - 1; /* at the end: the last section, even when its header cannot reach the top */
+    else if (max > 0 && setScrollY >= max - 2 && nNavRow)
+        a = sNavRow[nNavRow - 1]; /* at the end: the last section, even when its header cannot reach the top */
     else
-        for (int i = 0; i < nSec; i++)
-            if (sSec[i].y <= setScrollY + 96)
-                a = i;
+        for (int r = 0; r < nNavRow; r++)
+            if (a < 0 || sSec[sNavRow[r]].y <= setScrollY + 96)
+                a = sNavRow[r];
     if (a != sNavAct && hSetNav)
     {
         sNavAct = a;
@@ -892,7 +941,7 @@ static void setpage_wheel(WPARAM w)
 static void nav_go(int i)
 {
     double y, d;
-    if (i < 0 || i >= nSec)
+    if (i < 0 || i >= nSec || sSec[i].hid)
         return;
     y = sSec[i].y - 20;
     d = fabs(y - setScrollY);
@@ -907,10 +956,24 @@ static void setpage_paint(HDC dc, const RECT *clip)
     GetClientRect(hSetPage, &cr);
     FillRect(dc, clip, hbrPanel);
     SetBkMode(dc, TRANSPARENT);
+    if (sQuery[0] && !nNavRow)
+    { /* the search found nothing */
+        RECT r = {SCARD_X + 2, 28, cr.right - 28, 120};
+        wchar_t t[200];
+        _snwprintf(t, 200, L"No settings match “%ls”.", sQuery);
+        t[199] = 0;
+        SelectObject(dc, sfSec);
+        SetTextColor(dc, cFg);
+        DrawTextW(dc, t, -1, &r, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        r.top += 40;
+        SelectObject(dc, hFontS);
+        SetTextColor(dc, cDim);
+        DrawTextW(dc, L"The search looks in the names, descriptions and tooltips of the settings. Esc clears it.", -1, &r, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+    }
     for (int i = 0; i < nSec; i++)
     {
         RECT r = {SCARD_X + 2, sSec[i].y - sy, cr.right - 28, sSec[i].y - sy + 30};
-        if (r.top > clip->bottom || r.bottom + 4 + sSec[i].dh < clip->top)
+        if (sSec[i].hid || r.top > clip->bottom || r.bottom + 4 + sSec[i].dh < clip->top)
             continue;
         SelectObject(dc, sfSec);
         SetTextColor(dc, cFg);
@@ -928,7 +991,7 @@ static void setpage_paint(HDC dc, const RECT *clip)
         SCard *c = &sCard[i];
         RECT r = c->rc, t = c->tr, d = c->dr;
         OffsetRect(&r, 0, -sy);
-        if (r.top > clip->bottom || r.bottom < clip->top)
+        if (c->hid || r.top > clip->bottom || r.bottom < clip->top)
             continue;
         OffsetRect(&t, 0, -sy);
         OffsetRect(&d, 0, -sy);
@@ -1009,7 +1072,7 @@ static LRESULT CALLBACK SetPageProc(HWND h, UINT m, WPARAM w, LPARAM l)
     { /* a click on a card with a switch flips it, as in Windows Settings */
         POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l) + setScrollY};
         for (int i = 0; i < nCard; i++)
-            if (sCard[i].tgl && PtInRect(&sCard[i].rc, p))
+            if (sCard[i].tgl && !sCard[i].hid && PtInRect(&sCard[i].rc, p))
             {
                 SetFocus(sCard[i].tgl);
                 SendMessageW(sCard[i].tgl, TG_FLIP, 0, 0);
@@ -1096,16 +1159,11 @@ static void nav_paint(HWND h, HDC dc)
     int focus = GetFocus() == h && !(SendMessageW(h, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
     GetClientRect(h, &cr);
     FillRect(dc, &cr, hbrPanel);
-    SetBkMode(dc, TRANSPARENT);
+    SetBkMode(dc, TRANSPARENT); /* the "Settings" title and the search box are above this window (SetProc) */
+    for (int row = 0; row < nNavRow; row++)
     {
-        RECT t = {24, 22, cr.right - 12, 64};
-        SelectObject(dc, sfNavT);
-        SetTextColor(dc, cFg);
-        DrawTextW(dc, L"Settings", -1, &t, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
-    }
-    for (int i = 0; i < nSec; i++)
-    {
-        RECT r = {12, SNAV_TOP + i * SNAV_ROW + 2, cr.right - 12, SNAV_TOP + (i + 1) * SNAV_ROW - 2}, ic, tx;
+        int i = sNavRow[row];
+        RECT r = {12, SNAV_TOP + row * SNAV_ROW + 2, cr.right - 12, SNAV_TOP + (row + 1) * SNAV_ROW - 2}, ic, tx;
         wchar_t g[2] = {(wchar_t)sSec[i].icon, 0};
         if (i == sNavAct)
             rrect(dc, &r, 8, sel, sel);
@@ -1131,7 +1189,7 @@ static void nav_paint(HWND h, HDC dc)
         SelectObject(dc, i == sNavAct ? hFontB : hFont);
         DrawTextW(dc, sSec[i].title, -1, &tx, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
-    if (nSec)
+    if (nav_row(sNavAct) >= 0)
     { /* the accent pill at the left edge of the highlighted row */
         RECT p = {12, (int)sNavPill - 8, 15, (int)sNavPill + 8};
         rrect(dc, &p, 3, cAccent, cAccent);
@@ -1164,8 +1222,15 @@ static LRESULT CALLBACK SetNavProc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     case WM_TIMER:
     { /* the pill eases to the highlighted row (time constant 40 ms) */
-        double now = qpc_ms(), dt = now - sNavPillT, target = SNAV_TOP + sNavAct * SNAV_ROW + SNAV_ROW / 2.0;
+        int row = nav_row(sNavAct);
+        double now = qpc_ms(), dt = now - sNavPillT, target = SNAV_TOP + row * SNAV_ROW + SNAV_ROW / 2.0;
         sNavPillT = now;
+        if (row < 0)
+        { /* nothing highlighted (the search found nothing) */
+            KillTimer(h, 1);
+            InvalidateRect(h, NULL, FALSE);
+            return 0;
+        }
         sNavPill += (target - sNavPill) * (1 - exp(-dt / 40.0));
         if (fabs(target - sNavPill) < 0.5)
         {
@@ -1208,10 +1273,10 @@ static LRESULT CALLBACK SetNavProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_GETDLGCODE:
         return DLGC_WANTARROWS;
     case WM_KEYDOWN:
-        if (w == VK_UP || w == VK_DOWN || w == VK_HOME || w == VK_END)
+        if ((w == VK_UP || w == VK_DOWN || w == VK_HOME || w == VK_END) && nNavRow)
         {
-            int i = w == VK_HOME ? 0 : w == VK_END ? nSec - 1 : sNavAct + (w == VK_UP ? -1 : 1);
-            nav_go(i < 0 ? 0 : i >= nSec ? nSec - 1 : i);
+            int r = w == VK_HOME ? 0 : w == VK_END ? nNavRow - 1 : nav_row(sNavAct) + (w == VK_UP ? -1 : 1);
+            nav_go(sNavRow[r < 0 ? 0 : r >= nNavRow ? nNavRow - 1 : r]);
             return 0;
         }
         break;
@@ -1252,11 +1317,151 @@ static void sbtn_draw(DRAWITEMSTRUCT *d)
     DrawTextW(dc, t, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 }
 
-static void cp_apply(void); /* copilot.h */
+/* ---------- search ----------
+   A card stays when every word typed occurs in its name, description, tooltip or key, or in its section's name and
+   subtitle (so "sampling" keeps the whole section). The page is laid out again with the cards left, in the same
+   order and spacing as when it was built; the list shows only the sections that still have cards. */
+static int scard_match(int ci, const char *q)
+{
+    const SItem *it = sCard[ci].it, *si = sSec[sCard[ci].sec].it;
+    const char *parts[8];
+    int fi = it && it->key[0] != '!' ? fidx(it->key) : -1, r;
+    SB h = {0};
+    parts[0] = si ? si->label : NULL, parts[1] = si ? si->desc : NULL;
+    parts[2] = it ? it->label : NULL, parts[3] = it ? it->desc : NULL, parts[4] = it ? it->tip : NULL;
+    parts[5] = it && it->key[0] != '!' ? it->key : NULL, parts[6] = fi >= 0 ? FIELDS[fi].label : NULL;
+    parts[7] = it && !strcmp(it->key, "!update") ? "version update github release" : NULL;
+    for (int i = 0; i < 8; i++)
+        if (parts[i])
+        {
+            sb_puts(&h, parts[i]);
+            sb_putc(&h, '\n');
+        }
+    r = tx_has_words(sbs(&h), q);
+    free(h.p);
+    return r;
+}
+static void setpage_filter(void)
+{
+    char *q = get_text(hSetSearch);
+    int y = 28, first = 1;
+    SCROLLINFO si;
+    GetWindowTextW(hSetSearch, sQuery, 128);
+    for (int i = 0; i < nCard; i++)
+        sCard[i].hid = !scard_match(i, q);
+    free(q);
+    /* positions: as in show_settings, without the cards left out */
+    for (int s = 0; s < nSec; s++)
+    {
+        int any = 0;
+        for (int i = 0; i < nCard; i++)
+            if (sCard[i].sec == s && !sCard[i].hid)
+                any = 1;
+        sSec[s].hid = !any;
+        if (!any)
+            continue;
+        if (!first)
+            y += 30;
+        first = 0;
+        sSec[s].y = y;
+        y += 32 + (sSec[s].desc ? sSec[s].dh + 4 : 0) + 8;
+        for (int i = 0; i < nCard; i++)
+        {
+            SCard *c = &sCard[i];
+            if (c->sec != s || c->hid)
+                continue;
+            c->dy = y - c->rc.top;
+            OffsetRect(&c->rc, 0, c->dy);
+            OffsetRect(&c->tr, 0, c->dy);
+            OffsetRect(&c->dr, 0, c->dy);
+            y += c->rc.bottom - c->rc.top + 6;
+        }
+    }
+    for (int i = 0; i < nCard; i++)
+        if (sCard[i].hid)
+            sCard[i].dy = 0;
+    setContentH = y + 28;
+    if (sScrAnim)
+        KillTimer(hSetPage, 1);
+    sScrAnim = 0;
+    setScrollY = 0; /* the controls are placed for the top of the page */
+    SendMessageW(hSetPage, WM_SETREDRAW, FALSE, 0);
+    for (int i = 0; i < nFr; i++)
+        if (sFr[i].card >= 0)
+            OffsetRect(&sFr[i].rc, 0, sCard[sFr[i].card].dy);
+    for (int i = 0; i < nCtl; i++)
+    {
+        SCtl *k = &sCtl[i];
+        int hid = k->card >= 0 && sCard[k->card].hid, fu = fidx("url");
+        if (k->card >= 0)
+            k->y += sCard[k->card].dy;
+        if ((k->h == hUrlEdit || k->h == hUrlCombo) && fu >= 0 && k->h != setCtl[fu])
+            hid = 1; /* the URL box of the other server type stays hidden */
+        SetWindowPos(k->h, NULL, k->x, k->y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | (hid ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
+    }
+    memset(&si, 0, sizeof si);
+    si.cbSize = sizeof si;
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL;
+    si.nMax = setContentH - 1;
+    si.nPage = (UINT)setPageH;
+    SetScrollInfo(hSetPage, SB_VERT, &si, TRUE);
+    SendMessageW(hSetPage, WM_SETREDRAW, TRUE, 0);
+    RedrawWindow(hSetPage, NULL, NULL, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    setpage_tips();
+    nav_rows();
+    sNavLock = -1;
+    nav_sync();
+    InvalidateRect(hSetNav, NULL, FALSE);
+}
+/* Enter in the search box: to the first control left on the page */
+static void setpage_first(void)
+{
+    for (int i = 0; i < nCtl; i++)
+        if (IsWindowVisible(sCtl[i].h) && IsWindowEnabled(sCtl[i].h) && (GetWindowLongW(sCtl[i].h, GWL_STYLE) & WS_TABSTOP))
+        {
+            SetFocus(sCtl[i].h);
+            return;
+        }
+}
+static void setsearch_paint(HDC dc)
+{
+    RECT t = {24, 22, SNAV_W - 12, 64}, fr = SSRCH_RC;
+    SetBkMode(dc, TRANSPARENT);
+    SelectObject(dc, sfNavT);
+    SetTextColor(dc, cFg);
+    DrawTextW(dc, L"Settings", -1, &t, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+    rrect(dc, &fr, 8, cSurf, cBorder);
+    if (GetFocus() == hSetSearch)
+    {
+        RECT b = {fr.left + 4, fr.bottom - 2, fr.right - 4, fr.bottom};
+        HBRUSH ab = CreateSolidBrush(cAccent);
+        FillRect(dc, &b, ab);
+        DeleteObject(ab);
+    }
+    if (sfIcon)
+    {
+        RECT ic = {fr.left + 8, fr.top, fr.left + 32, fr.bottom};
+        SelectObject(dc, sfIcon);
+        SetTextColor(dc, cDim);
+        DrawTextW(dc, L"\xE721", 1, &ic, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX); /* magnifier */
+    }
+}
+
+static void cp_apply(void);              /* copilot.h */
+static void upd_check_start(int manual); /* update.h */
+static const char *upd_cur(void);        /* update.h: this version, "4.3.0" */
 static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m)
     {
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        setsearch_paint(dc);
+        EndPaint(h, &ps);
+        return 0;
+    }
     case WM_MOUSEWHEEL: /* over the button row: the page scrolls */
         setpage_wheel(w);
         return 0;
@@ -1293,7 +1498,16 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         return TRUE;
     }
     case WM_COMMAND:
-        if (LOWORD(w) == IDC_PROVIDER)
+        if (LOWORD(w) == IDC_SETSEARCH)
+        {
+            if (HIWORD(w) == EN_CHANGE)
+                setpage_filter();
+            else if (HIWORD(w) == EN_SETFOCUS || HIWORD(w) == EN_KILLFOCUS)
+                InvalidateRect(h, &SSRCH_RC, FALSE); /* the accent line under the focused box */
+        }
+        else if (LOWORD(w) == IDC_UPDCHECK)
+            upd_check_start(1);
+        else if (LOWORD(w) == IDC_PROVIDER)
         {
             if (HIWORD(w) == CBN_SELCHANGE)
                 url_show((int)SendMessageW((HWND)l, CB_GETCURSEL, 0, 0) == 1);
@@ -1474,7 +1688,8 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         hUrlEdit = hUrlCombo = NULL;
         SecureZeroMemory(s_keys, sizeof s_keys); /* Cancel: the typed keys go */
         s_keyurl[0] = 0;
-        hSetPage = hSetNav = hSetTip = NULL;
+        hSetPage = hSetNav = hSetTip = hSetSearch = NULL;
+        sQuery[0] = 0;
         for (int i = 0; i < nCard; i++)
         {
             free(sCard[i].title);
@@ -1485,7 +1700,7 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             free(sSec[i].title);
             free(sSec[i].desc);
         }
-        nCard = nSec = nFr = 0;
+        nCard = nSec = nFr = nCtl = nNavRow = 0;
         sScrAnim = 0;
         setDone = 1;
         return 0;
@@ -1515,6 +1730,8 @@ static int set_ctl_w(const SItem *it, const Field *f)
         return 150;
     if (!strcmp(it->key, "!mcp"))
         return 130 + 8 + 96;
+    if (!strcmp(it->key, "!update"))
+        return 130;
     if (!strcmp(it->key, "sys"))
         return 220 + 8 + 70 + 8 + 76; /* profile picker, Save, Delete */
     if (f->kind == 3)
@@ -1530,6 +1747,21 @@ static int set_ctl_w(const SItem *it, const Field *f)
     return 300;
 }
 static void set_font(HWND c) { SendMessageW(c, WM_SETFONT, (WPARAM)hFont, FALSE); }
+/* a control of the card being built (nCard - 1), where it is on the page: the search moves and hides it */
+static HWND sctl_add(HWND c)
+{
+    RECT r;
+    if (!c || nCtl >= S_MAXCTL)
+        return c;
+    GetWindowRect(c, &r);
+    MapWindowPoints(NULL, hSetPage, (POINT *)&r, 2);
+    sCtl[nCtl].h = c;
+    sCtl[nCtl].card = nCard - 1;
+    sCtl[nCtl].x = r.left;
+    sCtl[nCtl].y = r.top + setScrollY;
+    nCtl++;
+    return c;
+}
 /* an edit box without a border inside a painted rounded field */
 static HWND set_field(HWND pg, int x, int y, int w, int h, const wchar_t *text, int multi, int id)
 {
@@ -1542,9 +1774,10 @@ static HWND set_field(HWND pg, int x, int y, int w, int h, const wchar_t *text, 
     if (nFr < S_MAXFR)
     {
         SetRect(&sFr[nFr].rc, x, y, x + w, y + h);
+        sFr[nFr].card = nCard - 1;
         sFr[nFr++].ed = e;
     }
-    return e;
+    return sctl_add(e);
 }
 static HWND set_combo(HWND pg, int x, int ymid, int w, DWORD kind, int id)
 { /* a combo box centred on ymid (its height comes from the font) */
@@ -1555,13 +1788,13 @@ static HWND set_combo(HWND pg, int x, int ymid, int w, DWORD kind, int id)
     SetWindowSubclass(c, SetComboSub, 7, 0);
     GetWindowRect(c, &r);
     SetWindowPos(c, NULL, x, ymid - (r.bottom - r.top) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    return c;
+    return sctl_add(c);
 }
 static HWND set_btn(HWND pg, const wchar_t *t, int id, int x, int y, int w, int h)
 {
     HWND b = mkbtn(pg, t, id);
     MoveWindow(b, x, y, w, h, FALSE);
-    return b;
+    return sctl_add(b);
 }
 static void show_settings(void)
 {
@@ -1645,12 +1878,19 @@ static void show_settings(void)
         x = mi.rcWork.left;
     hSet = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LCSet", L"Settings", st | WS_CLIPCHILDREN, x, yw, wr.right - wr.left, wr.bottom - wr.top, hMain, NULL, GetModuleHandleW(NULL), NULL);
     apply_frame(hSet);
-    hSetNav = CreateWindowExW(0, L"LCSetNav", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, SNAV_W, CH, hSet, NULL, GetModuleHandleW(NULL), NULL);
+    /* the search box first: Tab order = creation order (search, list, page, OK, Cancel) */
+    hSetSearch = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, SSRCH_RC.left + 34, SSRCH_RC.top + 8,
+                                 SSRCH_RC.right - 8 - (SSRCH_RC.left + 34), 20, hSet, (HMENU)(INT_PTR)IDC_SETSEARCH, GetModuleHandleW(NULL), NULL);
+    set_font(hSetSearch);
+    SendMessageW(hSetSearch, EM_SETCUEBANNER, TRUE, (LPARAM)L"Search settings");
+    SendMessageW(hSetSearch, EM_SETLIMITTEXT, 120, 0);
+    hSetNav = CreateWindowExW(0, L"LCSetNav", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, SNAV_Y0, SNAV_W, CH - SNAV_Y0, hSet, NULL, GetModuleHandleW(NULL), NULL);
     HWND pg = hSetPage = CreateWindowExW(WS_EX_CONTROLPARENT, L"LCSetPage", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_VSCROLL,
                                          SNAV_W, 0, SPAGE_W, setPageH, hSet, NULL, GetModuleHandleW(NULL), NULL);
     if (G.dark)
         SetWindowTheme(pg, L"DarkMode_Explorer", NULL);
-    nCard = nSec = nFr = 0;
+    nCard = nSec = nFr = nCtl = 0;
+    sQuery[0] = 0;
     memset(setCtl, 0, sizeof setCtl);
     /* tooltips: hover a card or its control for the full explanation */
     HWND tt = hSetTip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
@@ -1680,6 +1920,8 @@ static void show_settings(void)
             s->title = w_from(it->label);
             s->desc = it->desc ? w_from(it->desc) : NULL;
             s->icon = it->icon;
+            s->it = it;
+            s->hid = 0;
             s->dh = 0;
             y += 32;
             if (s->desc)
@@ -1704,7 +1946,16 @@ static void show_settings(void)
         SCard *c = &sCard[nCard];
         memset(c, 0, sizeof *c);
         c->title = w_from(it->label ? it->label : f->label);
-        c->desc = it->desc ? w_from(it->desc) : NULL;
+        c->it = it;
+        c->sec = nSec - 1;
+        if (!strcmp(it->key, "!update"))
+        { /* says which version this is */
+            char d[200];
+            snprintf(d, sizeof d, "You have %s. Updates come from the LlamaC releases on GitHub.", upd_cur());
+            c->desc = w_from(d);
+        }
+        else
+            c->desc = it->desc ? w_from(it->desc) : NULL;
         if (c->desc)
         {
             RECT q = {0, 0, textw, 0};
@@ -1740,6 +1991,8 @@ static void show_settings(void)
                 tip_add(tt, set_btn(pg, L"Reset", IDC_RESET, rx, mid - 16, 100, 32), it->tip);
             else if (!strcmp(it->key, "!tools"))
                 tip_add(tt, set_btn(pg, L"Choose tools...", IDC_TOOLSDLG, rx, mid - 16, 150, 32), it->tip);
+            else if (!strcmp(it->key, "!update"))
+                tip_add(tt, set_btn(pg, L"Check now", IDC_UPDCHECK, rx, mid - 16, 130, 32), it->tip);
             else if (!strcmp(it->key, "!mcp"))
             {
                 tip_add(tt, set_btn(pg, L"Edit servers...", IDC_MCPEDIT, rx, mid - 16, 130, 32), "Edit the MCP server list (data\\mcp.json): local programs (stdio) or HTTP servers whose tools the model can call.");
@@ -1750,7 +2003,7 @@ static void show_settings(void)
         }
         if (f->kind == 3)
         {
-            setCtl[fi] = c->tgl = CreateWindowExW(0, L"LCToggle", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, rx, mid - TGH / 2, TGW, TGH, pg, NULL, NULL, NULL);
+            setCtl[fi] = c->tgl = sctl_add(CreateWindowExW(0, L"LCToggle", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, rx, mid - TGH / 2, TGW, TGH, pg, NULL, NULL, NULL));
             SendMessageW(setCtl[fi], BM_SETCHECK, *(int *)((char *)&G + f->off) ? BST_CHECKED : BST_UNCHECKED, 0);
             tip_add(tt, setCtl[fi], it->tip);
             y += ch + 6;
@@ -1864,6 +2117,7 @@ static void show_settings(void)
     mkbtn(hSet, L"Cancel", IDCANCEL);
     MoveWindow(GetDlgItem(hSet, IDOK), CW - 220, setPageH + (SBAR_H - 34) / 2, 96, 34, TRUE);
     MoveWindow(GetDlgItem(hSet, IDCANCEL), CW - 116, setPageH + (SBAR_H - 34) / 2, 96, 34, TRUE);
+    nav_rows();
     sNavAct = 0;
     sNavHot = sNavLock = -1;
     sNavPill = SNAV_TOP + SNAV_ROW / 2.0;
@@ -1875,6 +2129,25 @@ static void show_settings(void)
     HWND lastFocus = GetFocus();
     while (!setDone && GetMessageW(&msg, NULL, 0, 0) > 0)
     {
+        if (msg.message == WM_KEYDOWN && (msg.hwnd == hSet || IsChild(hSet, msg.hwnd)))
+        {
+            if (msg.wParam == 'F' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0)
+            { /* Ctrl+F: to the search box */
+                SetFocus(hSetSearch);
+                SendMessageW(hSetSearch, EM_SETSEL, 0, -1);
+                continue;
+            }
+            if (msg.hwnd == hSetSearch && msg.wParam == VK_ESCAPE && GetWindowTextLengthW(hSetSearch) > 0)
+            { /* Esc clears the search first; the next one closes the dialog */
+                SetWindowTextW(hSetSearch, L"");
+                continue;
+            }
+            if (msg.hwnd == hSetSearch && msg.wParam == VK_RETURN)
+            { /* not OK: to the first setting found */
+                setpage_first();
+                continue;
+            }
+        }
         if (!IsDialogMessageW(hSet, &msg))
         {
             TranslateMessage(&msg);

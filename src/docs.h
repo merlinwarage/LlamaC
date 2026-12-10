@@ -9,8 +9,9 @@
 /* ======================= ZIP (DOCX / XLSX containers) ======================= */
 static unsigned zr16(const unsigned char *p) { return p[0] | (p[1] << 8); }
 static unsigned zr32(const unsigned char *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((unsigned)p[3] << 24); }
-/* the uncompressed content of one entry, NULL when missing or unsupported (caller frees) */
-static char *zip_get(const unsigned char *z, size_t n, const char *name)
+/* the uncompressed content of one entry, NULL when missing or unsupported (caller frees); len / crc / usz (each
+   optional) receive the bytes produced and the entry's stored CRC-32 and size, for binary entries (update.h) */
+static char *zip_get_n(const unsigned char *z, size_t n, const char *name, size_t *len, unsigned *crc, unsigned *usize)
 {
     size_t e = n >= 22 ? n - 22 : 0, stop = n > 65557 ? n - 65557 : 0, cd;
     unsigned cnt;
@@ -43,12 +44,19 @@ static char *zip_get(const unsigned char *z, size_t n, const char *name)
                 inflate_raw(z + d, csz, &o, usz && usz < DOC_MAX_OUT * 16 ? usz : DOC_MAX_OUT * 16); /* usz is untrusted */
             else
                 return NULL;
+            if (len)
+                *len = o.n;
+            if (crc)
+                *crc = zr32(z + cd + 16);
+            if (usize)
+                *usize = usz;
             return o.p ? o.p : xstrdup("");
         }
         cd += 46 + nl + xl + cl;
     }
     return NULL;
 }
+static char *zip_get(const unsigned char *z, size_t n, const char *name) { return zip_get_n(z, n, name, NULL, NULL, NULL); }
 
 /* ======================= XML helpers ======================= */
 /* appends s[0..n) with XML entities decoded */

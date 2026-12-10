@@ -25,6 +25,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
     - [Quick start](#quick-start)
     - [OpenAI-compatible APIs (OpenAI, Gemini, Claude)](#openai-compatible-apis-openai-gemini-claude)
     - [Settings](#settings)
+    - [Updates](#updates)
     - [Copilot mode](#copilot-mode)
     - [Tools: file access and MCP](#tools-file-access-and-mcp)
         - [Date and time](#date-and-time)
@@ -99,6 +100,8 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
 - **Advanced:** Jinja `chat_template_kwargs`, `reasoning_format`, extra request JSON, and a **Jinja template viewer** (`POST /apply-template`).
 - **KV cache per chat.** With llama-server's `--slot-save-path`, switching back to a long chat restores its cache instead of processing it again.
 - **Dark and light themes** with a Windows 11 style frame (DWM).
+- **Searchable settings.** Type in the search box above the section list (`Ctrl+F`) and only the settings whose name, description or tooltip match stay on the page.
+- **Updates from GitHub.** At start LlamaC checks for a newer release in the background; **Update** downloads it, checks its SHA-256 and replaces only `llamac.exe` and `README.md`.
 - **Portable.** Data is stored in a `data\\` folder next to the exe. If that isn't writable, it falls back to `%APPDATA%\\llamac`, then `%TEMP%\\llamac`.
 
 ## Quick start
@@ -163,11 +166,25 @@ Use a cloud API only for content you are allowed to share with that provider.
 
 **Connection** has the **Server type** (llama-server or OpenAI-compatible API), the server URL, the API key (stored encrypted for your Windows account) and the **Model**, which is normally picked from the list in the main window.
 
-Settings is one scrolling page of sections: **Connection**, **Prompt & profiles**, **Sampling**, **Request & template**, **Context & compression**, **Knowledge folder**, **Tools & memory**, **LlamaC Loop**, **Display** and **Copilot**. The list on the left highlights the section in view; click one to glide there (Up / Down / Home / End work when the list has the focus). Each setting is a card with a short description; hover the card or its control for the full explanation of what it does and what an empty value or `0` means. On/off settings are switches, and a click anywhere on the card flips them. Folder fields (root folder, KV slot folder, knowledge folder) have a **Browse...** button that opens a folder picker. Nothing is applied until **OK**.
+Settings is one scrolling page of sections: **Connection**, **Prompt & profiles**, **Sampling**, **Request & template**, **Context & compression**, **Knowledge folder**, **Tools & memory**, **LlamaC Loop**, **Display**, **Copilot** and **Updates**. The list on the left highlights the section in view; click one to glide there (Up / Down / Home / End work when the list has the focus). Each setting is a card with a short description; hover the card or its control for the full explanation of what it does and what an empty value or `0` means. On/off settings are switches, and a click anywhere on the card flips them. Folder fields (root folder, KV slot folder, knowledge folder) have a **Browse...** button that opens a folder picker. Nothing is applied until **OK**.
+
+**Search**: the box above the section list (`Ctrl+F` anywhere in Settings) filters the page as you type. A setting stays when every word you type occurs in its name, description, tooltip or settings-file key, or in the name of its section (so `sampling` keeps the whole Sampling section). The list then shows only the sections that still have settings. `Enter` moves to the first setting found, `Esc` clears the search (a second `Esc` closes Settings).
 
 Sampling fields left empty are not sent, so llama-server's own values apply. The grey hint in each box shows the server value. **Reset** (at the end of Sampling) clears all sampling overrides.
 
 The **System prompt** can hold up to 4095 bytes (accented characters take 2 bytes). **Save** and **Delete** next to the name box keep named **profiles** in `data\prompts.json`. A profile stores the prompt together with the reminder, tool set, the built-in tools switched off, temperature, top-k, top-p, min-p, think budget and template kwargs. To change the prompt limit, edit the size of `sys` in `src/config.h` and rebuild. Model names of any length are supported.
+
+## Updates
+
+With **Check for updates at start** on (Settings > Updates, on by default), LlamaC asks GitHub for the latest release of [merlinwarage/LlamaC](https://github.com/merlinwarage/LlamaC/releases) in the background. Only a generic `LlamaC/<version>` user agent is sent; the request goes through the Windows proxy settings. When the release is newer, an **Update** button appears at the top of the main window and the status line says so. **Check now** asks at once and also tells you when you already have the latest version.
+
+The update dialog shows what is new and offers:
+
+- **Update now**: downloads the release's Windows zip, checks its size and the SHA-256 checksum GitHub lists for it, and takes **only `llamac.exe` and `README.md`** out of it. The running `llamac.exe` is renamed to `llamac.exe.old`, the new one put in its place, `README.md` next to it replaced, and LlamaC restarts. The new LlamaC waits until the old one has saved your chats and settings, then deletes `llamac.exe.old`. The `data` folder, your chats, settings, prompts and MCP list are never touched (the sample `data` folder in the zip is not used).
+- **Open the release page**, to download it yourself.
+- **Skip this version**: no reminder at start until a newer one comes out (**Check now** still offers it).
+
+If the program folder is write-protected (for example under `C:\Program Files`), the update stops before downloading and offers the release page; nothing is changed. If a download or check fails, nothing is changed either. The title bar says `updated from <old> to <new>` after the restart.
 
 ## Copilot mode
 
@@ -488,6 +505,7 @@ Then rebuild.
 | `Shift+F10`                   | Menu for the selected chat in the list (right-click works too)                                                  |
 | `Ctrl+Shift+Space` (default)  | Copilot mode: show / hide the floating panel (set under Settings)                                               |
 | `Esc` in the copilot panel    | Hide the panel                                                                                                  |
+| `Ctrl+F` in Settings          | Search settings (`Enter`: first match, `Esc`: clear the search)                                                 |
 
 ## Project layout
 
@@ -539,12 +557,14 @@ src/
   tools_dlg.h       Built-in tools dialog (shared check-list window)
   skills.h          Agent Skills: discovery, use_skill tool, Skills dialog, /name
   kb_ui.h           knowledge folder: indexing thread, text cache, passages attached on send
-  settings_ui.h     settings dialog and profiles
+  settings_ui.h     settings dialog, its search, and profiles
   copilot.h         copilot mode: tray icon, global hotkey, floating panel
+  update.h          app update: check at start, download, swap llamac.exe, restart
   conv_ui.h         chat list mouse and keys, selecting several chats, deleting, list menu
   main_window.h     window procedure, layout, context gauge, WinMain
   compact.h         chat compression (tool-result stubs, streaming summary)
   loop.h            LlamaC Loop, portable: handoff note, plan / files / commands from the tool log
+  update_core.h     app update, portable: version compare, release JSON, SHA-256, zip checks
   loop_ui.h         LlamaC Loop: handoff trigger, new session, plan nudges
   ctxview.h         "What is in the context" window
   checkpoint.h      file checkpoints for rewinding a chat
@@ -556,10 +576,11 @@ tests/
   skills_tests.c    SKILL.md front matter
   kb_tests.c        knowledge folder: folding, chunking, search, follow-ups (optional timing run over files)
   loop_tests.c      LlamaC Loop: what is carried over, plan, note round trip, copied ranges, chat file fields
+  update_tests.c    app update: versions, release JSON, SHA-256, CRC-32, zip and program checks
   make_doc_fixtures.py  writes the test documents (Python standard library only)
 ```
 
-The portable modules (`util`, `json`, `config`, `chat_tree`, `regex`, `textops`, `inflate`, `docs`, `kb`, `tools_core`, `request`, `chat_io`) use no Windows APIs. The tests build with `cl /nologo /W3 /utf-8 tests\textops_tests.c` (likewise `request_tests.c`, `docs_tests.c`, `skills_tests.c` and `kb_tests.c`) and need no Windows UI. `kb_tests.exe file...` also times a search over the given files. `docs_tests` needs `python tests\make_doc_fixtures.py <folder>` first. It also checks `<folder>\browser.pdf` if present, a page printed with `msedge --headless --print-to-pdf`.
+The portable modules (`util`, `json`, `config`, `chat_tree`, `regex`, `textops`, `inflate`, `docs`, `kb`, `tools_core`, `request`, `chat_io`, `loop`, `update_core`) use no Windows APIs. The tests build with `cl /nologo /W3 /utf-8 tests\textops_tests.c` (likewise `request_tests.c`, `docs_tests.c`, `skills_tests.c`, `kb_tests.c`, `loop_tests.c` and `update_tests.c`) and need no Windows UI. `kb_tests.exe file...` also times a search over the given files. `docs_tests` needs `python tests\make_doc_fixtures.py <folder>` first. It also checks `<folder>\browser.pdf` if present, a page printed with `msedge --headless --print-to-pdf`.
 
 For developers: building with `/DLLAMAC_TOOLTEST` adds `llamac.exe --tool <name> <args.json> <out.txt>`. It runs one built-in tool with the saved settings, without approval dialogs, and writes the result to a file. Release builds do not contain it.
 
@@ -598,6 +619,7 @@ Token counts come from the `usage` chunk at the end of the stream, instead of ll
 - With a **KV slot folder** set, llamac deletes files in that folder, but only ones named `llamac-*.bin`.
 - File checkpoints (`data\checkpoints\`) keep earlier versions of changed files. Delete a chat to remove its checkpoints.
 - With a **knowledge folder**, passages of its documents are sent to the server with your messages and saved in the chat files, and their extracted text is cached in `data\kb\`. Choose a folder whose contents may go to that server.
+- The update check contacts `api.github.com` at every start unless **Check for updates at start** is off. An update is checked against the SHA-256 that GitHub lists for the file, over HTTPS; the exe is not code-signed, so this trusts GitHub and the repository owner.
 - With **Server type** set to a cloud API, everything in a chat leaves your computer: messages, attachments, knowledge passages, file contents read by tools, tool results and screenshots. The API key is stored encrypted with Windows DPAPI for your account, but it is shown in plain text in the Settings dialog.
 
 ## Limitations

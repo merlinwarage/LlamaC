@@ -99,7 +99,10 @@ enum
     IDC_PROVIDER,  /* 155: Settings, Server type combo (swaps the Server URL box for the API list) */
     IDC_URLEDIT,   /* 156: Settings, Server URL of llama-server */
     IDC_URLCOMBO,  /* 157: Settings, Server URL list of OpenAI-compatible APIs */
-    IDC_CP_FLOAT   /* 158: main window header, "Copilot": back to the floating panel (only in copilot mode) */
+    IDC_CP_FLOAT,  /* 158: main window header, "Copilot": back to the floating panel (only in copilot mode) */
+    IDC_UPDATE,    /* 159: main window header, "Update": shown when a newer release was found (update.h) */
+    IDC_UPDCHECK,  /* 160: Settings, Updates > Check now */
+    IDC_SETSEARCH  /* 161: Settings, the search box above the section list */
 };
 #define WM_APP_MSG (WM_APP + 1)
 #define WM_APP_INIT (WM_APP + 2)
@@ -107,6 +110,7 @@ enum
 #define WM_APP_TRAY (WM_APP + 4) /* tray icon callback (copilot mode) */
 #define WM_APP_MODELS (WM_APP + 6) /* model list / props fetched: lParam = ModelsJob (malloc'd), http.h */
 #define WM_APP_KB (WM_APP + 5)   /* knowledge folder scan: lParam = status text (malloc'd), kb_ui.h */
+#define WM_APP_UPDATE (WM_APP + 7) /* update.h: wParam 0 = check done (UpdJob), 1 = download done (UpdDl); malloc'd */
 
 typedef struct
 {

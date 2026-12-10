@@ -260,8 +260,22 @@ static void t_compare(void)
     free(r);
 }
 
+static void t_has_words(void)
+{
+    const char *h = "Temperature Randomness. Lower = focused and repeatable top_k";
+    CHECK(tx_has_words(h, ""));
+    CHECK(tx_has_words(h, "   "));
+    CHECK(tx_has_words(h, "temp"));
+    CHECK(tx_has_words(h, "REPEAT  focus"));
+    CHECK(tx_has_words(h, "top_k"));
+    CHECK(!tx_has_words(h, "temp hotkey"));
+    CHECK(!tx_has_words(h, "temperatures"));
+    CHECK(!tx_has_words("", "a"));
+}
+
 int main(void)
 {
+    t_has_words();
     t_compare();
     t_symbols();
     t_ws_replace();

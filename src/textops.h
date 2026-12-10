@@ -1094,4 +1094,32 @@ static int tx_sym_line(Rx *rx, const char *s, size_t n)
     return 0;
 }
 
+/* Settings search: 1 when every word of q (split at blanks) occurs in hay, ASCII case ignored; an empty q matches */
+static int tx_has_words(const char *hay, const char *q)
+{
+    while (q && *q)
+    {
+        size_t n = 0, hl;
+        int found = 0;
+        while (*q == ' ' || *q == '\t')
+            q++;
+        while (q[n] && q[n] != ' ' && q[n] != '\t')
+            n++;
+        if (!n)
+            break;
+        hl = strlen(hay);
+        for (size_t i = 0; i + n <= hl && !found; i++)
+        {
+            size_t k = 0;
+            while (k < n && tolower((unsigned char)hay[i + k]) == tolower((unsigned char)q[k]))
+                k++;
+            found = k == n;
+        }
+        if (!found)
+            return 0;
+        q += n;
+    }
+    return 1;
+}
+
 #endif /* LLAMAC_TEXTOPS_H */

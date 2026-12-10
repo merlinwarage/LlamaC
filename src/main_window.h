@@ -123,12 +123,16 @@ static void layout(void)
     }
     SetRect(&rcHead, x0, 0, W, 60);
     {
-        const int ids[] = {IDC_REFRESH, IDC_SET, IDC_TEMPLATE, IDC_IMP, IDC_EXP, IDC_CP_FLOAT};
-        const int wd[] = {38, 88, 84, 76, 76, 84};
-        int x = W - 14, nh = G.copilot ? 6 : 5; /* Copilot: back to the floating panel, only in copilot mode */
+        const int ids[] = {IDC_REFRESH, IDC_SET, IDC_TEMPLATE, IDC_IMP, IDC_EXP, IDC_CP_FLOAT, IDC_UPDATE};
+        const int wd[] = {38, 88, 84, 76, 76, 84, 80};
+        int x = W - 14;
+        /* Copilot: back to the floating panel, only in copilot mode; Update: only when a newer release was found */
         ShowWindow(B(IDC_CP_FLOAT), G.copilot ? SW_SHOW : SW_HIDE);
-        for (int i = 0; i < nh; i++)
+        ShowWindow(B(IDC_UPDATE), g_upd_have ? SW_SHOW : SW_HIDE);
+        for (int i = 0; i < 7; i++)
         {
+            if ((ids[i] == IDC_CP_FLOAT && !G.copilot) || (ids[i] == IDC_UPDATE && !g_upd_have))
+                continue;
             x -= wd[i];
             MoveWindow(B(ids[i]), x, 12, wd[i], 36, TRUE);
             x -= 6;
@@ -345,6 +349,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         mkbtn(h, L"Import", IDC_IMP);
         mkbtn(h, L"Template", IDC_TEMPLATE);
         main_tip(mkbtn(h, L"Copilot", IDC_CP_FLOAT), "Back to the floating copilot panel (the hotkey does the same)");
+        main_tip(mkbtn(h, L"Update", IDC_UPDATE), "A newer LlamaC is available: see what is new and update (replaces llamac.exe and README.md, then restarts)");
+        ShowWindow(B(IDC_UPDATE), SW_HIDE);
         mkbtn(h, L"Settings", IDC_SET);
         mkbtn(h, L"\u21BB", IDC_REFRESH);
         mkbtn(h, L"Regenerate", IDC_REGEN);
@@ -400,8 +406,12 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         set_theme();
         PostMessageW(h, WM_APP_INIT, 0, 0);
         {
-            wchar_t t[MAX_PATH + 40];
-            _snwprintf(t, MAX_PATH + 40, L"LlamaC  -  data: %ls", dataDir);
+            wchar_t t[MAX_PATH + 100];
+            if (g_upd_from[0]) /* after an update the status line is soon overwritten: the title keeps it */
+                _snwprintf(t, MAX_PATH + 100, L"LlamaC  -  updated from %hs to %ls  -  data: %ls", g_upd_from, LLAMAC_VERSION, dataDir);
+            else
+                _snwprintf(t, MAX_PATH + 100, L"LlamaC  -  data: %ls", dataDir);
+            t[MAX_PATH + 99] = 0;
             SetWindowTextW(h, t);
         }
         return 0;
@@ -413,8 +423,12 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         set_status((const char *)l);
         free((void *)l);
         return 0;
+    case WM_APP_UPDATE:
+        upd_msg(w, l);
+        return 0;
     case WM_APP_MODELS:
         models_done((ModelsJob *)l);
+        upd_after_models(); /* "Updated from ..." once after an update */
         think_btn_update(); /* the levels the model offers may have changed */
         return 0;
     case WM_APP_INIT:
@@ -431,6 +445,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         select_conv(convs[0]);
         refresh_models();
         kb_scan_async(); /* knowledge folder: index in the background */
+        upd_init();      /* newer release on GitHub? (background, setting updcheck) */
         SetFocus(hInput);
         cp_apply(); /* copilot mode: tray icon and hotkey */
         if (G.copilot)
@@ -619,6 +634,9 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             break;
         case IDC_SET:
             show_settings();
+            break;
+        case IDC_UPDATE:
+            upd_dialog();
             break;
         case IDC_CP_FLOAT:
             if (G.copilot)
@@ -1182,6 +1200,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show)
     (void)hp;
     (void)cl;
     LoadLibraryW(L"Msftedit.dll");
+    upd_startup_args(); /* after an update: wait for the old process, remove llamac.exe.old */
     cfg_defaults(&G);
     init_data_dir();
     load_all();
