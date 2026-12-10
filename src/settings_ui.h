@@ -316,98 +316,232 @@ static int pick_folder(HWND owner, const wchar_t *title, wchar_t *path, size_t c
     return ok;
 }
 
-/* ---------- dialog layout: two columns of sections; '#' = section header, '!mcp' = MCP buttons,
-   half = two fields side by side. Fields not listed here are not shown. ---------- */
+/* ---------- dialog layout ----------
+   One scrolling page of sections; the list on the left names them, highlights the one in view and glides to the one
+   clicked. Each setting is a card: title and a short description on the left, the control on the right, or under
+   the text for wide values (URLs, folders, JSON, the system prompt). The full explanation stays in the tooltip of the
+   card and of its control. '#' = section (label, desc = subtitle, icon = Segoe Fluent Icons / MDL2 glyph), '!' = an
+   action card with buttons. Fields not listed here get no control and OK keeps their value. */
 typedef struct
 {
-    const char *key, *label, *tip;
-    int half;
+    const char *key, *label, *desc, *tip;
+    unsigned icon;
 } SItem;
-static const SItem SLAY_L[] = {
-    {"#", "Connection", NULL, 0},
-    {"provider", NULL, "llama-server: everything works (context size from /props, KV cache per chat, token shading, Template, reasoning settings). "
-                       "OpenAI-compatible API: OpenAI, Gemini, Claude, vLLM, LM Studio and others - only standard request fields are sent, the llama-server features are off; set Context limit below for compression. "
-                       "A cloud API receives everything in the chat: attachments, file tool results, knowledge passages. Do not use it for data that must not leave the company.", 0},
-    {"url", NULL, "llama-server: its address, e.g. http://127.0.0.1:8080 (models from /v1/models, context size and sampling defaults from /props). "
-                  "OpenAI-compatible API: the base URL including the version path, as in the provider's docs: https://api.openai.com/v1, https://generativelanguage.googleapis.com/v1beta/openai, https://api.anthropic.com/v1 (requests go to <URL>/chat/completions, the model list to <URL>/models). In that mode the box lists API addresses: pick one or type another; the one saved with OK moves to the top (the list is the urls= line in settings.v2.txt).", 0},
-    {"key", NULL, "Sent as 'Authorization: Bearer <key>'. llama-server: only when started with --api-key. Cloud APIs: the API key from the provider's console. "
-                "A key is kept per Server URL: picking another URL (or switching Server type) shows that URL's key, or an empty box. Stored encrypted for your Windows account.", 0},
-    {"model", NULL, "Model name sent with each request. Normally chosen in the list at the top of the main window; type one here when the server does not list its models (the name from the provider's docs, e.g. gpt-4.1 or claude-opus-5-5).", 0},
-    {"#", "Chat template & profiles", NULL, 0},
-    {"sys", NULL, "Sent as the system message at the start of every request. Save / Delete keep named profiles in data\\prompts.json: the prompt together with the reminder, tool set, temperature, top-k/p, min-p, reasoning budget and template kwargs.", 0},
-    {"remind", "Reminder", "A few words added to the end of your latest message when it is sent (not stored, not shown), e.g. 'Answer in Hungarian. Keep it short.' Small models follow instructions at the end of the context better than ones at the start. Costs a few tokens; the prompt cache stays valid.", 0},
-    {"toolset", "Tool set", "Which tools the model gets; the Tools button in the input box switches it too. All: every tool. Coding: files, search, edit, shell, plan, research. Research: read-only files, summaries, research, memory. Writing: read and write documents, no shell. Chat: date, memory, guides and MCP. None: no tools at all (needed for token confidence shading). Smaller sets mean fewer tool definitions (often 1-3k tokens less per request) and fewer wrong tool choices. Tools unticked in the Tools list stay off in every set; MCP tools are in every set but None.", 0},
-    {"kwargs", "Template kwargs", "JSON object passed to the server's Jinja chat template as chat_template_kwargs, e.g. {\"enable_thinking\": false}. Ignored unless it is a valid JSON object. Also sent with the compression summary request.", 0},
-    {"rfmt", "Reasoning format", "Sent as reasoning_format: auto, none or deepseek. Empty = server setting. Decides whether the model's thinking arrives separately (shown as a Thinking block) or inline in the answer.", 0},
-    {"stop", "Stop strings", "Generation stops when one of these appears. Separate several with |, e.g.  </answer>|###", 0},
-    {"custom", "Extra request JSON", "Extra fields added to every chat request, written as a JSON object, e.g. {\"n_probs\": 0}. For server options that have no setting here.", 0},
-    {"#", "Context & compression", NULL, 0},
-    {"ctxlimit", "Context limit", "Context size in tokens that compression and fitting work with. 0 = the server's n_ctx (from /props). Set it lower to compress earlier.", 0},
-    {"autocompact", NULL, "When the conversation nears the context limit: first old tool results are shortened (instant), and only if that is not enough the model summarizes the older messages. The originals stay in the previous branch (<).", 0},
-    {"compactpct", "Compress at %", "Start compressing when the prompt reaches this % of the context limit (30-95). 0 = auto: keeps max(15%, 4096 tokens) free for the reply.", 0},
-    {"precompact", NULL, "After a reply, when the context is above 85% of the compression point, compress while you read instead of when you send. Sending a message that still fits cancels it.", 0},
-    {"sumbud", "Summary budget", "Most tokens a reasoning model may think before writing the compression summary (reasoning_budget_tokens; needs a recent llama-server). Makes compression much faster. 0 = no limit.", 0},
-    {"budget", NULL, "If a request would not fit, old tool results are shortened, large ones clipped and, as a last resort, early messages left out of that request - instead of a server error. Nothing is deleted from the chat.", 0},
-    {"kvslot", NULL, "Saves the server's KV cache when you switch chats and restores it when you come back, so a long chat is not processed again (seconds instead of minutes). Start llama-server with --slot-save-path <folder>. Uses slot 0.", 0},
-    {"kvdir", "KV slot folder", "Optional: the server's --slot-save-path folder when llama-server runs on this PC: a full path such as I:\\AI\\llama-server\\slot-save, or one relative to the folder of llamac.exe such as llama-server\\slot-save. Then a chat's file is checked before restoring, deleted with the chat, and old files are removed above the limit. Only llamac-*.bin files are deleted.", 0},
-    {"kvmax", "KV folder limit (GB)", "Most space the saved KV caches (llamac-*.bin) may use in the KV slot folder; the oldest are deleted first. A 27B model needs about 0.5-1 GB per chat. 0 = no limit.", 0},
-    {"#", "Knowledge folder", NULL, 0},
-    {"kb", NULL, "When you send a message, the knowledge folder is searched for passages that match it (by its words, no model needed; accents and word endings do not matter) and the best ones are attached to the message, shown as 'knowledge: file, line'. Works with any model. Nothing is attached when nothing matches well. Messages starting with / are not searched.", 0},
-    {"kbdir", "Knowledge folder", "Folder with your documents: PDF, DOCX, XLSX and any text file, subfolders included (hidden files and dot folders are skipped). Indexed in the background at start, after Settings, and at most once a minute when you send; the extracted text is cached in data\\kb, so only new and changed files are read again. A relative path starts at the folder of llamac.exe.", 0},
-    {"kbtop", "Passages per message", "Most passages attached to one message, each about 1200 characters (roughly 300 tokens). Fewer = less context used. 0 = 4, at most 12.", 0},
-    {NULL, NULL, NULL, 0}};
-static const SItem SLAY_R[] = {
-    {"#", "Sampling  -  empty = server value", NULL, 0},
-    {"temp", NULL, "Randomness. Lower = focused and repeatable, higher = more varied. Empty = server value (shown grey in the box).", 1},
-    {"top_k", NULL, "Sample only from the K most likely tokens. 0 = off.", 1},
-    {"top_p", NULL, "Sample from the smallest set of tokens whose probabilities add up to P. 1 = off.", 1},
-    {"min_p", NULL, "Drop tokens less likely than P x the most likely token. 0 = off.", 1},
-    {"rep", "Repeat pen.", "Repeat penalty: lowers the chance of recently used tokens. 1 = off.", 1},
-    {"pres", "Presence pen.", "Presence penalty: lowers the chance of any token that already appeared. 0 = off.", 1},
-    {"freq", "Frequency pen.", "Frequency penalty: grows with how often a token appeared. 0 = off.", 1},
-    {"dry", "DRY mult.", "DRY multiplier: penalizes repeating whole sequences. 0 = off.", 1},
-    {"maxtok", NULL, "Most tokens generated per reply. Empty, 0 or negative = not sent (server value applies).", 1},
-    {"seed", NULL, "Random seed for repeatable output. Empty or negative = not sent (random).", 1},
-    {"rbud", "Think budget", "Reasoning budget: most tokens a reasoning model may think per reply (reasoning_budget_tokens, needs a recent llama-server). Empty = not sent.", 1},
-    {"#", "Tools & memory", NULL, 0},
-    {"tools", "Enable tools (files, memory, MCP)", "Lets the model call tools: file tools (need a root folder), memory and MCP servers. Read-only tools run without asking.", 0},
-    {"fsroot", "Root folder", "File tools work only inside this folder. Empty = no file tools.", 0},
-    {"fswrite", NULL, "Adds write_file, edit_file, create_directory, move_path and delete_file. Each call asks for approval unless auto-approve is on.", 0},
-    {"shell", NULL, "Adds run_command: runs cmd.exe commands starting in the root folder. A command can reach anything your Windows account can.", 0},
-    {"autoappr", NULL, "Runs every tool call without asking, including writes, deletes and shell commands.", 0},
-    {"toolmax", "Max tool rounds", "How many tool-call rounds the model may do for one message before it is stopped. Empty or 0 = 10. With LlamaC Loop on: per session; reaching it starts the next session.", 0},
-    {"loop", "LlamaC Loop (long tasks in fresh sessions)", "For tasks far larger than the context window. Near the limit the model writes handoff notes, then the work continues in a new chat (\"... - part 2\") that starts with an empty context. "
-                                                      "Carried over exactly, not summarized: your messages, the update_plan checklist, the files touched and the recent commands. "
-                                                      "When the model stops while its checklist has open items, it is told to continue (3 times in a row at most without a tool call). Stop ends the loop. Needs tools and a known context size.", 0},
-    {"looppct", "Handoff at %", "Start the handoff when the prompt reaches this % of the context (30-90). The rest is room for the handoff notes. Default 70.", 1},
-    {"loopmax", "Max sessions", "Most sessions (chats) one task may use; then the loop stops and waits for you. Default 20.", 1},
-    {"mem", NULL, "Saved facts about you are added to the system prompt - the ones that match the chat's first message first. With tools on, the model can save and search them (memory_save / memory_search).", 0},
-    {"agentsmd", NULL, "Adds AGENTS.md to the system prompt when it exists: %USERPROFILE%\\.agents\\AGENTS.md (your rules for every project) and AGENTS.md in the root folder (the project's rules: build and test commands, conventions). Read again before every request; costs its tokens in every request: click the context gauge to see how many.", 0},
-    {"workrules", NULL, "Adds a short \"How to work\" section to the root folder note while file tools are on: read before changing, check changes with the build or tests, keep a plan, keep going until done, finish with a report of what changed and what was verified. Only the lines for tools that are on. Turn it off if your own system prompt already says this.", 0},
-    {"keepthink", "Reasoning back", "Sends the model's reasoning back with its earlier replies (llama-server only). 1 = only in the current turn: the model keeps its plan across tool calls. 2 = in every reply: for models whose template keeps old reasoning (e.g. Qwen4); uses more context, and is dropped first when a request would not fit. 0 = never (older behaviour). The chat template decides what it actually uses.", 1},
-    {"shot", NULL, "Adds the screenshot tool: the model can ask to see the screen or a window (needs a vision model). Every screenshot asks first, even with auto-approve, because the screen can show anything, including personal or confidential data.", 0},
-    {"verify", "Verify command", "Run after every tool round that changed files, e.g. build.bat or npm test (cmd.exe, in the root folder, 5 min limit). Its result is added to the tool result, so the model sees build errors at once. Runs without asking: it is your own command.", 0},
-    {"!mcp", NULL, NULL, 0},
-    {"#", "Display", NULL, 0},
-    {"dark", NULL, "Dark colour theme.", 0},
-    {"thoughts", NULL, "Show the model's reasoning as a collapsible Thinking block above the answer, and tool results as collapsible blocks (click to open). Off hides both; the tool calls stay visible.", 0},
-    {"stats", NULL, "Status bar shows prompt / generated tokens, speed and context use while generating.", 0},
-    {"fade", NULL, "Streamed text fades in instead of appearing at once.", 0},
-    {"smooth", NULL, "While a reply streams, the view glides down as lines are added instead of jumping a line at a time.", 0},
-    {"smartpaste", NULL, "Pasting more than 2000 characters into the input adds them as an attachment (pasted-text.txt) instead of filling the box.", 0},
-    {"logprobs", NULL, "Shades words the model was unsure about; click one to see what else it considered and continue the answer from another choice. llama-server allows this only in requests without tools: set Tool set to None (e.g. in a profile).", 0},
-    {"copilot", NULL, "LlamaC lives in the tray. The hotkey (or a click on the tray icon) shows a small floating panel with the input box; it shows only the latest exchange and grows with the answer. Open app in the panel or the tray menu brings back this window. Closing this window keeps LlamaC in the tray; Exit is in the tray menu.", 0},
-    {"cphk", "Hotkey", "Shows / hides the copilot panel from anywhere, e.g. Ctrl+Shift+Space, Win+Alt+L or F9. Modifiers: Ctrl, Alt, Shift, Win; keys: A-Z, 0-9, F1-F24, Space, Insert, Home, End, PageUp, PageDown, Pause. Avoid Ctrl+Alt combinations on keyboards with AltGr.", 0},
-    {NULL, NULL, NULL, 0}};
-static const SItem *const SLAYOUT[2] = {SLAY_L, SLAY_R};
-static HWND setHdr[12];
-static int nSetHdr;
-static int is_set_hdr(HWND hw)
+static const SItem SLAY[] = {
+    {"#", "Connection", "Where the chat is sent.", NULL, 0xE774},
+    {"provider", "Server type", "llama-server, or an OpenAI-compatible API. A cloud API receives the whole chat.",
+     "llama-server: everything works (context size from /props, KV cache per chat, token shading, Template, reasoning settings). "
+     "OpenAI-compatible API: OpenAI, Gemini, Claude, vLLM, LM Studio and others - only standard request fields are sent, the llama-server features are off; set Context limit for compression. "
+     "A cloud API receives everything in the chat: attachments, file tool results, knowledge passages. Do not use it for data that must not leave the company."},
+    {"url", "Server URL", "llama-server: its address. API: the base URL with the version path, e.g. https://api.openai.com/v1.",
+     "llama-server: its address, e.g. http://127.0.0.1:8080 (models from /v1/models, context size and sampling defaults from /props). "
+     "OpenAI-compatible API: the base URL including the version path, as in the provider's docs: https://api.openai.com/v1, https://generativelanguage.googleapis.com/v1beta/openai, https://api.anthropic.com/v1 (requests go to <URL>/chat/completions, the model list to <URL>/models). In that mode the box lists API addresses: pick one or type another; the one saved with OK moves to the top (the list is the urls= line in settings.v2.txt)."},
+    {"key", "API key", "Kept per server URL, stored encrypted for your Windows account.",
+     "Sent as 'Authorization: Bearer <key>'. llama-server: only when started with --api-key. Cloud APIs: the API key from the provider's console. "
+     "A key is kept per Server URL: picking another URL (or switching Server type) shows that URL's key, or an empty box. Stored encrypted for your Windows account."},
+    {"model", "Model", "Normally picked in the main window. Type one if the server does not list its models.",
+     "Model name sent with each request. Normally chosen in the list at the top of the main window; type one here when the server does not list its models (the name from the provider's docs, e.g. gpt-4.1 or claude-opus-5-5)."},
+
+    {"#", "Prompt & profiles", "A profile keeps the prompt with the reminder, tool set, sampling, thinking budget and kwargs.", NULL, 0xE8BD},
+    {"sys", "System prompt", "Sent at the start of every request. Save stores it as a named profile.",
+     "Sent as the system message at the start of every request. Save / Delete keep named profiles in data\\prompts.json: the prompt together with the reminder, tool set, temperature, top-k/p, min-p, reasoning budget and template kwargs."},
+    {"remind", "Reminder", "Added to the end of your latest message when it is sent; not stored, not shown.",
+     "A few words added to the end of your latest message when it is sent (not stored, not shown), e.g. 'Answer in Hungarian. Keep it short.' Small models follow instructions at the end of the context better than ones at the start. Costs a few tokens; the prompt cache stays valid."},
+
+    {"#", "Sampling", "Empty = the server's value (shown grey in the box).", NULL, 0xE9E9},
+    {"temp", "Temperature", "Lower is focused and repeatable, higher is more varied.", "Randomness. Lower = focused and repeatable, higher = more varied. Empty = server value (shown grey in the box)."},
+    {"top_k", "Top K", "Sample only from the K most likely tokens. 0 = off.", "Sample only from the K most likely tokens. 0 = off."},
+    {"top_p", "Top P", "Sample from the smallest set of tokens whose probabilities add up to P. 1 = off.", "Sample from the smallest set of tokens whose probabilities add up to P. 1 = off."},
+    {"min_p", "Min P", "Drop tokens less likely than P x the most likely one. 0 = off.", "Drop tokens less likely than P x the most likely token. 0 = off."},
+    {"rep", "Repeat penalty", "Lowers the chance of recently used tokens. 1 = off.", "Repeat penalty: lowers the chance of recently used tokens. 1 = off."},
+    {"pres", "Presence penalty", "Lowers the chance of any token that already appeared. 0 = off.", "Presence penalty: lowers the chance of any token that already appeared. 0 = off."},
+    {"freq", "Frequency penalty", "Grows with how often a token appeared. 0 = off.", "Frequency penalty: grows with how often a token appeared. 0 = off."},
+    {"dry", "DRY multiplier", "Penalizes repeating whole sequences. 0 = off.", "DRY multiplier: penalizes repeating whole sequences. 0 = off."},
+    {"maxtok", "Max tokens", "Most tokens generated per reply. Empty or 0 = not sent.", "Most tokens generated per reply. Empty, 0 or negative = not sent (server value applies)."},
+    {"seed", "Seed", "A fixed seed gives repeatable output. Empty = random.", "Random seed for repeatable output. Empty or negative = not sent (random)."},
+    {"rbud", "Thinking budget", "Most tokens a reasoning model may think per reply. Empty = not sent.", "Reasoning budget: most tokens a reasoning model may think per reply (reasoning_budget_tokens, needs a recent llama-server). Empty = not sent."},
+    {"!reset", "Reset sampling", "Clear every value above, so all of them come from the server again.", "Clear all sampling overrides, so every value comes from llama-server again. Takes effect with OK."},
+
+    {"#", "Request & template", "What the chat template and the request body get besides the messages.", NULL, 0xE943},
+    {"keepthink", "Reasoning back", "Send earlier reasoning back: 0 never, 1 this turn, 2 every reply.",
+     "Sends the model's reasoning back with its earlier replies (llama-server only). 1 = only in the current turn: the model keeps its plan across tool calls. 2 = in every reply: for models whose template keeps old reasoning (e.g. Qwen4); uses more context, and is dropped first when a request would not fit. 0 = never (older behaviour). The chat template decides what it actually uses."},
+    {"rfmt", "Reasoning format", "auto, none or deepseek. Empty = the server's setting.",
+     "Sent as reasoning_format: auto, none or deepseek. Empty = server setting. Decides whether the model's thinking arrives separately (shown as a Thinking block) or inline in the answer."},
+    {"stop", "Stop strings", "Generation stops at any of these. Separate them with |.", "Generation stops when one of these appears. Separate several with |, e.g.  </answer>|###"},
+    {"kwargs", "Template kwargs", "A JSON object for the chat template, e.g. {\"enable_thinking\": false}.",
+     "JSON object passed to the server's Jinja chat template as chat_template_kwargs, e.g. {\"enable_thinking\": false}. Ignored unless it is a valid JSON object. Also sent with the compression summary request."},
+    {"custom", "Extra request JSON", "Fields added to every chat request, e.g. {\"n_probs\": 0}.",
+     "Extra fields added to every chat request, written as a JSON object, e.g. {\"n_probs\": 0}. For server options that have no setting here."},
+
+    {"#", "Context & compression", "Keeping long chats inside the model's context.", NULL, 0xEC4A},
+    {"ctxlimit", "Context limit", "Tokens that compression and fitting work with. 0 = the server's n_ctx.",
+     "Context size in tokens that compression and fitting work with. 0 = the server's n_ctx (from /props). Set it lower to compress earlier."},
+    {"autocompact", "Auto-compress", "Near the limit, shorten old tool results first, then summarize older messages.",
+     "When the conversation nears the context limit: first old tool results are shortened (instant), and only if that is not enough the model summarizes the older messages. The originals stay in the previous branch (<)."},
+    {"compactpct", "Compress at %", "Percent of the context limit (30-95). 0 = auto.",
+     "Start compressing when the prompt reaches this % of the context limit (30-95). 0 = auto: keeps max(15%, 4096 tokens) free for the reply."},
+    {"precompact", "Compress early", "Prepare the compression while you read, not when you send.",
+     "After a reply, when the context is above 85% of the compression point, compress while you read instead of when you send. Sending a message that still fits cancels it."},
+    {"sumbud", "Summary budget", "Thinking tokens allowed before the summary is written. 0 = no limit.",
+     "Most tokens a reasoning model may think before writing the compression summary (reasoning_budget_tokens; needs a recent llama-server). Makes compression much faster. 0 = no limit."},
+    {"budget", "Fit requests into the context", "Shorten or leave out old parts of a request that would not fit. Nothing is deleted.",
+     "If a request would not fit, old tool results are shortened, large ones clipped and, as a last resort, early messages left out of that request - instead of a server error. Nothing is deleted from the chat."},
+    {"kvslot", "KV cache per chat", "Save and restore the server's cache when you switch chats (needs --slot-save-path).",
+     "Saves the server's KV cache when you switch chats and restores it when you come back, so a long chat is not processed again (seconds instead of minutes). Start llama-server with --slot-save-path <folder>. Uses slot 0."},
+    {"kvdir", "KV slot folder", "The server's --slot-save-path, when it runs on this PC: files are checked and pruned.",
+     "Optional: the server's --slot-save-path folder when llama-server runs on this PC: a full path such as I:\\AI\\llama-server\\slot-save, or one relative to the folder of llamac.exe such as llama-server\\slot-save. Then a chat's file is checked before restoring, deleted with the chat, and old files are removed above the limit. Only llamac-*.bin files are deleted."},
+    {"kvmax", "KV folder limit (GB)", "Space the saved caches may use; the oldest go first. 0 = no limit.",
+     "Most space the saved KV caches (llamac-*.bin) may use in the KV slot folder; the oldest are deleted first. A 27B model needs about 0.5-1 GB per chat. 0 = no limit."},
+
+    {"#", "Knowledge folder", "Passages from your documents, found by their words and attached to your messages.", NULL, 0xE8F1},
+    {"kb", "Use the knowledge folder", "Search the folder when you send, and attach the best passages.",
+     "When you send a message, the knowledge folder is searched for passages that match it (by its words, no model needed; accents and word endings do not matter) and the best ones are attached to the message, shown as 'knowledge: file, line'. Works with any model. Nothing is attached when nothing matches well. Messages starting with / are not searched."},
+    {"kbdir", "Folder", "PDF, DOCX, XLSX and text files, subfolders included.",
+     "Folder with your documents: PDF, DOCX, XLSX and any text file, subfolders included (hidden files and dot folders are skipped). Indexed in the background at start, after Settings, and at most once a minute when you send; the extracted text is cached in data\\kb, so only new and changed files are read again. A relative path starts at the folder of llamac.exe."},
+    {"kbtop", "Passages per message", "About 300 tokens each. 0 = 4, at most 12.",
+     "Most passages attached to one message, each about 1200 characters (roughly 300 tokens). Fewer = less context used. 0 = 4, at most 12."},
+
+    {"#", "Tools & memory", "What the model may do on its own.", NULL, 0xE90F},
+    {"tools", "Enable tools", "Files, memory and MCP servers. Read-only tools run without asking.",
+     "Lets the model call tools: file tools (need a root folder), memory and MCP servers. Read-only tools run without asking."},
+    {"toolset", "Tool set", "Which tools the model gets. The Tools button in the input box switches it too.",
+     "Which tools the model gets; the Tools button in the input box switches it too. All: every tool. Coding: files, search, edit, shell, plan, research. Research: read-only files, summaries, research, memory. Writing: read and write documents, no shell. Chat: date, memory, guides and MCP. None: no tools at all (needed for token confidence shading). Smaller sets mean fewer tool definitions (often 1-3k tokens less per request) and fewer wrong tool choices. Tools unticked in the Tools list stay off in every set; MCP tools are in every set but None."},
+    {"!tools", "Built-in tools", "Switch single tools off to save tokens and avoid needless calls.",
+     "Switch single built-in tools off (or on) to save tokens and avoid needless tool calls. Also stored in a profile when you Save it."},
+    {"fsroot", "Root folder", "File tools work only inside this folder. Empty = no file tools.", "File tools work only inside this folder. Empty = no file tools."},
+    {"fswrite", "Write tools", "Write, edit, move and delete files. Each call asks unless auto-approve is on.",
+     "Adds write_file, edit_file, create_directory, move_path and delete_file. Each call asks for approval unless auto-approve is on."},
+    {"shell", "Shell commands", "run_command in cmd.exe, starting in the root folder. Not sandboxed.",
+     "Adds run_command: runs cmd.exe commands starting in the root folder. A command can reach anything your Windows account can."},
+    {"autoappr", "Auto-approve every call", "Runs all tool calls without asking, writes and shell commands included.",
+     "Runs every tool call without asking, including writes, deletes and shell commands."},
+    {"verify", "Verify command", "Runs after each tool round that changed files, e.g. build.bat or npm test.",
+     "Run after every tool round that changed files, e.g. build.bat or npm test (cmd.exe, in the root folder, 5 min limit). Its result is added to the tool result, so the model sees build errors at once. Runs without asking: it is your own command."},
+    {"toolmax", "Max tool rounds", "Tool rounds for one message before it is stopped. Empty or 0 = 10.",
+     "How many tool-call rounds the model may do for one message before it is stopped. Empty or 0 = 10. With LlamaC Loop on: per session; reaching it starts the next session."},
+    {"shot", "Screenshot tool", "The model can ask to see the screen or a window. Asks every time.",
+     "Adds the screenshot tool: the model can ask to see the screen or a window (needs a vision model). Every screenshot asks first, even with auto-approve, because the screen can show anything, including personal or confidential data."},
+    {"workrules", "Working rules", "A short \"How to work\" section for file tasks in the system prompt.",
+     "Adds a short \"How to work\" section to the root folder note while file tools are on: read before changing, check changes with the build or tests, keep a plan, keep going until done, finish with a report of what changed and what was verified. Only the lines for tools that are on. Turn it off if your own system prompt already says this."},
+    {"agentsmd", "AGENTS.md", "Your own and the project's AGENTS.md in the system prompt.",
+     "Adds AGENTS.md to the system prompt when it exists: %USERPROFILE%\\.agents\\AGENTS.md (your rules for every project) and AGENTS.md in the root folder (the project's rules: build and test commands, conventions). Read again before every request; costs its tokens in every request: click the context gauge to see how many."},
+    {"mem", "Long-term memory", "Saved facts about you go into the system prompt.",
+     "Saved facts about you are added to the system prompt - the ones that match the chat's first message first. With tools on, the model can save and search them (memory_save / memory_search)."},
+    {"!mcp", "MCP servers", "Tools from local programs or HTTP servers (data\\mcp.json).",
+     "Edit the MCP server list (data\\mcp.json): local programs (stdio) or HTTP servers whose tools the model can call. Reload restarts them and loads their tools again."},
+
+    {"#", "LlamaC Loop", "Tasks far larger than the context, worked through in fresh sessions.", NULL, 0xE895},
+    {"loop", "LlamaC Loop", "Near the limit the model writes handoff notes and the work goes on in a new chat.",
+     "For tasks far larger than the context window. Near the limit the model writes handoff notes, then the work continues in a new chat (\"... - part 2\") that starts with an empty context. "
+     "Carried over exactly, not summarized: your messages, the update_plan checklist, the files touched and the recent commands. "
+     "When the model stops while its checklist has open items, it is told to continue (3 times in a row at most without a tool call). Stop ends the loop. Needs tools and a known context size."},
+    {"looppct", "Handoff at %", "Percent of the context (30-90). The rest is room for the notes. Default 70.",
+     "Start the handoff when the prompt reaches this % of the context (30-90). The rest is room for the handoff notes. Default 70."},
+    {"loopmax", "Max sessions", "Then the loop stops and waits for you. Default 20.", "Most sessions (chats) one task may use; then the loop stops and waits for you. Default 20."},
+
+    {"#", "Display", NULL, NULL, 0xE790},
+    {"dark", "Dark theme", "Dark colours in every window.", "Dark colour theme."},
+    {"thoughts", "Reasoning blocks", "Show thinking and tool results as collapsible blocks.",
+     "Show the model's reasoning as a collapsible Thinking block above the answer, and tool results as collapsible blocks (click to open). Off hides both; the tool calls stay visible."},
+    {"stats", "Generation stats", "Tokens, speed and context use in the status bar.", "Status bar shows prompt / generated tokens, speed and context use while generating."},
+    {"fade", "Fade-in", "Streamed text fades in instead of appearing at once.", "Streamed text fades in instead of appearing at once."},
+    {"smooth", "Smooth follow", "The view glides down while a reply streams.", "While a reply streams, the view glides down as lines are added instead of jumping a line at a time."},
+    {"smartpaste", "Long paste as attachment", "More than 2000 characters become pasted-text.txt.",
+     "Pasting more than 2000 characters into the input adds them as an attachment (pasted-text.txt) instead of filling the box."},
+    {"logprobs", "Token confidence shading", "Shade the words the model was unsure about. Only in requests without tools.",
+     "Shades words the model was unsure about; click one to see what else it considered and continue the answer from another choice. llama-server allows this only in requests without tools: set Tool set to None (e.g. in a profile)."},
+
+    {"#", "Copilot", "A small floating panel from the tray, on a hotkey.", NULL, 0xE8A7},
+    {"copilot", "Copilot mode", "LlamaC stays in the tray; the hotkey shows a floating panel.",
+     "LlamaC lives in the tray. The hotkey (or a click on the tray icon) shows a small floating panel with the input box; it shows only the latest exchange and grows with the answer. Open app in the panel or the tray menu brings back this window. Closing this window keeps LlamaC in the tray; Exit is in the tray menu."},
+    {"cphk", "Hotkey", "e.g. Ctrl+Shift+Space, Win+Alt+L or F9.",
+     "Shows / hides the copilot panel from anywhere, e.g. Ctrl+Shift+Space, Win+Alt+L or F9. Modifiers: Ctrl, Alt, Shift, Win; keys: A-Z, 0-9, F1-F24, Space, Insert, Home, End, PageUp, PageDown, Pause. Avoid Ctrl+Alt combinations on keyboards with AltGr."},
+    {NULL, NULL, NULL, NULL, 0}};
+
+/* what the page paints: cards (title, description), section headers, the frames around edit boxes. Content
+   coordinates (scroll position 0); painting subtracts setScrollY. */
+typedef struct
 {
-    for (int i = 0; i < nSetHdr; i++)
-        if (setHdr[i] == hw)
-            return 1;
-    return 0;
+    RECT rc, tr, dr;
+    wchar_t *title, *desc;
+    HWND tgl; /* a click anywhere on the card flips its switch */
+} SCard;
+typedef struct
+{
+    int y, dh;
+    wchar_t *title, *desc;
+    unsigned icon;
+} SSec;
+typedef struct
+{
+    RECT rc;
+    HWND ed;
+} SFrame;
+#define S_MAXCARD 96
+#define S_MAXSEC 16
+#define S_MAXFR 48
+static SCard sCard[S_MAXCARD];
+static SSec sSec[S_MAXSEC];
+static SFrame sFr[S_MAXFR];
+static int nCard, nSec, nFr;
+static HWND hSetPage, hSetNav, hSetTip;
+static HFONT sfSec, sfNavT, sfIcon;
+static COLORREF cCard, cCardLn;
+static int setScrollY, setContentH, setPageH;
+#define SNAV_W 248  /* left list */
+#define SPAGE_W 800 /* the scrolling page, scroll bar included */
+#define SCARD_X 28  /* card margin left (right: 28 + the scroll bar) */
+#define SBAR_H 64   /* OK / Cancel row under the page */
+#define SNAV_TOP 84 /* first list row */
+#define SNAV_ROW 40
+static void tip_add(HWND tt, HWND ctl, const char *tip)
+{
+    if (!tt || !ctl || !tip)
+        return;
+    wchar_t *w = w_from(tip);
+    TOOLINFOW ti;
+    memset(&ti, 0, sizeof ti);
+    ti.cbSize = TTTOOLINFOW_V2_SIZE; /* accepted by Common Controls v5 and v6; sizeof ti only by v6 */
+    ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    ti.hwnd = hSet;
+    ti.uId = (UINT_PTR)ctl;
+    ti.lpszText = w;
+    SendMessageW(tt, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+    free(w); /* the tooltip keeps its own copy */
+}
+/* the tooltip of a card's free area: a rectangle of the page, moved by setpage_tips when the page scrolls */
+static void tip_card(int i, const char *tip)
+{
+    TOOLINFOW ti;
+    wchar_t *w;
+    if (!hSetTip || !tip)
+        return;
+    w = w_from(tip);
+    memset(&ti, 0, sizeof ti);
+    ti.cbSize = TTTOOLINFOW_V2_SIZE;
+    ti.uFlags = TTF_SUBCLASS;
+    ti.hwnd = hSetPage;
+    ti.uId = 1000 + (UINT_PTR)i;
+    ti.rect = sCard[i].rc;
+    ti.lpszText = w;
+    SendMessageW(hSetTip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+    free(w);
+}
+static void setpage_tips(void)
+{
+    TOOLINFOW ti;
+    if (!hSetTip)
+        return;
+    for (int i = 0; i < nCard; i++)
+    {
+        memset(&ti, 0, sizeof ti);
+        ti.cbSize = TTTOOLINFOW_V2_SIZE;
+        ti.hwnd = hSetPage;
+        ti.uId = 1000 + (UINT_PTR)i;
+        ti.rect = sCard[i].rc;
+        OffsetRect(&ti.rect, 0, -setScrollY);
+        SendMessageW(hSetTip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
+    }
 }
 /* The key box follows the URL: what it holds is kept for the URL it belonged to, and the key saved for the new URL
    (or nothing) is shown. Runs when a URL is picked, when a URL box loses the focus (not per keystroke: half-typed
@@ -458,6 +592,7 @@ static void url_show(int compat)
     ShowWindow(from, SW_HIDE);
     ShowWindow(to, SW_SHOW);
     setCtl[fi] = to;
+    InvalidateRect(hSetPage, NULL, FALSE); /* the painted frame belongs to the edit box only */
     key_follow_shown();
     {   /* a model name of the other server type does not exist on this one: start empty */
         int fm = fidx("model");
@@ -465,47 +600,274 @@ static void url_show(int compat)
             SetWindowTextW(setCtl[fm], L"");
     }
 }
-static void tip_add(HWND tt, HWND ctl, const char *tip)
+
+/* ---------- toggle switch (class LCToggle) ----------
+   Stands in for a check box: answers BM_GETCHECK / BM_SETCHECK, so the OK code reads it like one. Click or Space
+   flips it, the knob slides (140 ms). The track is drawn 4x larger and shrunk with HALFTONE: smooth edges in GDI. */
+#define TGW 92
+#define TGH 28
+#define TG_FLIP (WM_USER + 40)
+typedef struct
 {
-    if (!tt || !ctl || !tip)
-        return;
-    wchar_t *w = w_from(tip);
-    TOOLINFOW ti;
-    memset(&ti, 0, sizeof ti);
-    ti.cbSize = TTTOOLINFOW_V2_SIZE; /* accepted by Common Controls v5 and v6; sizeof ti only by v6 */
-    ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
-    ti.hwnd = hSet;
-    ti.uId = (UINT_PTR)ctl;
-    ti.lpszText = w;
-    SendMessageW(tt, TTM_ADDTOOLW, 0, (LPARAM)&ti);
-    free(w); /* the tooltip keeps its own copy */
+    int on;
+    double pos, from, t0; /* knob 0 (off) .. 1 (on) */
+} Tgl;
+static void tgl_paint(HWND h, HDC dc0)
+{
+    Tgl *t = (Tgl *)GetWindowLongPtrW(h, GWLP_USERDATA);
+    RECT cr;
+    const int S = 4, tw = 40, th = 20;
+    int w, hh, tx, ty, pct;
+    HDC m, s;
+    HBITMAP bm, sb;
+    HGDIOBJ om, os;
+    HBRUSH br;
+    GetClientRect(h, &cr);
+    w = cr.right, hh = cr.bottom;
+    tx = w - tw - 4, ty = (hh - th) / 2;
+    pct = (int)(t->pos * 100 + 0.5);
+    m = CreateCompatibleDC(dc0);
+    bm = CreateCompatibleBitmap(dc0, w, hh);
+    om = SelectObject(m, bm);
+    br = CreateSolidBrush(cCard);
+    FillRect(m, &cr, br);
+    DeleteObject(br);
+    { /* the track and the knob, 4x */
+        RECT sr = {0, 0, tw * S, th * S};
+        COLORREF fill = blend(cCard, cAccent, pct), line = blend(cDim, cAccent, pct), knob = blend(cDim, RGB(255, 255, 255), pct);
+        HPEN pen = CreatePen(PS_INSIDEFRAME, S + S / 2, line);
+        HBRUSH bf = CreateSolidBrush(fill), bk = CreateSolidBrush(knob), bc = CreateSolidBrush(cCard);
+        int kr = (int)((6 + t->pos) * S), kx = (int)((10 + t->pos * (tw - 20)) * S), ky = th * S / 2;
+        s = CreateCompatibleDC(dc0);
+        sb = CreateCompatibleBitmap(dc0, tw * S, th * S);
+        os = SelectObject(s, sb);
+        FillRect(s, &sr, bc);
+        SelectObject(s, pen);
+        SelectObject(s, bf);
+        RoundRect(s, 0, 0, tw * S, th * S, th * S, th * S);
+        SelectObject(s, GetStockObject(NULL_PEN));
+        SelectObject(s, bk);
+        Ellipse(s, kx - kr, ky - kr, kx + kr + 1, ky + kr + 1);
+        SetStretchBltMode(m, HALFTONE);
+        SetBrushOrgEx(m, 0, 0, NULL);
+        StretchBlt(m, tx, ty, tw, th, s, 0, 0, tw * S, th * S, SRCCOPY);
+        SelectObject(s, os);
+        DeleteObject(sb);
+        DeleteDC(s);
+        DeleteObject(pen);
+        DeleteObject(bf);
+        DeleteObject(bk);
+        DeleteObject(bc);
+    }
+    {
+        RECT r = {0, 0, tx - 10, hh};
+        SetBkMode(m, TRANSPARENT);
+        SetTextColor(m, cFg);
+        SelectObject(m, hFont);
+        DrawTextW(m, t->on ? L"On" : L"Off", -1, &r, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    if (GetFocus() == h && !(SendMessageW(h, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS))
+    {
+        HPEN p = CreatePen(PS_SOLID, 1, cFg);
+        HGDIOBJ ob = SelectObject(m, GetStockObject(NULL_BRUSH)), op = SelectObject(m, p);
+        RoundRect(m, tx - 3, ty - 3, tx + tw + 3, ty + th + 3, th + 6, th + 6);
+        SelectObject(m, ob);
+        SelectObject(m, op);
+        DeleteObject(p);
+    }
+    BitBlt(dc0, 0, 0, w, hh, m, 0, 0, SRCCOPY);
+    SelectObject(m, om);
+    DeleteObject(bm);
+    DeleteDC(m);
+}
+static LRESULT CALLBACK TglProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    Tgl *t = (Tgl *)GetWindowLongPtrW(h, GWLP_USERDATA);
+    switch (m)
+    {
+    case WM_NCCREATE:
+        t = (Tgl *)calloc(1, sizeof *t);
+        if (!t)
+            return FALSE;
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)t);
+        break;
+    case WM_NCDESTROY:
+        free(t);
+        SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+        break;
+    case BM_GETCHECK:
+        return t && t->on ? BST_CHECKED : BST_UNCHECKED;
+    case BM_SETCHECK:
+        t->on = w == BST_CHECKED;
+        t->pos = t->on;
+        InvalidateRect(h, NULL, FALSE);
+        return 0;
+    case TG_FLIP:
+        t->on = !t->on;
+        t->from = t->pos;
+        t->t0 = qpc_ms();
+        SetTimer(h, 1, 10, NULL);
+        SendMessageW(GetParent(h), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(h), BN_CLICKED), (LPARAM)h);
+        return 0;
+    case WM_TIMER:
+    {
+        double k = (qpc_ms() - t->t0) / 140.0;
+        if (k >= 1)
+        {
+            k = 1;
+            KillTimer(h, 1);
+        }
+        k = 1 - (1 - k) * (1 - k) * (1 - k); /* ease out */
+        t->pos = t->from + (t->on - t->from) * k;
+        InvalidateRect(h, NULL, FALSE);
+        return 0;
+    }
+    case WM_LBUTTONDOWN:
+        SetFocus(h);
+        SendMessageW(h, TG_FLIP, 0, 0);
+        return 0;
+    case WM_KEYDOWN:
+        if (w == VK_SPACE)
+        {
+            SendMessageW(h, TG_FLIP, 0, 0);
+            return 0;
+        }
+        break;
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+        InvalidateRect(h, NULL, FALSE);
+        break;
+    case WM_UPDATEUISTATE:
+    {
+        LRESULT r = DefWindowProcW(h, m, w, l);
+        InvalidateRect(h, NULL, FALSE);
+        return r;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        tgl_paint(h, dc);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    }
+    return DefWindowProcW(h, m, w, l);
 }
 
 /* ---------- the scrolling page ----------
-   The fields sit on a child window (class LCSetPage) that scrolls when they are taller than the dialog may be (80%
-   of the work area); the Reset / OK / Cancel row stays below it. The page passes the messages of its controls on
-   to the dialog (SetProc), so they work as before. */
-static HWND hSetPage;
-static int setScrollY, setContentH, setPageH, setWheel;
-static void setpage_scroll_to(int y)
+   The cards sit on a child window (class LCSetPage) right of the list; the OK / Cancel row stays below it. The page
+   passes the messages of its controls on to the dialog (SetProc), so they work as before. Scrolling glides: the
+   wheel moves a target that the view eases towards (200 ms, ease out); a click in the list glides to its section
+   (ease in-out, longer for longer ways). The scroll bar thumb moves the view at once. */
+static double sScrFrom, sScrTo, sScrT0, sScrDur;
+static int sScrAnim, sScrInOut;
+static int sNavAct, sNavHot = -1, sNavLock = -1; /* lock: the section clicked stays highlighted until the user scrolls */
+static double sNavPill, sNavPillT;
+static int setpage_max(void)
 {
-    int max = setContentH - setPageH;
+    int m = setContentH - setPageH;
+    return m < 0 ? 0 : m;
+}
+static int nav_hit(int y)
+{
+    int i;
+    if (y < SNAV_TOP)
+        return -1;
+    i = (y - SNAV_TOP) / SNAV_ROW;
+    return i < nSec ? i : -1;
+}
+static void nav_sync(void)
+{
+    int a = 0, max = setpage_max();
+    if (sNavLock >= 0)
+        a = sNavLock;
+    else if (max > 0 && setScrollY >= max - 2)
+        a = nSec - 1; /* at the end: the last section, even when its header cannot reach the top */
+    else
+        for (int i = 0; i < nSec; i++)
+            if (sSec[i].y <= setScrollY + 96)
+                a = i;
+    if (a != sNavAct && hSetNav)
+    {
+        sNavAct = a;
+        sNavPillT = qpc_ms();
+        SetTimer(hSetNav, 1, 10, NULL); /* the accent pill slides to the new row */
+        InvalidateRect(hSetNav, NULL, FALSE);
+    }
+}
+static void setpage_apply(int y)
+{
     SCROLLINFO si;
-    if (max < 0)
-        max = 0;
+    int max = setpage_max();
     if (y > max)
         y = max;
     if (y < 0)
         y = 0;
     if (y == setScrollY || !hSetPage)
         return;
-    ScrollWindowEx(hSetPage, 0, setScrollY - y, NULL, NULL, NULL, NULL, SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE);
+    ScrollWindowEx(hSetPage, 0, setScrollY - y, NULL, NULL, NULL, NULL, SW_SCROLLCHILDREN | SW_INVALIDATE);
     setScrollY = y;
     memset(&si, 0, sizeof si);
     si.cbSize = sizeof si;
     si.fMask = SIF_POS;
     si.nPos = y;
     SetScrollInfo(hSetPage, SB_VERT, &si, TRUE);
+    UpdateWindow(hSetPage);
+    setpage_tips();
+    nav_sync();
+}
+/* glide to y; dur 0 = jump */
+static void setpage_glide(double y, double dur, int inout)
+{
+    int max = setpage_max();
+    if (y > max)
+        y = max;
+    if (y < 0)
+        y = 0;
+    if (!hSetPage)
+        return;
+    if (dur <= 0)
+    {
+        if (sScrAnim)
+            KillTimer(hSetPage, 1);
+        sScrAnim = 0;
+        setpage_apply((int)y);
+        return;
+    }
+    sScrFrom = setScrollY;
+    sScrTo = y;
+    sScrT0 = qpc_ms();
+    sScrDur = dur;
+    sScrInOut = inout;
+    if (!sScrAnim)
+    {
+        sScrAnim = 1;
+        SetTimer(hSetPage, 1, 10, NULL);
+    }
+}
+static void setpage_tick(void)
+{
+    double k = (qpc_ms() - sScrT0) / sScrDur, e;
+    if (k >= 1)
+        k = 1;
+    e = sScrInOut ? (k < 0.5 ? 4 * k * k * k : 1 - pow(-2 * k + 2, 3) / 2) : 1 - pow(1 - k, 3);
+    setpage_apply((int)floor(sScrFrom + (sScrTo - sScrFrom) * e + 0.5));
+    if (k >= 1)
+    {
+        sScrAnim = 0;
+        KillTimer(hSetPage, 1);
+    }
+}
+/* the user scrolls: the highlight follows the view again */
+static void setpage_user(double y, double dur)
+{
+    sNavLock = -1;
+    setpage_glide(y, dur, 0);
+    if (dur <= 0)
+        nav_sync();
 }
 /* a control that got the focus (Tab) is scrolled into view */
 static void setpage_show(HWND f)
@@ -517,18 +879,84 @@ static void setpage_show(HWND f)
         f = GetParent(f); /* the edit inside a combo box: the combo */
     GetWindowRect(f, &rc);
     MapWindowPoints(NULL, hSetPage, (POINT *)&rc, 2);
-    if (rc.top < 8)
-        setpage_scroll_to(setScrollY + rc.top - 8);
-    else if (rc.bottom > setPageH - 8)
-        setpage_scroll_to(setScrollY + rc.bottom - setPageH + 8);
+    if (rc.top < 24)
+        setpage_user(setScrollY + rc.top - 24, 180);
+    else if (rc.bottom > setPageH - 24)
+        setpage_user(setScrollY + rc.bottom - setPageH + 24, 180);
 }
 static void setpage_wheel(WPARAM w)
+{ /* about 100 px per notch; touchpads send smaller steps, each moves the target a little */
+    double base = sScrAnim ? sScrTo : setScrollY;
+    setpage_user(base - GET_WHEEL_DELTA_WPARAM(w) * 100.0 / WHEEL_DELTA, 200);
+}
+static void nav_go(int i)
 {
-    setWheel += GET_WHEEL_DELTA_WPARAM(w);
-    if (setWheel / WHEEL_DELTA)
-    { /* 3 rows per notch; touchpads send smaller steps, which add up */
-        setpage_scroll_to(setScrollY - setWheel / WHEEL_DELTA * 90);
-        setWheel %= WHEEL_DELTA;
+    double y, d;
+    if (i < 0 || i >= nSec)
+        return;
+    y = sSec[i].y - 20;
+    d = fabs(y - setScrollY);
+    sNavLock = i;
+    nav_sync();
+    setpage_glide(y, 260 + (d / 8 < 260 ? d / 8 : 260), 1);
+}
+static void setpage_paint(HDC dc, const RECT *clip)
+{
+    RECT cr;
+    int sy = setScrollY;
+    GetClientRect(hSetPage, &cr);
+    FillRect(dc, clip, hbrPanel);
+    SetBkMode(dc, TRANSPARENT);
+    for (int i = 0; i < nSec; i++)
+    {
+        RECT r = {SCARD_X + 2, sSec[i].y - sy, cr.right - 28, sSec[i].y - sy + 30};
+        if (r.top > clip->bottom || r.bottom + 4 + sSec[i].dh < clip->top)
+            continue;
+        SelectObject(dc, sfSec);
+        SetTextColor(dc, cFg);
+        DrawTextW(dc, sSec[i].title, -1, &r, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+        if (sSec[i].desc)
+        {
+            RECT d = {r.left, r.bottom + 2, r.right, r.bottom + 2 + sSec[i].dh};
+            SelectObject(dc, hFontS);
+            SetTextColor(dc, cDim);
+            DrawTextW(dc, sSec[i].desc, -1, &d, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+        }
+    }
+    for (int i = 0; i < nCard; i++)
+    {
+        SCard *c = &sCard[i];
+        RECT r = c->rc, t = c->tr, d = c->dr;
+        OffsetRect(&r, 0, -sy);
+        if (r.top > clip->bottom || r.bottom < clip->top)
+            continue;
+        OffsetRect(&t, 0, -sy);
+        OffsetRect(&d, 0, -sy);
+        rrect(dc, &r, 10, cCard, cCardLn);
+        SelectObject(dc, hFont);
+        SetTextColor(dc, cFg);
+        DrawTextW(dc, c->title, -1, &t, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        if (c->desc)
+        {
+            SelectObject(dc, hFontS);
+            SetTextColor(dc, cDim);
+            DrawTextW(dc, c->desc, -1, &d, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+        }
+    }
+    for (int i = 0; i < nFr; i++)
+    { /* edit boxes: a rounded field, the focused one with an accent line at the bottom */
+        RECT r = sFr[i].rc;
+        OffsetRect(&r, 0, -sy);
+        if (r.top > clip->bottom || r.bottom < clip->top || !IsWindowVisible(sFr[i].ed))
+            continue;
+        rrect(dc, &r, 8, cSurf, cBorder);
+        if (GetFocus() == sFr[i].ed)
+        {
+            RECT b = {r.left + 4, r.bottom - 2, r.right - 4, r.bottom};
+            HBRUSH ab = CreateSolidBrush(cAccent);
+            FillRect(dc, &b, ab);
+            DeleteObject(ab);
+        }
     }
 }
 static LRESULT CALLBACK SetPageProc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -536,13 +964,69 @@ static LRESULT CALLBACK SetPageProc(HWND h, UINT m, WPARAM w, LPARAM l)
     switch (m)
     {
     case WM_ERASEBKGND:
+        if (WindowFromDC((HDC)w) != h)
+        { /* a themed child (combo box) asks for the background behind it */
+            RECT r;
+            GetClipBox((HDC)w, &r);
+            setpage_paint((HDC)w, &r);
+        }
+        return 1;
+    case WM_PRINTCLIENT:
     {
         RECT r;
         GetClientRect(h, &r);
-        FillRect((HDC)w, &r, hbrPanel);
-        return 1;
+        setpage_paint((HDC)w, &r);
+        return 0;
+    }
+    case WM_PAINT:
+    { /* double-buffered: only the update rectangle, drawn off screen and copied */
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps), md;
+        RECT u = ps.rcPaint;
+        int pw = u.right - u.left, ph = u.bottom - u.top;
+        if (pw > 0 && ph > 0)
+        {
+            HBITMAP bm = CreateCompatibleBitmap(dc, pw, ph);
+            HGDIOBJ ob;
+            md = CreateCompatibleDC(dc);
+            ob = SelectObject(md, bm);
+            SetViewportOrgEx(md, -u.left, -u.top, NULL);
+            setpage_paint(md, &u);
+            SetViewportOrgEx(md, 0, 0, NULL);
+            BitBlt(dc, u.left, u.top, pw, ph, md, 0, 0, SRCCOPY);
+            SelectObject(md, ob);
+            DeleteObject(bm);
+            DeleteDC(md);
+        }
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_TIMER:
+        if (w == 1)
+            setpage_tick();
+        return 0;
+    case WM_LBUTTONDOWN:
+    { /* a click on a card with a switch flips it, as in Windows Settings */
+        POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l) + setScrollY};
+        for (int i = 0; i < nCard; i++)
+            if (sCard[i].tgl && PtInRect(&sCard[i].rc, p))
+            {
+                SetFocus(sCard[i].tgl);
+                SendMessageW(sCard[i].tgl, TG_FLIP, 0, 0);
+                break;
+            }
+        return 0;
     }
     case WM_COMMAND:
+        if (HIWORD(w) == EN_SETFOCUS || HIWORD(w) == EN_KILLFOCUS)
+            for (int i = 0; i < nFr; i++)
+                if (sFr[i].ed == (HWND)l)
+                {
+                    RECT r = sFr[i].rc;
+                    OffsetRect(&r, 0, -setScrollY);
+                    InvalidateRect(h, &r, FALSE);
+                }
+        return SendMessageW(GetParent(h), m, w, l);
     case WM_NOTIFY:
     case WM_DRAWITEM:
     case WM_CTLCOLORSTATIC:
@@ -556,7 +1040,7 @@ static LRESULT CALLBACK SetPageProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_VSCROLL:
     {
         SCROLLINFO si;
-        int y = setScrollY;
+        double y = sScrAnim ? sScrTo : setScrollY;
         memset(&si, 0, sizeof si);
         si.cbSize = sizeof si;
         si.fMask = SIF_TRACKPOS;
@@ -564,33 +1048,208 @@ static LRESULT CALLBACK SetPageProc(HWND h, UINT m, WPARAM w, LPARAM l)
         switch (LOWORD(w))
         {
         case SB_LINEUP:
-            y -= 40;
+            setpage_user(y - 60, 150);
             break;
         case SB_LINEDOWN:
-            y += 40;
+            setpage_user(y + 60, 150);
             break;
         case SB_PAGEUP:
-            y -= setPageH - 40;
+            setpage_user(y - (setPageH - 60), 240);
             break;
         case SB_PAGEDOWN:
-            y += setPageH - 40;
+            setpage_user(y + (setPageH - 60), 240);
             break;
         case SB_THUMBTRACK:
         case SB_THUMBPOSITION:
-            y = si.nTrackPos;
+            setpage_user(si.nTrackPos, 0);
             break;
         case SB_TOP:
-            y = 0;
+            setpage_user(0, 300);
             break;
         case SB_BOTTOM:
-            y = setContentH;
+            setpage_user(setContentH, 300);
             break;
         }
-        setpage_scroll_to(y);
         return 0;
     }
     }
     return DefWindowProcW(h, m, w, l);
+}
+/* a closed combo box does not take the wheel: the page scrolls (else scrolling over it changed its value) */
+static LRESULT CALLBACK SetComboSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR ref)
+{
+    (void)id;
+    (void)ref;
+    if (m == WM_MOUSEWHEEL && !SendMessageW(h, CB_GETDROPPEDSTATE, 0, 0))
+    {
+        setpage_wheel(w);
+        return 0;
+    }
+    return DefSubclassProc(h, m, w, l);
+}
+
+/* ---------- the section list (class LCSetNav) ---------- */
+static void nav_paint(HWND h, HDC dc)
+{
+    RECT cr;
+    COLORREF sel = G.dark ? adj(cPanel, 14) : adj(cPanel, -10), hov = G.dark ? adj(cPanel, 7) : adj(cPanel, -5);
+    int focus = GetFocus() == h && !(SendMessageW(h, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
+    GetClientRect(h, &cr);
+    FillRect(dc, &cr, hbrPanel);
+    SetBkMode(dc, TRANSPARENT);
+    {
+        RECT t = {24, 22, cr.right - 12, 64};
+        SelectObject(dc, sfNavT);
+        SetTextColor(dc, cFg);
+        DrawTextW(dc, L"Settings", -1, &t, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    for (int i = 0; i < nSec; i++)
+    {
+        RECT r = {12, SNAV_TOP + i * SNAV_ROW + 2, cr.right - 12, SNAV_TOP + (i + 1) * SNAV_ROW - 2}, ic, tx;
+        wchar_t g[2] = {(wchar_t)sSec[i].icon, 0};
+        if (i == sNavAct)
+            rrect(dc, &r, 8, sel, sel);
+        else if (i == sNavHot)
+            rrect(dc, &r, 8, hov, hov);
+        if (focus && i == sNavAct)
+        {
+            HPEN p = CreatePen(PS_SOLID, 1, cFg);
+            HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH)), op = SelectObject(dc, p);
+            RoundRect(dc, r.left, r.top, r.right, r.bottom, 8, 8);
+            SelectObject(dc, ob);
+            SelectObject(dc, op);
+            DeleteObject(p);
+        }
+        SetRect(&ic, r.left + 14, r.top, r.left + 36, r.bottom);
+        SetRect(&tx, r.left + 46, r.top, r.right - 6, r.bottom);
+        SetTextColor(dc, cFg);
+        if (sSec[i].icon && sfIcon)
+        {
+            SelectObject(dc, sfIcon);
+            DrawTextW(dc, g, 1, &ic, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+        SelectObject(dc, i == sNavAct ? hFontB : hFont);
+        DrawTextW(dc, sSec[i].title, -1, &tx, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    if (nSec)
+    { /* the accent pill at the left edge of the highlighted row */
+        RECT p = {12, (int)sNavPill - 8, 15, (int)sNavPill + 8};
+        rrect(dc, &p, 3, cAccent, cAccent);
+    }
+}
+static LRESULT CALLBACK SetNavProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m)
+    {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps), md;
+        RECT cr;
+        HBITMAP bm;
+        HGDIOBJ ob;
+        GetClientRect(h, &cr);
+        md = CreateCompatibleDC(dc);
+        bm = CreateCompatibleBitmap(dc, cr.right, cr.bottom);
+        ob = SelectObject(md, bm);
+        nav_paint(h, md);
+        BitBlt(dc, 0, 0, cr.right, cr.bottom, md, 0, 0, SRCCOPY);
+        SelectObject(md, ob);
+        DeleteObject(bm);
+        DeleteDC(md);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_TIMER:
+    { /* the pill eases to the highlighted row (time constant 40 ms) */
+        double now = qpc_ms(), dt = now - sNavPillT, target = SNAV_TOP + sNavAct * SNAV_ROW + SNAV_ROW / 2.0;
+        sNavPillT = now;
+        sNavPill += (target - sNavPill) * (1 - exp(-dt / 40.0));
+        if (fabs(target - sNavPill) < 0.5)
+        {
+            sNavPill = target;
+            KillTimer(h, 1);
+        }
+        InvalidateRect(h, NULL, FALSE);
+        return 0;
+    }
+    case WM_MOUSEMOVE:
+    {
+        int i = nav_hit(GET_Y_LPARAM(l));
+        if (i != sNavHot)
+        {
+            TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
+            TrackMouseEvent(&t);
+            sNavHot = i;
+            InvalidateRect(h, NULL, FALSE);
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        sNavHot = -1;
+        InvalidateRect(h, NULL, FALSE);
+        return 0;
+    case WM_SETCURSOR:
+    {
+        POINT p;
+        GetCursorPos(&p);
+        ScreenToClient(h, &p);
+        SetCursor(LoadCursorW(NULL, nav_hit(p.y) >= 0 ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+    }
+    case WM_LBUTTONDOWN:
+        nav_go(nav_hit(GET_Y_LPARAM(l)));
+        return 0;
+    case WM_MOUSEWHEEL:
+        setpage_wheel(w);
+        return 0;
+    case WM_GETDLGCODE:
+        return DLGC_WANTARROWS;
+    case WM_KEYDOWN:
+        if (w == VK_UP || w == VK_DOWN || w == VK_HOME || w == VK_END)
+        {
+            int i = w == VK_HOME ? 0 : w == VK_END ? nSec - 1 : sNavAct + (w == VK_UP ? -1 : 1);
+            nav_go(i < 0 ? 0 : i >= nSec ? nSec - 1 : i);
+            return 0;
+        }
+        break;
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+        InvalidateRect(h, NULL, FALSE);
+        break;
+    case WM_UPDATEUISTATE:
+    {
+        LRESULT r = DefWindowProcW(h, m, w, l);
+        InvalidateRect(h, NULL, FALSE);
+        return r;
+    }
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+/* buttons on the cards: quiet, rounded, the card colour around them */
+static void sbtn_draw(DRAWITEMSTRUCT *d)
+{
+    HDC dc = d->hDC;
+    RECT r = d->rcItem;
+    int pressed = (d->itemState & ODS_SELECTED) != 0, hot = d->hwndItem == hHot;
+    int focus = (d->itemState & ODS_FOCUS) && !(d->itemState & ODS_NOFOCUSRECT);
+    COLORREF bg = cSurf;
+    HBRUSH pb = CreateSolidBrush(cCard);
+    wchar_t t[64];
+    if (hot)
+        bg = adj(cSurf, G.dark ? 10 : -6);
+    if (pressed)
+        bg = adj(cSurf, G.dark ? 18 : -12);
+    FillRect(dc, &r, pb);
+    DeleteObject(pb);
+    rrect(dc, &r, 8, bg, focus ? cFg : cBorder);
+    GetWindowTextW(d->hwndItem, t, 64);
+    SelectObject(dc, hFont);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, cFg);
+    DrawTextW(dc, t, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 }
 
 static void cp_apply(void); /* copilot.h */
@@ -603,14 +1262,20 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     case WM_ERASEBKGND:
     {
-        RECT r;
+        RECT r, ln;
         GetClientRect(h, &r);
         FillRect((HDC)w, &r, hbrPanel);
+        SetRect(&ln, SNAV_W, setPageH, r.right, setPageH + 1); /* above the OK / Cancel row */
+        {
+            HBRUSH b = CreateSolidBrush(cCardLn);
+            FillRect((HDC)w, &ln, b);
+            DeleteObject(b);
+        }
         return 1;
     }
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN:
-        SetTextColor((HDC)w, is_set_hdr((HWND)l) ? cAccent : cFg);
+        SetTextColor((HDC)w, cFg);
         SetBkColor((HDC)w, cPanel);
         return (LRESULT)hbrPanel;
     case WM_CTLCOLOREDIT:
@@ -621,11 +1286,10 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_DRAWITEM:
     {
         DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)l;
-        UINT oid = d->CtlID;
-        if (oid == IDC_MCPEDIT || oid == IDC_MCPRELOAD || oid == IDC_SYSSAVE || oid == IDC_SYSDEL || oid == IDC_BROWSE_FS || oid == IDC_BROWSE_KV || oid == IDC_BROWSE_KB || oid == IDC_TOOLSDLG)
-            d->CtlID = IDC_RESET; /* same look as the Reset button */
-        draw_btn(d);
-        d->CtlID = oid;
+        if (GetParent(d->hwndItem) == hSetPage)
+            sbtn_draw(d);
+        else
+            draw_btn(d);
         return TRUE;
     }
     case WM_COMMAND:
@@ -810,11 +1474,94 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         hUrlEdit = hUrlCombo = NULL;
         SecureZeroMemory(s_keys, sizeof s_keys); /* Cancel: the typed keys go */
         s_keyurl[0] = 0;
-        hSetPage = NULL;
+        hSetPage = hSetNav = hSetTip = NULL;
+        for (int i = 0; i < nCard; i++)
+        {
+            free(sCard[i].title);
+            free(sCard[i].desc);
+        }
+        for (int i = 0; i < nSec; i++)
+        {
+            free(sSec[i].title);
+            free(sSec[i].desc);
+        }
+        nCard = nSec = nFr = 0;
+        sScrAnim = 0;
         setDone = 1;
         return 0;
+    case WM_NCDESTROY: /* the children are gone: nothing paints with these any more */
+        if (sfSec)
+            DeleteObject(sfSec);
+        if (sfNavT)
+            DeleteObject(sfNavT);
+        if (sfIcon)
+            DeleteObject(sfIcon);
+        sfSec = sfNavT = sfIcon = NULL;
+        break;
     }
     return DefWindowProcW(h, m, w, l);
+}
+
+/* ---------- building the page ---------- */
+static int set_below(const char *k)
+{ /* wide values: the control goes under the text, the card's full width */
+    return !strcmp(k, "sys") || !strcmp(k, "url") || !strcmp(k, "fsroot") || !strcmp(k, "kvdir") || !strcmp(k, "kbdir") || !strcmp(k, "kwargs") || !strcmp(k, "custom");
+}
+static int set_ctl_w(const SItem *it, const Field *f)
+{ /* width of a control right of the text */
+    if (!strcmp(it->key, "!reset"))
+        return 100;
+    if (!strcmp(it->key, "!tools"))
+        return 150;
+    if (!strcmp(it->key, "!mcp"))
+        return 130 + 8 + 96;
+    if (!strcmp(it->key, "sys"))
+        return 220 + 8 + 70 + 8 + 76; /* profile picker, Save, Delete */
+    if (f->kind == 3)
+        return TGW;
+    if (!strcmp(f->key, "provider") || !strcmp(f->key, "toolset"))
+        return 300;
+    if (!strcmp(f->key, "rfmt"))
+        return 160;
+    if (!strcmp(f->key, "cphk"))
+        return 220;
+    if (f->kind == 1 || f->kind == 2)
+        return 120;
+    return 300;
+}
+static void set_font(HWND c) { SendMessageW(c, WM_SETFONT, (WPARAM)hFont, FALSE); }
+/* an edit box without a border inside a painted rounded field */
+static HWND set_field(HWND pg, int x, int y, int w, int h, const wchar_t *text, int multi, int id)
+{
+    HWND e;
+    DWORD st = WS_CHILD | WS_VISIBLE | WS_TABSTOP | (multi ? WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN : ES_AUTOHSCROLL);
+    e = CreateWindowExW(0, L"EDIT", text ? text : L"", st, x + 9, multi ? y + 6 : y + (h - 20) / 2, w - (multi ? 12 : 18), multi ? h - 12 : 20, pg, (HMENU)(INT_PTR)id, NULL, NULL);
+    set_font(e);
+    if (multi && G.dark)
+        SetWindowTheme(e, L"DarkMode_Explorer", NULL);
+    if (nFr < S_MAXFR)
+    {
+        SetRect(&sFr[nFr].rc, x, y, x + w, y + h);
+        sFr[nFr++].ed = e;
+    }
+    return e;
+}
+static HWND set_combo(HWND pg, int x, int ymid, int w, DWORD kind, int id)
+{ /* a combo box centred on ymid (its height comes from the font) */
+    RECT r;
+    HWND c = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_TABSTOP | WS_VSCROLL | kind, x, ymid, w, 300, pg, (HMENU)(INT_PTR)id, NULL, NULL);
+    set_font(c);
+    SetWindowTheme(c, G.dark ? L"DarkMode_CFD" : L"CFD", NULL);
+    SetWindowSubclass(c, SetComboSub, 7, 0);
+    GetWindowRect(c, &r);
+    SetWindowPos(c, NULL, x, ymid - (r.bottom - r.top) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return c;
+}
+static HWND set_btn(HWND pg, const wchar_t *t, int id, int x, int y, int w, int h)
+{
+    HWND b = mkbtn(pg, t, id);
+    MoveWindow(b, x, y, w, h, FALSE);
+    return b;
 }
 static void show_settings(void)
 {
@@ -832,47 +1579,42 @@ static void show_settings(void)
         wc.lpfnWndProc = SetPageProc;
         wc.lpszClassName = L"LCSetPage";
         RegisterClassExW(&wc);
+        wc.lpfnWndProc = SetNavProc;
+        wc.lpszClassName = L"LCSetNav";
+        RegisterClassExW(&wc);
+        wc.lpfnWndProc = TglProc;
+        wc.lpszClassName = L"LCToggle";
+        wc.hCursor = LoadCursorW(NULL, IDC_HAND);
+        RegisterClassExW(&wc);
         reg = 1;
     }
-    const int colW = 450, labW = 150, rowH = 30, hdrH = 34, top = 14;
-    const int sysExtra = 110, sysRow = 32; /* textarea extra height, saved-prompt picker row */
-    const int halfW = (colW - 10) / 2, halfLab = 104;
     sysp_load();
     snprintf(s_tooloff, sizeof s_tooloff, "%s", G.tooloff);
     snprintf(s_skillon, sizeof s_skillon, "%s", G.skillon);
-    /* height of each column of the layout (same walk as the creation loop below) */
-    int colH[2] = {0, 0};
-    for (int c = 0; c < 2; c++)
-    {
-        int y = 0, half = 0;
-        for (const SItem *it = SLAYOUT[c]; it->key; it++)
+    cCard = G.dark ? adj(cPanel, 9) : cBg;
+    cCardLn = G.dark ? adj(cPanel, 20) : adj(cBorder, 14);
+    sfSec = CreateFontW(-21, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    sfNavT = CreateFontW(-27, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    { /* category icons: Segoe Fluent Icons (Windows 11), else Segoe MDL2 Assets (Windows 10), else none */
+        static const wchar_t *const faces[] = {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"};
+        HDC dc = GetDC(NULL);
+        sfIcon = NULL;
+        for (int i = 0; i < 2 && !sfIcon; i++)
         {
-            int fi = it->key[0] == '#' || it->key[0] == '!' ? -1 : fidx(it->key);
-            if (half && !(fi >= 0 && it->half))
-                y += rowH, half = 0; /* close an unfinished pair */
-            if (it->key[0] == '#')
-                y += hdrH;
-            else if (it->key[0] == '!')
-                y += rowH + 4;
-            else if (fi < 0 || !FIELDS[fi].label)
-                continue;
-            else if (it->half)
-            {
-                if (half)
-                    y += rowH;
-                half = !half;
-            }
-            else if (!strcmp(it->key, "sys"))
-                y += rowH + sysRow + sysExtra;
+            wchar_t got[LF_FACESIZE] = L"";
+            HFONT f = CreateFontW(-16, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, faces[i]);
+            HGDIOBJ o = SelectObject(dc, f);
+            GetTextFaceW(dc, LF_FACESIZE, got);
+            SelectObject(dc, o);
+            if (!wcscmp(got, faces[i]))
+                sfIcon = f;
             else
-                y += rowH;
+                DeleteObject(f);
         }
-        if (half)
-            y += rowH;
-        colH[c] = y;
+        ReleaseDC(NULL, dc);
     }
-    /* the fields scroll on a page taller than 700 px or 80% of the work area; the button row stays below */
-    int CW = colW * 2 + 50, CH, sbw = 0, x, yw;
+    /* size: the list, the page and the button row; at most 860 px or 88% of the work area high */
+    int CW = SNAV_W + SPAGE_W, CH, x, yw, sbw = GetSystemMetrics(SM_CXVSCROLL);
     RECT wr = {0, 0, 100, 100}, r;
     DWORD st = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     MONITORINFO mi;
@@ -880,19 +1622,14 @@ static void show_settings(void)
     memset(&mi, 0, sizeof mi);
     mi.cbSize = sizeof mi;
     GetMonitorInfoW(MonitorFromWindow(hMain, MONITOR_DEFAULTTONEAREST), &mi);
-    setContentH = top + (colH[0] > colH[1] ? colH[0] : colH[1]) + 10;
-    setPageH = (mi.rcWork.bottom - mi.rcWork.top) * 8 / 10 - (wr.bottom - wr.top - 100) - 60; /* - frame - button row */
-    if (setPageH > 700)
-        setPageH = 700; /* a compact dialog even on a tall screen */
-    if (setPageH < 200)
-        setPageH = 200;
-    if (setContentH <= setPageH)
-        setPageH = setContentH;
-    else
-        sbw = GetSystemMetrics(SM_CXVSCROLL);
-    CW += sbw;
-    CH = setPageH + 60;
-    setScrollY = setWheel = 0;
+    CH = (mi.rcWork.bottom - mi.rcWork.top) * 88 / 100 - (wr.bottom - wr.top - 100);
+    if (CH > 860)
+        CH = 860;
+    if (CH < 560)
+        CH = 560;
+    setPageH = CH - SBAR_H;
+    setScrollY = 0;
+    sScrAnim = 0;
     SetRect(&wr, 0, 0, CW, CH);
     AdjustWindowRectEx(&wr, st, FALSE, WS_EX_DLGMODALFRAME);
     GetWindowRect(hMain, &r);
@@ -906,223 +1643,236 @@ static void show_settings(void)
         x = mi.rcWork.right - (wr.right - wr.left);
     if (x < mi.rcWork.left)
         x = mi.rcWork.left;
-    hSet = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LCSet", L"Settings", st, x, yw, wr.right - wr.left, wr.bottom - wr.top, hMain, NULL, GetModuleHandleW(NULL), NULL);
+    hSet = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LCSet", L"Settings", st | WS_CLIPCHILDREN, x, yw, wr.right - wr.left, wr.bottom - wr.top, hMain, NULL, GetModuleHandleW(NULL), NULL);
     apply_frame(hSet);
-    HWND pg = hSetPage = CreateWindowExW(WS_EX_CONTROLPARENT, L"LCSetPage", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | (sbw ? WS_VSCROLL : 0),
-                                         0, 0, CW, setPageH, hSet, NULL, GetModuleHandleW(NULL), NULL);
-    if (sbw)
-    {
-        SCROLLINFO si;
-        memset(&si, 0, sizeof si);
-        si.cbSize = sizeof si;
-        si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-        si.nMax = setContentH - 1;
-        si.nPage = (UINT)setPageH;
-        SetScrollInfo(pg, SB_VERT, &si, TRUE);
-        if (G.dark)
-            SetWindowTheme(pg, L"DarkMode_Explorer", NULL);
-    }
-    nSetHdr = 0;
+    hSetNav = CreateWindowExW(0, L"LCSetNav", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, SNAV_W, CH, hSet, NULL, GetModuleHandleW(NULL), NULL);
+    HWND pg = hSetPage = CreateWindowExW(WS_EX_CONTROLPARENT, L"LCSetPage", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_VSCROLL,
+                                         SNAV_W, 0, SPAGE_W, setPageH, hSet, NULL, GetModuleHandleW(NULL), NULL);
+    if (G.dark)
+        SetWindowTheme(pg, L"DarkMode_Explorer", NULL);
+    nCard = nSec = nFr = 0;
     memset(setCtl, 0, sizeof setCtl);
-    /* tooltips: hover a label or its control for the explanation */
-    HWND tt = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
-                              CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, hSet, NULL, NULL, NULL);
+    /* tooltips: hover a card or its control for the full explanation */
+    HWND tt = hSetTip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                                        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, hSet, NULL, NULL, NULL);
     if (tt)
     {
         SendMessageW(tt, TTM_SETMAXTIPWIDTH, 0, 380);
         SendMessageW(tt, TTM_SETDELAYTIME, TTDT_AUTOPOP, 30000);
-        SendMessageW(tt, TTM_SETDELAYTIME, TTDT_INITIAL, 400);
+        SendMessageW(tt, TTM_SETDELAYTIME, TTDT_INITIAL, 700);
         if (G.dark)
             SetWindowTheme(tt, L"DarkMode_Explorer", NULL);
     }
-    for (int c = 0; c < 2; c++)
+    HDC mdc = GetDC(pg);
+    const int cw = SPAGE_W - sbw - SCARD_X - 28, cx = SCARD_X, cr = cx + cw;
+    int y = 28;
+    for (const SItem *it = SLAY; it->key; it++)
     {
-        int x0 = 20 + c * (colW + 10), y = top, half = 0;
-        for (const SItem *it = SLAYOUT[c]; it->key; it++)
-        {
-            int fi = it->key[0] == '#' || it->key[0] == '!' ? -1 : fidx(it->key);
-            if (half && !(fi >= 0 && it->half))
-                y += rowH, half = 0;
-            if (it->key[0] == '#')
-            { /* section header */
-                wchar_t *wt = w_from(it->label);
-                HWND hh = CreateWindowExW(0, L"STATIC", wt, WS_CHILD | WS_VISIBLE | SS_NOPREFIX, x0, y + 8, colW, 22, pg, NULL, NULL, NULL);
-                free(wt);
-                SendMessageW(hh, WM_SETFONT, (WPARAM)hFontB, TRUE);
-                if (nSetHdr < (int)(sizeof setHdr / sizeof setHdr[0]))
-                    setHdr[nSetHdr++] = hh;
-                y += hdrH;
+        if (it->key[0] == '#')
+        { /* section: title, optional subtitle */
+            SSec *s;
+            if (nSec >= S_MAXSEC)
                 continue;
-            }
-            if (!strcmp(it->key, "!mcp"))
-            { /* MCP server buttons, part of the Tools section */
-                HWND be = mkbtn(pg, L"Edit MCP servers...", IDC_MCPEDIT), br = mkbtn(pg, L"Reload MCP", IDC_MCPRELOAD), btd = mkbtn(pg, L"Built-in tools...", IDC_TOOLSDLG);
-                MoveWindow(btd, x0 + 300, y + 2, 140, 28, FALSE);
-                tip_add(tt, btd, "Switch single built-in tools off (or on) to save tokens and avoid needless tool calls. Also stored in a profile when you Save it.");
-                MoveWindow(be, x0, y + 2, 170, 28, FALSE);
-                MoveWindow(br, x0 + 180, y + 2, 110, 28, FALSE);
-                tip_add(tt, be, "Edit the MCP server list (data\\mcp.json): local programs (stdio) or HTTP servers whose tools the model can call.");
-                tip_add(tt, br, "Restart the MCP servers and load their tools again, e.g. after editing the list.");
-                y += rowH + 4;
-                continue;
-            }
-            if (fi < 0 || !FIELDS[fi].label)
-                continue;
-            const Field *f = &FIELDS[fi];
-            wchar_t *lb = w_from(it->label ? it->label : f->label);
-            int x = x0, w = colW, lw = labW;
-            if (it->half)
+            s = &sSec[nSec++];
+            if (nSec > 1)
+                y += 30;
+            s->y = y;
+            s->title = w_from(it->label);
+            s->desc = it->desc ? w_from(it->desc) : NULL;
+            s->icon = it->icon;
+            s->dh = 0;
+            y += 32;
+            if (s->desc)
             {
-                x = x0 + (half ? halfW + 10 : 0);
-                w = halfW;
-                lw = halfLab;
+                RECT q = {0, 0, cw - 4, 0};
+                SelectObject(mdc, hFontS);
+                DrawTextW(mdc, s->desc, -1, &q, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+                s->dh = q.bottom;
+                y += s->dh + 4;
             }
-            if (f->kind == 3)
-            {
-                setCtl[fi] = CreateWindowExW(0, L"BUTTON", lb, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, x, y, w - 10, 24, pg, NULL, NULL, NULL);
-                SetWindowTheme(setCtl[fi], L"", L"");
-                SendMessageW(setCtl[fi], BM_SETCHECK, *(int *)((char *)&G + f->off) ? BST_CHECKED : BST_UNCHECKED, 0);
-                tip_add(tt, setCtl[fi], it->tip);
-            }
-            else
-            {
-                int isSys = !strcmp(f->key, "sys");
-                HWND hl = CreateWindowExW(0, L"STATIC", lb, WS_CHILD | WS_VISIBLE | SS_NOPREFIX | SS_NOTIFY, x, y + 4, lw - 4, 20, pg, NULL, NULL, NULL);
-                SB v = {0};
-                if (f->kind <= 1)
-                    sb_puts(&v, (const char *)&G + f->off); /* real text, not the file's escaped form */
-                else
-                    field_get(&G, f, &v);
-                wchar_t *wv = isSys ? sys_to_edit(G.sys) : w_from(sbs(&v));
-                if (isSys)
-                {
-                    /* saved-prompt picker: [ name combo v ] [Save] [Delete] */
-                    const int fw = w - lw - 10, bw1 = 54, bw2 = 62, cw = fw - bw1 - bw2 - 8;
-                    hSysCombo = CreateWindowExW(0, L"COMBOBOX", L"",
-                                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN | CBS_AUTOHSCROLL,
-                                                x + lw, y, cw, 240, pg, (HMENU)(INT_PTR)IDC_SYSLIST, NULL, NULL);
-                    SetWindowTheme(hSysCombo, G.dark ? L"DarkMode_CFD" : L"CFD", NULL);
-                    SendMessageW(hSysCombo, CB_LIMITTEXT, (WPARAM)(sizeof G.sysname - 1), 0);
-                    SendMessageW(hSysCombo, CB_SETCUEBANNER, 0, (LPARAM)L"Saved prompts / new name");
-                    sysp_fill_combo(G.sysname);
-                    HWND bs = mkbtn(pg, L"Save", IDC_SYSSAVE), bd = mkbtn(pg, L"Delete", IDC_SYSDEL);
-                    MoveWindow(bs, x + lw + cw + 4, y, bw1, 26, FALSE);
-                    MoveWindow(bd, x + lw + cw + 8 + bw1, y, bw2, 26, FALSE);
-                    tip_add(tt, hSysCombo, "Pick a saved prompt, or type a new name and press Save to store the text below under it.");
-                    hSysEdit = setCtl[fi] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wv,
-                                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
-                                                            x + lw, y + sysRow, fw, 24 + sysExtra, pg, NULL, NULL, NULL);
-                    SendMessageW(setCtl[fi], EM_SETLIMITTEXT, (WPARAM)(sizeof G.sys - 1), 0);
-                    SendMessageW(setCtl[fi], EM_SETCUEBANNER, TRUE, (LPARAM)L"Instructions sent to the model at the start of every chat");
-                    y += sysRow + sysExtra;
-                }
-                else if (!strcmp(f->key, "toolset"))
-                {
-                    setCtl[fi] = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                                 x + lw, y, w - lw - 10, 200, pg, (HMENU)(INT_PTR)IDC_TOOLSET, NULL, NULL);
-                    SetWindowTheme(setCtl[fi], G.dark ? L"DarkMode_CFD" : L"CFD", NULL);
-                    ts_combo_fill(setCtl[fi]);
-                    ts_combo_set(setCtl[fi], G.toolset);
-                }
-                else if (!strcmp(f->key, "provider"))
-                {
-                    setCtl[fi] = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                                 x + lw, y, w - lw - 10, 200, pg, (HMENU)(INT_PTR)IDC_PROVIDER, NULL, NULL);
-                    SetWindowTheme(setCtl[fi], G.dark ? L"DarkMode_CFD" : L"CFD", NULL);
-                    SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"llama-server");
-                    SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"OpenAI-compatible API (OpenAI, Gemini, Claude ...)");
-                    SendMessageW(setCtl[fi], CB_SETCURSEL, (WPARAM)G.provider, 0);
-                }
-                else if (!strcmp(f->key, "url"))
-                { /* two controls in one place: the box for llama-server, an editable list of API base URLs (G.urls) for
-                     OpenAI-compatible APIs; url_show() swaps them when Server type changes */
-                    wchar_t *wl = w_from(cfg_llurl(&G)); /* each box keeps its own URL: switching type brings it back */
-                    hUrlEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wl, WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, x + lw, y, w - lw - 10, 24, pg,
-                                               (HMENU)(INT_PTR)IDC_URLEDIT, NULL, NULL);
-                    free(wl);
-                    hUrlCombo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN | CBS_AUTOHSCROLL,
-                                                x + lw, y, w - lw - 10, 240, pg, (HMENU)(INT_PTR)IDC_URLCOMBO, NULL, NULL);
-                    SetWindowTheme(hUrlCombo, G.dark ? L"DarkMode_CFD" : L"CFD", NULL);
-                    SendMessageW(hUrlCombo, CB_LIMITTEXT, (WPARAM)(sizeof G.url - 1), 0);
-                    SendMessageW(hUrlCombo, CB_SETDROPPEDWIDTH, 440, 0); /* whole URLs (the Gemini one is long) */
-                    for (const char *p = G.urls; *p;)
-                    {
-                        const char *e = strchr(p, '|');
-                        size_t n = e ? (size_t)(e - p) : strlen(p);
-                        if (n)
-                        {
-                            char *one = xstrndup(p, n);
-                            wchar_t *wo = w_from(one);
-                            SendMessageW(hUrlCombo, CB_ADDSTRING, 0, (LPARAM)wo);
-                            free(wo);
-                            free(one);
-                        }
-                        p += n + (e ? 1 : 0);
-                    }
-                    if (G.provider == 1)
-                        SetWindowTextW(hUrlCombo, wv);
-                    else if (SendMessageW(hUrlCombo, CB_GETCOUNT, 0, 0) > 0)
-                        SendMessageW(hUrlCombo, CB_SETCURSEL, 0, 0); /* the API used last */
-                    setCtl[fi] = G.provider == 1 ? hUrlCombo : hUrlEdit;
-                    /* the key box shows G.key, which belongs to G.url */
-                    memcpy(s_keys, G.keys, sizeof s_keys);
-                    snprintf(s_keyurl, sizeof s_keyurl, "%s", G.url);
-                    tip_add(tt, G.provider == 1 ? hUrlEdit : hUrlCombo, it->tip); /* the shown one gets it below */
-                    ShowWindow(setCtl[fi], SW_SHOW);
-                }
-                else if (!strcmp(f->key, "fsroot") || !strcmp(f->key, "kvdir") || !strcmp(f->key, "kbdir"))
-                { /* folder: edit box + "..." button that opens the folder picker */
-                    int bid = !strcmp(f->key, "fsroot") ? IDC_BROWSE_FS : !strcmp(f->key, "kvdir") ? IDC_BROWSE_KV : IDC_BROWSE_KB;
-                    HWND bb;
-                    setCtl[fi] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wv, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, x + lw, y, w - lw - 10 - 40, 24, pg, NULL, NULL, NULL);
-                    bb = mkbtn(pg, L"...", bid);
-                    MoveWindow(bb, x + w - 10 - 36, y, 36, 24, FALSE);
-                    tip_add(tt, bb, "Choose the folder");
-                }
-                else
-                    setCtl[fi] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wv, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, x + lw, y, w - lw - 10, 24, pg, NULL, NULL, NULL);
-                if (f->kind == 1)
-                {
-                    char cue[80];
-                    snprintf(cue, sizeof cue, "%s%s", srvdef[fi][0] ? "server: " : "server default", srvdef[fi]);
-                    wchar_t *wc = w_from(cue);
-                    SendMessageW(setCtl[fi], EM_SETCUEBANNER, TRUE, (LPARAM)wc);
-                    free(wc);
-                }
-                tip_add(tt, hl, it->tip);
-                tip_add(tt, setCtl[fi], it->tip);
-                free(wv);
-                free(v.p);
-            }
-            free(lb);
-            if (it->half)
-            {
-                if (half)
-                    y += rowH;
-                half = !half;
-            }
-            else
-                y += rowH;
+            y += 8;
+            continue;
         }
+        int fi = it->key[0] == '!' ? -1 : fidx(it->key);
+        if (it->key[0] != '!' && (fi < 0 || !FIELDS[fi].label))
+            continue;
+        if (nCard >= S_MAXCARD)
+            break;
+        const Field *f = fi >= 0 ? &FIELDS[fi] : NULL;
+        int isSys = f && !strcmp(f->key, "sys"), below = f && set_below(f->key);
+        int ctlw = set_ctl_w(it, f), textw = (below && !isSys) ? cw - 36 : cw - 36 - ctlw - 24, dh = 0, th, ch, rowY = 0, rowH = 0, ty, mid;
+        SCard *c = &sCard[nCard];
+        memset(c, 0, sizeof *c);
+        c->title = w_from(it->label ? it->label : f->label);
+        c->desc = it->desc ? w_from(it->desc) : NULL;
+        if (c->desc)
+        {
+            RECT q = {0, 0, textw, 0};
+            SelectObject(mdc, hFontS);
+            DrawTextW(mdc, c->desc, -1, &q, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+            dh = q.bottom;
+        }
+        th = 20 + (dh ? 3 + dh : 0);
+        if (below)
+        {
+            rowH = isSys ? 170 : 34;
+            rowY = y + 16 + th + 12;
+            ch = 16 + th + 12 + rowH + 16;
+            ty = y + 16;
+        }
+        else
+        {
+            ch = th + 32;
+            if (ch < 62)
+                ch = 62;
+            ty = y + (ch - th) / 2;
+        }
+        SetRect(&c->rc, cx, y, cr, y + ch);
+        SetRect(&c->tr, cx + 18, ty, cx + 18 + textw, ty + 20);
+        SetRect(&c->dr, cx + 18, ty + 23, cx + 18 + textw, ty + 23 + dh);
+        nCard++;
+        tip_card(nCard - 1, it->tip);
+        mid = below ? rowY + rowH / 2 : y + ch / 2;
+        int rx = cr - 18 - ctlw, fw = cw - 36; /* right control x; full width under the text */
+        if (!f)
+        { /* action cards */
+            if (!strcmp(it->key, "!reset"))
+                tip_add(tt, set_btn(pg, L"Reset", IDC_RESET, rx, mid - 16, 100, 32), it->tip);
+            else if (!strcmp(it->key, "!tools"))
+                tip_add(tt, set_btn(pg, L"Choose tools...", IDC_TOOLSDLG, rx, mid - 16, 150, 32), it->tip);
+            else if (!strcmp(it->key, "!mcp"))
+            {
+                tip_add(tt, set_btn(pg, L"Edit servers...", IDC_MCPEDIT, rx, mid - 16, 130, 32), "Edit the MCP server list (data\\mcp.json): local programs (stdio) or HTTP servers whose tools the model can call.");
+                tip_add(tt, set_btn(pg, L"Reload", IDC_MCPRELOAD, rx + 138, mid - 16, 96, 32), "Restart the MCP servers and load their tools again, e.g. after editing the list.");
+            }
+            y += ch + 6;
+            continue;
+        }
+        if (f->kind == 3)
+        {
+            setCtl[fi] = c->tgl = CreateWindowExW(0, L"LCToggle", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, rx, mid - TGH / 2, TGW, TGH, pg, NULL, NULL, NULL);
+            SendMessageW(setCtl[fi], BM_SETCHECK, *(int *)((char *)&G + f->off) ? BST_CHECKED : BST_UNCHECKED, 0);
+            tip_add(tt, setCtl[fi], it->tip);
+            y += ch + 6;
+            continue;
+        }
+        SB v = {0};
+        if (f->kind <= 1)
+            sb_puts(&v, (const char *)&G + f->off); /* real text, not the file's escaped form */
+        else
+            field_get(&G, f, &v);
+        wchar_t *wv = isSys ? sys_to_edit(G.sys) : w_from(sbs(&v));
+        if (isSys)
+        { /* saved-prompt picker right of the title: [ name combo v ] [Save] [Delete]; the prompt under the text */
+            int py = ty + 10;
+            hSysCombo = set_combo(pg, rx, py, 220, CBS_DROPDOWN | CBS_AUTOHSCROLL, IDC_SYSLIST);
+            SendMessageW(hSysCombo, CB_LIMITTEXT, (WPARAM)(sizeof G.sysname - 1), 0);
+            SendMessageW(hSysCombo, CB_SETCUEBANNER, 0, (LPARAM)L"Saved prompts / new name");
+            sysp_fill_combo(G.sysname);
+            ShowWindow(hSysCombo, SW_SHOW);
+            set_btn(pg, L"Save", IDC_SYSSAVE, rx + 228, py - 15, 70, 30);
+            set_btn(pg, L"Delete", IDC_SYSDEL, rx + 306, py - 15, 76, 30);
+            tip_add(tt, hSysCombo, "Pick a saved prompt, or type a new name and press Save to store the text below under it.");
+            hSysEdit = setCtl[fi] = set_field(pg, cx + 18, rowY, fw, rowH, wv, 1, 0);
+            SendMessageW(setCtl[fi], EM_SETLIMITTEXT, (WPARAM)(sizeof G.sys - 1), 0);
+            SendMessageW(setCtl[fi], EM_SETCUEBANNER, TRUE, (LPARAM)L"Instructions sent to the model at the start of every chat");
+        }
+        else if (!strcmp(f->key, "toolset"))
+        {
+            setCtl[fi] = set_combo(pg, rx, mid, ctlw, CBS_DROPDOWNLIST, IDC_TOOLSET);
+            ts_combo_fill(setCtl[fi]);
+            ts_combo_set(setCtl[fi], G.toolset);
+            ShowWindow(setCtl[fi], SW_SHOW);
+        }
+        else if (!strcmp(f->key, "provider"))
+        {
+            setCtl[fi] = set_combo(pg, rx, mid, ctlw, CBS_DROPDOWNLIST, IDC_PROVIDER);
+            SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"llama-server");
+            SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"OpenAI-compatible API (OpenAI, Gemini, Claude ...)");
+            SendMessageW(setCtl[fi], CB_SETCURSEL, (WPARAM)G.provider, 0);
+            ShowWindow(setCtl[fi], SW_SHOW);
+        }
+        else if (!strcmp(f->key, "url"))
+        { /* two controls in one place: the box for llama-server, an editable list of API base URLs (G.urls) for
+             OpenAI-compatible APIs; url_show() swaps them when Server type changes */
+            wchar_t *wl = w_from(cfg_llurl(&G)); /* each box keeps its own URL: switching type brings it back */
+            hUrlEdit = set_field(pg, cx + 18, rowY, fw, rowH, wl, 0, IDC_URLEDIT);
+            free(wl);
+            ShowWindow(hUrlEdit, SW_HIDE);
+            hUrlCombo = set_combo(pg, cx + 18, mid, fw, CBS_DROPDOWN | CBS_AUTOHSCROLL, IDC_URLCOMBO);
+            SendMessageW(hUrlCombo, CB_LIMITTEXT, (WPARAM)(sizeof G.url - 1), 0);
+            for (const char *p = G.urls; *p;)
+            {
+                const char *e = strchr(p, '|');
+                size_t n = e ? (size_t)(e - p) : strlen(p);
+                if (n)
+                {
+                    char *one = xstrndup(p, n);
+                    wchar_t *wo = w_from(one);
+                    SendMessageW(hUrlCombo, CB_ADDSTRING, 0, (LPARAM)wo);
+                    free(wo);
+                    free(one);
+                }
+                p += n + (e ? 1 : 0);
+            }
+            if (G.provider == 1)
+                SetWindowTextW(hUrlCombo, wv);
+            else if (SendMessageW(hUrlCombo, CB_GETCOUNT, 0, 0) > 0)
+                SendMessageW(hUrlCombo, CB_SETCURSEL, 0, 0); /* the API used last */
+            setCtl[fi] = G.provider == 1 ? hUrlCombo : hUrlEdit;
+            /* the key box shows G.key, which belongs to G.url */
+            memcpy(s_keys, G.keys, sizeof s_keys);
+            snprintf(s_keyurl, sizeof s_keyurl, "%s", G.url);
+            tip_add(tt, G.provider == 1 ? hUrlEdit : hUrlCombo, it->tip); /* the shown one gets it below */
+            ShowWindow(setCtl[fi], SW_SHOW);
+        }
+        else if (!strcmp(f->key, "fsroot") || !strcmp(f->key, "kvdir") || !strcmp(f->key, "kbdir"))
+        { /* folder: field + Browse (the folder picker) */
+            int bid = !strcmp(f->key, "fsroot") ? IDC_BROWSE_FS : !strcmp(f->key, "kvdir") ? IDC_BROWSE_KV : IDC_BROWSE_KB;
+            setCtl[fi] = set_field(pg, cx + 18, rowY, fw - 108, rowH, wv, 0, 0);
+            tip_add(tt, set_btn(pg, L"Browse...", bid, cx + 18 + fw - 100, rowY + 1, 100, rowH - 2), "Choose the folder");
+        }
+        else if (below)
+            setCtl[fi] = set_field(pg, cx + 18, rowY, fw, rowH, wv, 0, 0);
+        else
+            setCtl[fi] = set_field(pg, rx, mid - 17, ctlw, 34, wv, 0, 0);
+        if (f->kind == 1)
+        {
+            char cue[80];
+            snprintf(cue, sizeof cue, "%s%s", srvdef[fi][0] ? "server: " : "server default", srvdef[fi]);
+            wchar_t *wc = w_from(cue);
+            SendMessageW(setCtl[fi], EM_SETCUEBANNER, TRUE, (LPARAM)wc);
+            free(wc);
+        }
+        tip_add(tt, setCtl[fi], it->tip);
+        free(wv);
+        free(v.p);
+        y += ch + 6;
     }
-    mkbtn(hSet, L"Reset sampling", IDC_RESET);
+    ReleaseDC(pg, mdc);
+    setContentH = y + 28;
+    {
+        SCROLLINFO si;
+        memset(&si, 0, sizeof si);
+        si.cbSize = sizeof si;
+        si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL;
+        si.nMax = setContentH - 1;
+        si.nPage = (UINT)setPageH;
+        SetScrollInfo(pg, SB_VERT, &si, TRUE);
+    }
     mkbtn(hSet, L"OK", IDOK);
     mkbtn(hSet, L"Cancel", IDCANCEL);
-    MoveWindow(GetDlgItem(hSet, IDC_RESET), 20, CH - 47, 150, 34, TRUE);
-    MoveWindow(GetDlgItem(hSet, IDOK), CW - 190, CH - 47, 80, 34, TRUE);
-    MoveWindow(GetDlgItem(hSet, IDCANCEL), CW - 100, CH - 47, 80, 34, TRUE);
-    tip_add(tt, GetDlgItem(hSet, IDC_RESET), "Clear all sampling overrides, so every value comes from llama-server again. Takes effect with OK.");
-    for (HWND c = GetWindow(hSet, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
-        if (!is_set_hdr(c))
-            SendMessageW(c, WM_SETFONT, (WPARAM)hFont, TRUE);
-    for (HWND c = GetWindow(pg, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
-        if (!is_set_hdr(c))
-            SendMessageW(c, WM_SETFONT, (WPARAM)hFont, TRUE);
+    MoveWindow(GetDlgItem(hSet, IDOK), CW - 220, setPageH + (SBAR_H - 34) / 2, 96, 34, TRUE);
+    MoveWindow(GetDlgItem(hSet, IDCANCEL), CW - 116, setPageH + (SBAR_H - 34) / 2, 96, 34, TRUE);
+    sNavAct = 0;
+    sNavHot = sNavLock = -1;
+    sNavPill = SNAV_TOP + SNAV_ROW / 2.0;
     setDone = 0;
     EnableWindow(hMain, FALSE);
     ShowWindow(hSet, SW_SHOW);
+    SetFocus(hSetNav);
     MSG msg;
-    HWND lastFocus = NULL;
+    HWND lastFocus = GetFocus();
     while (!setDone && GetMessageW(&msg, NULL, 0, 0) > 0)
     {
         if (!IsDialogMessageW(hSet, &msg))
@@ -1131,7 +1881,7 @@ static void show_settings(void)
             DispatchMessageW(&msg);
         }
         if (!setDone && GetFocus() != lastFocus)
-            setpage_show(lastFocus = GetFocus()); /* Tab to a field below the visible part: scroll it in */
+            setpage_show(lastFocus = GetFocus()); /* Tab to a field outside the visible part: glide it in */
     }
     EnableWindow(hMain, TRUE);
     SetForegroundWindow(hMain);

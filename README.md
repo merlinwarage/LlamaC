@@ -163,17 +163,17 @@ Use a cloud API only for content you are allowed to share with that provider.
 
 **Connection** has the **Server type** (llama-server or OpenAI-compatible API), the server URL, the API key (stored encrypted for your Windows account) and the **Model**, which is normally picked from the list in the main window.
 
-Settings are grouped into sections: **Connection**, **Chat template & profiles**, **Context & compression**, **Knowledge folder**, **Sampling**, **Tools & memory** and **Display**. Hover any label or field for an explanation of what it does and what an empty value or `0` means. Folder fields (root folder, KV slot folder, knowledge folder) have a **...** button that opens a folder picker. The fields scroll when they are taller than 700 px (or 80% of the screen); **Reset sampling**, **OK** and **Cancel** stay below them.
+Settings is one scrolling page of sections: **Connection**, **Prompt & profiles**, **Sampling**, **Request & template**, **Context & compression**, **Knowledge folder**, **Tools & memory**, **LlamaC Loop**, **Display** and **Copilot**. The list on the left highlights the section in view; click one to glide there (Up / Down / Home / End work when the list has the focus). Each setting is a card with a short description; hover the card or its control for the full explanation of what it does and what an empty value or `0` means. On/off settings are switches, and a click anywhere on the card flips them. Folder fields (root folder, KV slot folder, knowledge folder) have a **Browse...** button that opens a folder picker. Nothing is applied until **OK**.
 
-Sampling fields left empty are not sent, so llama-server's own values apply. The grey hint in each box shows the server value. **Reset sampling** clears all sampling overrides.
+Sampling fields left empty are not sent, so llama-server's own values apply. The grey hint in each box shows the server value. **Reset** (at the end of Sampling) clears all sampling overrides.
 
 The **System prompt** can hold up to 4095 bytes (accented characters take 2 bytes). **Save** and **Delete** next to the name box keep named **profiles** in `data\prompts.json`. A profile stores the prompt together with the reminder, tool set, the built-in tools switched off, temperature, top-k, top-p, min-p, think budget and template kwargs. To change the prompt limit, edit the size of `sys` in `src/config.h` and rebuild. Model names of any length are supported.
 
 ## Copilot mode
 
-Turn on **Copilot mode** under **Settings > Display** to keep LlamaC in the tray and ask it something from any program.
+Turn on **Copilot mode** under **Settings > Copilot** to keep LlamaC in the tray and ask it something from any program.
 
-- The **hotkey** (default `Ctrl+Shift+Space`, set it under **Settings > Display**) or a click on the tray icon shows a small floating panel with the full input box: attachments, Think, Tools, MCP, Send/Stop and the message queue work as in the main window.
+- The **hotkey** (default `Ctrl+Shift+Space`, set it under **Settings > Copilot**) or a click on the tray icon shows a small floating panel with the full input box: attachments, Think, Tools, MCP, Send/Stop and the message queue work as in the main window.
 - The panel shows only the latest exchange and grows with the answer. **New** clears it, **Copy** copies the last reply, **Open app** brings back the main window with the whole conversation, **Hide** (or `Esc`) hides it.
 - Drag the panel by its header and resize its width at the left or right edge. In the lower half of the screen it grows upwards, in the upper half downwards. Its position is remembered.
 - Turning **Copilot mode** on and pressing **OK** switches to the panel at once. After **Open app**, the **Copilot** button in the main window's header (shown only in copilot mode) brings the panel back, as the hotkey does.
@@ -214,7 +214,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 | `summarize_file`   | Summarize a long file in a separate model call                                                                                          | no         |
 | `research`         | A sub-agent investigates with read-only tools in its own context and returns a short report                                             | no         |
 
-- The tools are limited to the **Root folder** set in Settings (type it or pick it with **...**). Paths are resolved to their real location, so links and junctions cannot escape the root. With no root folder there are no file tools.
+- The tools are limited to the **Root folder** set in Settings (type it or pick it with **Browse...**). Paths are resolved to their real location, so links and junctions cannot escape the root. With no root folder there are no file tools.
 - Write, move and delete tools only exist when **Allow file write / edit tools** is ticked.
 - `run_command` only exists when **Allow shell command tool** is ticked. It starts in the root folder, but the command itself can reach anything your Windows account can. It is not sandboxed.
 - `read_file` without `offset`/`limit` returns the first 400 lines and says how many the file has.
@@ -268,7 +268,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 
 ### Switching built-in tools on and off
 
-The **Tools 18/21** button in the input box (and **Built-in tools...** in Settings) opens a list of the built-in tools available with the current settings. Each row shows a checkbox, the tool's purpose and its approximate cost in tokens per request, and a total at the bottom. Hover the name or the shortened purpose to see the full description.
+The **Tools 18/21** button in the input box (and **Built-in tools > Choose tools...** in Settings) opens a list of the built-in tools available with the current settings. Each row shows a checkbox, the tool's purpose and its approximate cost in tokens per request, and a total at the bottom. Hover the name or the shortened purpose to see the full description.
 
 - **Unticked tools** are not sent to the model. If the model still calls one, for example because it saw it earlier in the chat, the call is refused.
 - **Saved** in the settings, and in a profile when you **Save** the profile. A coding profile can keep the file tools, while a chat profile drops them.
@@ -302,7 +302,7 @@ The **S 3/13** button in the input box opens the **Skills** list. It works like 
 
 ### AGENTS.md
 
-[AGENTS.md](https://agents.md) is a README for coding agents: a project's build and test commands, conventions and things to avoid. Many coding tools read it automatically. When **Load AGENTS.md into the system prompt** is on (Settings, Tools & memory; on by default), LlamaC adds these files to the system message if they exist:
+[AGENTS.md](https://agents.md) is a README for coding agents: a project's build and test commands, conventions and things to avoid. Many coding tools read it automatically. When **AGENTS.md** is on (Settings > Tools & memory; on by default), LlamaC adds these files to the system message if they exist:
 
 1. `%USERPROFILE%\.agents\AGENTS.md`: your own rules for every project.
 2. `<file tools root folder>\AGENTS.md`: the project's rules. It comes second and is marked as taking priority.
@@ -313,7 +313,7 @@ The **S 3/13** button in the input box opens the **Skills** list. It works like 
 
 ### MCP servers
 
-Click **Edit MCP servers...** in Settings to open the built-in `mcp.json` editor (JSON is validated on save). Click **Reload MCP** to connect, and the result appears in the status bar. Both transports are implemented with no third-party code.
+Click **Edit servers...** (Settings > Tools & memory > MCP servers) to open the built-in `mcp.json` editor (JSON is validated on save). Click **Reload** to connect, and the result appears in the status bar. Both transports are implemented with no third-party code.
 
 ```json
 {
@@ -396,7 +396,7 @@ With **Auto-compress when context is low** ticked, llamac keeps long chats withi
 
 ## LlamaC Loop: long tasks in fresh sessions
 
-**LlamaC Loop** (Settings > Tools & memory) is for agent tasks far larger than the context window, for example a refactoring that reads and edits hundreds of files with a 32k-64k model. Compression keeps one chat going by summarizing it again and again, so details drift. The loop instead starts each stretch of work in a new chat with an empty context, and carries over the parts that must not drift unchanged.
+**LlamaC Loop** (Settings > LlamaC Loop) is for agent tasks far larger than the context window, for example a refactoring that reads and edits hundreds of files with a 32k-64k model. Compression keeps one chat going by summarizing it again and again, so details drift. The loop instead starts each stretch of work in a new chat with an empty context, and carries over the parts that must not drift unchanged.
 
 - **When:** before a generation, when the prompt passes **Handoff at %** of the context (default 70) and the session has done at least two tool rounds. A message you just sent is answered first; the handoff comes after its tool rounds.
 - **Handoff notes:** a message from the loop asks the model, in the same context, for handoff notes with fixed sections (status, what is already used, findings, decisions, next steps). The server's prompt cache stays valid, so only the notes are generated. The remaining 30% is room for them. The request asks for no tool call (`tool_choice: none`; the tools stay in the prompt, so the cache still applies), and tool calls in that reply are not run.
