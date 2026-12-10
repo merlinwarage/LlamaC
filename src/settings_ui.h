@@ -78,8 +78,7 @@ static char *ctl_value(int fi)
         return NULL;
     if (!strcmp(FIELDS[fi].key, "toolset"))
     {
-        int s = (int)SendMessageW(setCtl[fi], CB_GETCURSEL, 0, 0);
-        snprintf(b, sizeof b, "%d", s < 0 ? 0 : s);
+        snprintf(b, sizeof b, "%d", ts_combo_get(setCtl[fi]));
         return xstrdup(b);
     }
     return get_text(setCtl[fi]);
@@ -99,7 +98,7 @@ static void ctl_set(int fi, const char *v)
     if (fi < 0 || !setCtl[fi] || !v)
         return;
     if (!strcmp(FIELDS[fi].key, "toolset"))
-        SendMessageW(setCtl[fi], CB_SETCURSEL, (WPARAM)atoi(v), 0);
+        ts_combo_set(setCtl[fi], atoi(v));
     else
     {
         wchar_t *w = w_from(v);
@@ -337,7 +336,7 @@ static const SItem SLAY_L[] = {
     {"#", "Chat template & profiles", NULL, 0},
     {"sys", NULL, "Sent as the system message at the start of every request. Save / Delete keep named profiles in data\\prompts.json: the prompt together with the reminder, tool set, temperature, top-k/p, min-p, reasoning budget and template kwargs.", 0},
     {"remind", "Reminder", "A few words added to the end of your latest message when it is sent (not stored, not shown), e.g. 'Answer in Hungarian. Keep it short.' Small models follow instructions at the end of the context better than ones at the start. Costs a few tokens; the prompt cache stays valid.", 0},
-    {"toolset", "Tool set", "Which tools the model gets. All: file, shell, memory, guides, MCP. Chat: date, memory, guides and MCP only - fewer tool definitions (often 1-2k tokens less per request) and fewer wrong tool choices. None: no tools at all (needed for token confidence shading).", 0},
+    {"toolset", "Tool set", "Which tools the model gets; the Tools button in the input box switches it too. All: every tool. Coding: files, search, edit, shell, plan, research. Research: read-only files, summaries, research, memory. Writing: read and write documents, no shell. Chat: date, memory, guides and MCP. None: no tools at all (needed for token confidence shading). Smaller sets mean fewer tool definitions (often 1-3k tokens less per request) and fewer wrong tool choices. Tools unticked in the Tools list stay off in every set; MCP tools are in every set but None.", 0},
     {"kwargs", "Template kwargs", "JSON object passed to the server's Jinja chat template as chat_template_kwargs, e.g. {\"enable_thinking\": false}. Ignored unless it is a valid JSON object. Also sent with the compression summary request.", 0},
     {"rfmt", "Reasoning format", "Sent as reasoning_format: auto, none or deepseek. Empty = server setting. Decides whether the model's thinking arrives separately (shown as a Thinking block) or inline in the answer.", 0},
     {"stop", "Stop strings", "Generation stops when one of these appears. Separate several with |, e.g.  </answer>|###", 0},
@@ -665,10 +664,7 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         { /* show the dialog for the tool set and Enable tools as chosen here, not yet applied */
             int fs = fidx("toolset"), fo = fidx("tools"), set = G.toolset, on = G.tools_on;
             if (fs >= 0 && setCtl[fs])
-            {
-                int s = (int)SendMessageW(setCtl[fs], CB_GETCURSEL, 0, 0);
-                set = s < 0 ? 0 : s;
-            }
+                set = ts_combo_get(setCtl[fs]);
             if (fo >= 0 && setCtl[fo])
                 on = SendMessageW(setCtl[fo], BM_GETCHECK, 0, 0) == BST_CHECKED;
             tools_dialog(h, s_tooloff, sizeof s_tooloff, set, on);
@@ -730,10 +726,7 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 if (f->kind == 3)
                     *(int *)((char *)&G + f->off) = (SendMessageW(setCtl[i], BM_GETCHECK, 0, 0) == BST_CHECKED);
                 else if (!strcmp(f->key, "toolset"))
-                {
-                    int s = (int)SendMessageW(setCtl[i], CB_GETCURSEL, 0, 0);
-                    G.toolset = s < 0 ? 0 : s;
-                }
+                    G.toolset = ts_combo_get(setCtl[i]);
                 else if (!strcmp(f->key, "provider"))
                 {
                     int s = (int)SendMessageW(setCtl[i], CB_GETCURSEL, 0, 0);
@@ -1028,10 +1021,8 @@ static void show_settings(void)
                     setCtl[fi] = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
                                                  x + lw, y, w - lw - 10, 200, pg, (HMENU)(INT_PTR)IDC_TOOLSET, NULL, NULL);
                     SetWindowTheme(setCtl[fi], G.dark ? L"DarkMode_CFD" : L"CFD", NULL);
-                    SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"All tools");
-                    SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"Chat: date, memory, guides, MCP");
-                    SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"None");
-                    SendMessageW(setCtl[fi], CB_SETCURSEL, (WPARAM)G.toolset, 0);
+                    ts_combo_fill(setCtl[fi]);
+                    ts_combo_set(setCtl[fi], G.toolset);
                 }
                 else if (!strcmp(f->key, "provider"))
                 {

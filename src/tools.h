@@ -30,6 +30,8 @@ static char *shot_call(J *a);
 static void extra_register(void);
 static char *mcp_call_tool(int srv, const char *rname, J *args); /* mcp.h */
 static char *mem_call(const char *tool, J *args);
+static char *research_call(J *args); /* research.h: the research sub-agent */
+static void research_register(void);
 static char *date_call(void);      /* below */
 static void mem_register(void);    /* memory.h */
 static void fs_register(void);     /* tools_fs.h */
@@ -140,16 +142,66 @@ static void name_list_set(char *list, size_t cap, const char *name, int in)
             strcat(list, k + 1);
     }
 }
-/* Tool set 1 ("chat"): no file or shell tools - fewer, cheaper tool definitions and fewer wrong tool choices for
-   small models. MCP tools stay, since the user configured them on purpose. Built-in tools the user switched off in
-   the Tools dialog are never sent. */
+/* Tool sets (setting toolset; the number is what is saved, the table order is the order shown). Fewer tool
+   definitions mean fewer tokens per request and fewer wrong tool choices, which matters most for small models.
+   MCP tools stay in every set but None, since the user configured them on purpose (the MCP button switches servers).
+   Built-in tools the user switched off in the Tools dialog are never sent, in any set. */
+static const struct
+{
+    int id;
+    const char *name, *desc;
+} TOOLSETS[] = {
+    {0, "All", "every available tool"},
+    {3, "Coding", "find, read, edit and write files, run commands, plan, research"},
+    {4, "Research", "read and search files, summaries, research, memory, guides - nothing is changed"},
+    {5, "Writing", "read and write documents, summaries, plan - no shell"},
+    {1, "Chat", "date, memory, guides, MCP"},
+    {2, "None", "no tools"},
+};
+#define NTOOLSETS ((int)(sizeof TOOLSETS / sizeof TOOLSETS[0]))
+static const char *toolset_name(int set)
+{
+    for (int i = 0; i < NTOOLSETS; i++)
+        if (TOOLSETS[i].id == set)
+            return TOOLSETS[i].name;
+    return "All";
+}
+static int str_in(const char *s, const char *const *list)
+{
+    for (int i = 0; list[i]; i++)
+        if (!strcmp(s, list[i]))
+            return 1;
+    return 0;
+}
 static int toolset_allows(int set, const Tool *t) /* the tool set alone, ignoring the Tools dialog's off list */
 {
+    static const char *const chat[] = {"get_datetime", "read_guide", "use_skill", "ask_user", NULL};
+    static const char *const coding[] = {"list_directory", "read_file", "grep", "glob", "find_symbol", "edit_file", "multi_edit", "write_file",
+                                         "run_command", "update_plan", "ask_user", "research", "read_guide", "use_skill", NULL};
+    static const char *const research[] = {"list_directory", "read_file", "search_files", "grep", "glob", "find_symbol", "summarize_file",
+                                           "research", "get_datetime", "read_guide", "use_skill", "ask_user", "update_plan", NULL};
+    static const char *const writing[] = {"list_directory", "read_file", "search_files", "glob", "summarize_file", "write_file", "edit_file",
+                                          "get_datetime", "read_guide", "use_skill", "ask_user", "update_plan", NULL};
+    const char *n = t->rname;
     if (set == 2)
         return 0;
-    if (set == 1 && t->kind == 0)
-        return !strcmp(t->rname, "get_datetime") || !strncmp(t->rname, "memory_", 7) || !strcmp(t->rname, "read_guide") || !strcmp(t->rname, "use_skill") || !strcmp(t->rname, "ask_user") ||
-               (G.loop && (!strcmp(t->rname, "update_plan") || !strcmp(t->rname, "save_note"))); /* LlamaC Loop: checklist + notes */
+    if (set == 0 || t->kind != 0)
+        return 1;
+    if (G.loop && (!strcmp(n, "update_plan") || !strcmp(n, "save_note"))) /* LlamaC Loop: checklist + notes */
+        return 1;
+    if (G.loop && set == 3 && (!strcmp(n, "copy_lines") || !strcmp(n, "compare_lines"))) /* the loop's long file tasks */
+        return 1;
+    switch (set)
+    {
+    case 1:
+        return str_in(n, chat) || !strncmp(n, "memory_", 7);
+    case 3:
+        return str_in(n, coding);
+    case 4:
+        return str_in(n, research) || !strncmp(n, "memory_", 7);
+    case 5:
+        return str_in(n, writing);
+    }
     return 1;
 }
 static int tool_in_set(const Tool *t)
@@ -158,12 +210,10 @@ static int tool_in_set(const Tool *t)
         return 0;
     return toolset_allows(G.toolset, t);
 }
-/* "tools" array for the chat completion request (NULL = send no tools) */
-static char *tools_schema_build(void)
+/* "tools" array of the tools keep() accepts (NULL = none) */
+static char *tools_schema_filter(int (*keep)(const Tool *))
 {
     int any = 0;
-    if (!G.tools_on || G.toolset == 2)
-        return NULL;
     tl_enter();
     if (!g_ntools)
     {
@@ -175,7 +225,7 @@ static char *tools_schema_build(void)
     for (int i = 0; i < g_ntools; i++)
     {
         Tool *t = &g_tools[i];
-        if (!tool_in_set(t))
+        if (!keep(t))
             continue;
         if (any++)
             sb_putc(&s, ',');
@@ -195,6 +245,13 @@ static char *tools_schema_build(void)
         return NULL;
     }
     return s.p;
+}
+/* "tools" array for the chat completion request (NULL = send no tools) */
+static char *tools_schema_build(void)
+{
+    if (!G.tools_on || G.toolset == 2)
+        return NULL;
+    return tools_schema_filter(tool_in_set);
 }
 
 /* ---------- approval ---------- */
@@ -320,7 +377,9 @@ static int tool_allowed(const Tool *t, const char *args)
 }
 
 /* ---------- executor ---------- */
-static char *tool_execute(const char *name, const char *args)
+/* sub = called by the research sub-agent (research.h): its reads are what the LlamaC Loop read gate asks for (they
+   stay out of the main context), so the gate does not apply */
+static char *tool_execute_x(const char *name, const char *args, int sub)
 {
     Tool t;
     int found = 0;
@@ -341,7 +400,7 @@ static char *tool_execute(const char *name, const char *args)
         return xstrdup("Error: tools are disabled in Settings");
     if (t.kind == 0 && name_in_list(G.tooloff, t.name))
         return xstrdup("Error: the user has switched this tool off. Do not call it again; continue without it.");
-    if (g_loop_noread && (t.kind != 0 || !strcmp(t.rname, "read_file") || !strcmp(t.rname, "grep") || !strcmp(t.rname, "search_files") ||
+    if (g_loop_noread && !sub && (t.kind != 0 || !strcmp(t.rname, "read_file") || !strcmp(t.rname, "grep") || !strcmp(t.rname, "search_files") ||
                           !strcmp(t.rname, "find_symbol") || !strcmp(t.rname, "summarize_file")))
     { /* LlamaC Loop read gate (loop_ui.h loop_gate_tools): models ignored "save first" advice and read until the handoff */
         char m[600];
@@ -403,6 +462,8 @@ static char *tool_execute(const char *name, const char *args)
         res = ask_call(a);
     else if (t.kind == 0 && !strcmp(t.rname, "screenshot"))
         res = shot_call(a);
+    else if (t.kind == 0 && !strcmp(t.rname, "research"))
+        res = research_call(a);
     else
         res = t.kind == 0 ? fs_call(t.rname, a) : mcp_call_tool(t.srv, t.rname, a);
     if (!res)
@@ -411,6 +472,7 @@ static char *tool_execute(const char *name, const char *args)
     j_free(a);
     return res ? res : xstrdup("");
 }
+static char *tool_execute(const char *name, const char *args) { return tool_execute_x(name, args, 0); }
 static int tool_is_ro(const char *name)
 {
     int ro = 0;
@@ -497,8 +559,8 @@ static DWORD WINAPI tool_runner(LPVOID arg)
                 nms[i] = "";
             if (!ars[i])
                 ars[i] = "{}";
-            if (!tool_is_ro(nms[i]) || !strcmp(nms[i], "summarize_file"))
-                allro = 0; /* summarize_file is read-only but uses the shared g_req handle (and the KV slot) */
+            if (!tool_is_ro(nms[i]) || !strcmp(nms[i], "summarize_file") || !strcmp(nms[i], "research"))
+                allro = 0; /* summarize_file and research are read-only but use the shared g_req handle (and the KV slot) */
         }
     }
     if (n > 1 && allro)
@@ -769,6 +831,7 @@ static void tools_apply_settings(void)
     guides_register();
     skills_register();
     extra_register();
+    research_register();
     if (G.tools_on && !g_mcp_started)
         mcp_start_async();
 }
@@ -780,6 +843,7 @@ static void tools_startup(void)
     guides_register();
     skills_register();
     extra_register();
+    research_register();
     if (G.tools_on)
         mcp_start_async();
 }

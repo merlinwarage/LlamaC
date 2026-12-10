@@ -140,7 +140,7 @@ Under **Settings > Connection**, set **Server type** to **OpenAI-compatible API*
 **What is off in this mode,** because these are llama-server features:
 
 - Top K, Min P, repeat penalty, DRY and the think budget. They stay visible in Settings but are not sent.
-- Template kwargs, Reasoning format and the **Think** button.
+- Template kwargs, Reasoning format, and **Off** in the **Think** menu. Its effort levels (low, medium, high) are sent as `reasoning_effort`; a model without reasoning may reject it (not tested against a cloud API).
 - Token confidence shading, KV cache per chat, and the **Template** viewer.
 - The context window counts tokens by an estimate, not with the server's tokenizer.
 
@@ -212,6 +212,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 | `compare_lines`    | Check that a copy is exact: a line range against a file, a block of it, or several files in order; finds a block when no range is given | no |
 | `find_symbol`      | Where a function, class, type or macro is defined | no         |
 | `summarize_file`   | Summarize a long file in a separate model call    | no         |
+| `research`         | A sub-agent investigates with read-only tools in its own context and returns a short report | no |
 
 - The tools are limited to the **Root folder** set in Settings (type it or pick it with **...**). Paths are resolved to their real location, so links and junctions cannot escape the root. With no root folder there are no file tools.
 - Write, move and delete tools only exist when **Allow file write / edit tools** is ticked.
@@ -224,7 +225,18 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 - **Verify command** (Settings): runs after every tool round that changed files, for example `build.bat` or `npm test`. Its output is added to the tool result, so the model sees build errors straight away. It runs in the root folder without asking, because it is your own command.
 - Read-only tools called together in one round run in parallel.
 - Tool results are capped at 60,000 characters, and at about 40% of the free context (shared by the calls of one round). Command output keeps its end, where errors are; other output keeps its beginning. ANSI colours, progress redraws and repeated warning lines are removed from command output.
-- **Tool set** (Settings, or per profile): _All tools_, _Chat_ (date, memory, guides, `ask_user` and MCP only) or _None_.
+- **Tool set** (the **Tools** button in the input box, Settings, or per profile): which tools the model gets.
+
+    | Set        | Built-in tools                                                                                                     |
+    | ---------- | ------------------------------------------------------------------------------------------------------------------ |
+    | _All_      | every available tool                                                                                               |
+    | _Coding_   | `list_directory`, `read_file`, `grep`, `glob`, `find_symbol`, `edit_file`, `multi_edit`, `write_file`, `run_command`, `update_plan`, `ask_user`, `research`, guides, skills |
+    | _Research_ | `list_directory`, `read_file`, `search_files`, `grep`, `glob`, `find_symbol`, `summarize_file`, `research`, `get_datetime`, memory, guides, skills, `ask_user`, `update_plan`. Nothing that changes files |
+    | _Writing_  | `list_directory`, `read_file`, `search_files`, `glob`, `summarize_file`, `write_file`, `edit_file`, `get_datetime`, guides, skills, `ask_user`, `update_plan`. No shell |
+    | _Chat_     | `get_datetime`, memory, guides, skills, `ask_user`                                                                 |
+    | _None_     | none                                                                                                               |
+
+    MCP tools are in every set but _None_ (switch servers with the **MCP** button). While LlamaC Loop is on, every set also has `update_plan` and `save_note`, and _Coding_ has `copy_lines` and `compare_lines`. A tool unticked in the Tools list stays off in every set; after a switch, the status line names the tools of the set that are unticked. A tool also needs its setting (root folder, file writes, shell). The working rules list only the tools in the set.
 - `read_file`, `summarize_file` and attachments read **PDF, DOCX and XLSX** as text, using a built-in decompressor and parsers (no other software needed):
     - **PDF:** text per page (`--- page N ---`). Handles compressed streams, object streams and ToUnicode font maps.
     - **Word:** paragraphs, with headings as `#`, list items as `-`, and table cells separated by `|`.
@@ -235,6 +247,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 - `multi_edit` applies all its edits in memory first. If one does not match, nothing is written and the error names that edit. The approval dialog shows the diff of all edits together.
 - `find_symbol` finds definitions, not uses, in C/C++, C#, Java, JS/TS, Python, Go, Rust and similar languages. It recognises functions, methods, classes, structs, typedefs, `#define`s and `const`/`let` assignments. Declarations (C prototypes) are marked.
 - `summarize_file` sends the file, or for long files up to 12 parts followed by a merge step, to the model in separate requests. Only the summary enters the conversation. **Summary budget** caps the model's thinking. With **Keep KV cache per chat**, the chat's cache is moved to another slot, or saved and restored, around the summary.
+- `research` hands a question to a **sub-agent**: the same server and model, with its own conversation. It gets `list_directory`, `read_file`, `search_files`, `grep`, `glob`, `find_symbol`, `get_datetime`, `memory_search`, `memory_list`, `read_guide` (those that are available and ticked) and the MCP tools of the current set. It searches and reads for up to 16 tool rounds, then writes a report: the answer, `path:line` evidence with short quotes, and what it could not verify. Only the report enters the chat, headed by the list of calls the sub-agent made, so the file contents it read do not fill the chat's context. Use it for questions that need many reads ("how does X work", "what uses Y"). The status line shows its steps; **Stop** stops it. It uses the chat's sampling, Think setting and KV-cache handling (as `summarize_file` does); without **Keep KV cache per chat**, a server with one slot recomputes the chat's prompt after it, or takes it from its prompt cache if it keeps one. It exists when tools are on and a root folder is set. Example run (Qwen4-35B-A3B, this repository's `src` folder): 4-5 rounds, 7-8 calls, 60-80 s, a 4.6 KB report with correct line references.
 
 ### Other built-in tools
 
@@ -261,9 +274,9 @@ The **Tools 18/21** button in the input box (and **Built-in tools...** in Settin
 - **The estimate** uses the model's measured characters per token. For a model not used yet it is rough until the first reply.
 - **Tested:** unticking `list_directory`, `read_file` and `search_files` lowered the tool definitions from 2,070 to 1,727 tokens (server tokenizer).
 
-MCP tools are switched per server with the **MCP** button. **Tool set** still applies on top: with _Chat_ or _None_, fewer tools are sent, whatever is ticked.
+MCP tools are switched per server with the **MCP** button. **Tool set** still applies on top: with any set but _All_, fewer built-in tools are sent, whatever is ticked, and _None_ sends no tools at all.
 
-Every built-in tool definition costs tokens in every request. In a new chat with Tool set _All_, the prompt grew by roughly 700 tokens with these tools; that figure comes from prompt sizes and includes two small test MCP servers. Use Tool set _Chat_ or _None_ when you do not need them.
+Every built-in tool definition costs tokens in every request. In a new chat with Tool set _All_, the prompt grew by roughly 700 tokens with these tools; that figure comes from prompt sizes and includes two small test MCP servers. Use a smaller tool set (_Coding_, _Research_, _Writing_, _Chat_) or _None_ when you do not need them all.
 
 ### Guides
 
@@ -408,10 +421,14 @@ With **Auto-compress when context is low** ticked, llamac keeps long chats withi
 
 Small (9B-35B) models lose track of instructions in long contexts, choose wrong tools when they have many, and often get whitespace wrong when editing. These settings address that:
 
-- **Tool set** _Chat_ or _None_ for conversations that need no files: with every built-in tool on, the tool definitions take about 2k tokens per request. The **Tools** button shows the cost of each tool and switches single tools off.
+- **Tool set** that fits the task: _Coding_ (11-14 built-in tools instead of about 25), _Research_ or _Writing_, and _Chat_ or _None_ for conversations that need no files. With every built-in tool on, the tool definitions take about 2k tokens per request. The **Tools** button switches the set; its **Choose tools ...** shows the cost of each tool and switches single tools off.
+- **`research`** keeps long investigations out of the chat's context: the model gets a short report instead of every file it would have read.
 - **Reminder** (in a profile): a line such as "Answer in Hungarian. Keep it short." is appended to your latest message when it is sent. It is not stored, and the prompt cache stays valid.
 - **Guides** instead of a long system prompt (see [Guides](#guides)).
-- The **Think** button (input box) switches thinking off with `enable_thinking: false`. For models whose template also takes `reasoning_effort` and accepts `off` (Qwen4; read from llama-server's `/props`), it sends `reasoning_effort: "off"` as well: llama-server fills in the missing setting with its default, and the template rejects two that disagree.
+- The **Think** button (input box) opens a menu, and its badge shows the choice:
+    - **Off** sends `enable_thinking: false`. For models whose template also takes `reasoning_effort` and accepts `off` (Qwen4), it sends `reasoning_effort: "off"` as well: llama-server fills in a missing setting with its default, and the template rejects two that disagree.
+    - **On** sends nothing: the model's default effort.
+    - **Effort** levels. The levels are the ones llama-server's `/props` lists for the chat template (`reasoning_effort_levels`; Qwen4: low, high, xhigh), otherwise low, medium and high. When the template takes `reasoning_effort`, the level goes into the template kwargs together with `enable_thinking: true`. When it does not (for example Qwen3), the level becomes a thinking budget (`reasoning_budget_tokens`: low 1,024, medium 4,096, high 16,384 tokens), unless **Think budget** is set in Settings. With an OpenAI-compatible API, the level is sent as `reasoning_effort` (low, medium, high). A level the current model does not offer is not sent; the tooltip says so.
 - **Think budget** (sampling) and **Summary budget** limit reasoning tokens (`reasoning_budget_tokens`, recent llama-server builds).
 - **Profiles:** **Save** next to the prompt name stores the prompt with the reminder, tool set, temperature, top-k, top-p, min-p, think budget and kwargs. Picking the profile sets them all. This fits per-model recommended sampling values.
 - **Edit reply:** correct the one wrong step of an answer and let the model continue from there (llama-server continues a final assistant message), instead of regenerating everything.
@@ -517,6 +534,7 @@ src/
   mcp_http.h        MCP over Streamable HTTP (WinHTTP, SSE)
   tools_fs.h        sandboxed file tools, multi_edit, find_symbol, summarize_file
   tools_extra.h     system_info, update_plan, ask_user, screenshot
+  research.h        research tool: read-only sub-agent with its own context
   tools_dlg.h       Built-in tools dialog (shared check-list window)
   skills.h          Agent Skills: discovery, use_skill tool, Skills dialog, /name
   kb_ui.h           knowledge folder: indexing thread, text cache, passages attached on send
@@ -591,7 +609,7 @@ Token counts come from the `usage` chunk at the end of the stream, instead of ll
 - Attachments are limited to 100 MB per file.
 - Markdown rendering is a lightweight subset, not a full CommonMark implementation.
 - The knowledge folder matches words, not meaning, and recognises a follow-up only by words such as _it_ or _that_; a follow-up without one ("Part-timers?") is searched on its own.
-- OpenAI-compatible APIs get only the standard Chat Completions fields; llama-server features (token shading, KV cache per chat, Template viewer, Think button, extra samplers) are off there. Anthropic's native Messages API is not supported, only its OpenAI-compatible endpoint, which does not return Claude's thinking.
+- OpenAI-compatible APIs get only the standard Chat Completions fields; llama-server features (token shading, KV cache per chat, Template viewer, Think off, extra samplers) are off there. Anthropic's native Messages API is not supported, only its OpenAI-compatible endpoint, which does not return Claude's thinking.
 
 ## Contributing
 

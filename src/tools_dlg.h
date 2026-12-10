@@ -339,11 +339,18 @@ static int tools_dialog(HWND owner, char *list, size_t cap, int toolset, int too
             r->tip = xstrdup(d);
         }
     tl_leave();
-    snprintf(info, sizeof info, "%s\nTools that need a setting (root folder, file writes, shell, screenshots) are listed when it is on. MCP tools: the MCP button.",
-             !tools_on      ? "Tools are off in Settings: none of these is sent."
-             : toolset == 2 ? "Tool set is None: none of these is sent. Ticks are kept for the All and Chat sets."
-             : toolset == 1 ? "Tool set is Chat: greyed-out tools are not sent; their ticks are kept for the All set."
-                            : "Untick what you do not need now: fewer tool definitions, fewer tokens and fewer wrong tool calls.");
+    {
+        char head[200];
+        if (!tools_on)
+            snprintf(head, sizeof head, "Tools are off in Settings: none of these is sent.");
+        else if (toolset == 2)
+            snprintf(head, sizeof head, "Tool set is None: none of these is sent. Ticks are kept for the other sets.");
+        else if (toolset != 0)
+            snprintf(head, sizeof head, "Tool set is %s: greyed-out tools are not in it. An unticked tool stays off in every set.", toolset_name(toolset));
+        else
+            snprintf(head, sizeof head, "Untick what you do not need now: fewer tool definitions, fewer tokens and fewer wrong tool calls.");
+        snprintf(info, sizeof info, "%s\nTools that need a setting (root folder, file writes, shell, screenshots) are listed when it is on. MCP tools: the MCP button.", head);
+    }
     memset(&sp, 0, sizeof sp);
     sp.title = L"Built-in tools";
     sp.info = info;
@@ -373,20 +380,92 @@ static void tools_btn_update(void)
     SetWindowTextW(b, t);
     {
         char tip[200];
-        if (G.toolset == 0)
-            snprintf(tip, sizeof tip, "Built-in tools: %d of %d sent. Click to choose which ones the model gets.", on, n);
-        else
-            snprintf(tip, sizeof tip, "Built-in tools: %d of %d sent (tool set: %s; %d ticked). Click to choose which ones the model gets.", on, n,
-                     G.toolset == 2 ? "None" : "Chat", ticked);
+        snprintf(tip, sizeof tip, "Tool set: %s. Built-in tools: %d of %d sent (%d ticked). Click to switch the tool set or choose tools.",
+                 toolset_name(G.toolset), on, n, ticked);
         main_tip(b, tip);
     }
     ShowWindow(b, G.tools_on ? SW_SHOW : SW_HIDE);
     InvalidateRect(b, NULL, FALSE);
 }
-/* the Tools button in the input box */
+/* Tool set combo boxes (Settings): items in TOOLSETS order, the item data is the saved set number */
+static void ts_combo_fill(HWND cb)
+{
+    for (int i = 0; i < NTOOLSETS; i++)
+    {
+        char t[160];
+        wchar_t *w;
+        snprintf(t, sizeof t, "%s%s%s", TOOLSETS[i].name, TOOLSETS[i].id == 2 ? "" : ": ", TOOLSETS[i].id == 2 ? "" : TOOLSETS[i].desc);
+        w = w_from(t);
+        SendMessageW(cb, CB_SETITEMDATA, (WPARAM)SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)w), (LPARAM)TOOLSETS[i].id);
+        free(w);
+    }
+}
+static int ts_combo_get(HWND cb)
+{
+    int s = (int)SendMessageW(cb, CB_GETCURSEL, 0, 0);
+    return s < 0 ? 0 : (int)SendMessageW(cb, CB_GETITEMDATA, (WPARAM)s, 0);
+}
+static void ts_combo_set(HWND cb, int set)
+{
+    int n = (int)SendMessageW(cb, CB_GETCOUNT, 0, 0);
+    for (int i = 0; i < n; i++)
+        if ((int)SendMessageW(cb, CB_GETITEMDATA, (WPARAM)i, 0) == set)
+        {
+            SendMessageW(cb, CB_SETCURSEL, (WPARAM)i, 0);
+            return;
+        }
+    SendMessageW(cb, CB_SETCURSEL, 0, 0);
+}
+/* status after a set switch: how many tools it sends, and which of its tools the user has unticked */
+static void toolset_status(void)
+{
+    char st[600], off[300] = "";
+    int on = 0;
+    tl_enter();
+    for (int i = 0; i < g_ntools; i++)
+        if (tool_in_tools_dlg(&g_tools[i]) && toolset_allows(G.toolset, &g_tools[i]))
+        {
+            if (!name_in_list(G.tooloff, g_tools[i].name))
+                on++;
+            else if (strlen(off) + strlen(g_tools[i].name) + 3 < sizeof off)
+                snprintf(off + strlen(off), sizeof off - strlen(off), "%s%s", off[0] ? ", " : "", g_tools[i].name);
+        }
+    tl_leave();
+    snprintf(st, sizeof st, "Tool set %s: %d built-in tool%s%s%s%s", toolset_name(G.toolset), on, on == 1 ? "" : "s",
+             G.toolset == 2 ? " (none is sent)" : " in the next request",
+             off[0] ? ". Unticked in the Tools list (tick them to use them): " : ".", off);
+    set_status(st);
+}
+/* the Tools button in the input box: switch the tool set, or open the list of built-in tools */
 static void act_tools(void)
 {
-    if (tools_dialog(owner_wnd(), G.tooloff, sizeof G.tooloff, G.toolset, G.tools_on))
+    HWND b = B(IDC_TOOLSBTN);
+    HMENU m = CreatePopupMenu();
+    RECT br;
+    int cmd;
+    for (int i = 0; i < NTOOLSETS; i++)
+    {
+        char t[200];
+        wchar_t *w;
+        snprintf(t, sizeof t, "%s\t%s", TOOLSETS[i].name, TOOLSETS[i].desc);
+        w = w_from(t);
+        AppendMenuW(m, MF_STRING | (G.toolset == TOOLSETS[i].id ? MF_CHECKED : 0), 100 + i, w);
+        free(w);
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, 1, L"Choose tools ...");
+    GetWindowRect(b, &br);
+    cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, br.left, br.top - 2, 0, owner_wnd(), NULL);
+    DestroyMenu(m);
+    if (cmd >= 100 && cmd < 100 + NTOOLSETS)
+    {
+        G.toolset = TOOLSETS[cmd - 100].id;
+        cfg_save(); /* the working rules (only lines for tools in the set) follow at the next request: start_gen */
+        tools_btn_update();
+        InvalidateRect(hMain, NULL, FALSE);
+        toolset_status();
+    }
+    else if (cmd == 1 && tools_dialog(owner_wnd(), G.tooloff, sizeof G.tooloff, G.toolset, G.tools_on))
     {
         cfg_save();
         tools_btn_update();

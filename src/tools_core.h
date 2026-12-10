@@ -88,7 +88,8 @@ static void utf8_sanitize(char *s)
     }
 }
 
-/* accumulates delta.tool_calls fragments of one streamed response (used by the single worker thread) */
+/* accumulates delta.tool_calls fragments of one streamed response. g_tcs serves the worker thread (tc_*); the research
+   sub-agent (research.h) keeps its own TcSet on its tool thread (tcs_*). */
 #define MAXTC 16
 typedef struct
 {
@@ -97,16 +98,19 @@ typedef struct
     SB args;
     int used;
 } TcAcc;
-static TcAcc g_tc[MAXTC];
-static int g_ntc;
-static void tc_reset(void)
+typedef struct
+{
+    TcAcc a[MAXTC];
+    int n;
+} TcSet;
+static TcSet g_tcs;
+static void tcs_reset(TcSet *t)
 {
     for (int i = 0; i < MAXTC; i++)
-        free(g_tc[i].args.p);
-    memset(g_tc, 0, sizeof g_tc);
-    g_ntc = 0;
+        free(t->a[i].args.p);
+    memset(t, 0, sizeof *t);
 }
-static void tc_delta(J *arr)
+static void tcs_delta(TcSet *t, J *arr)
 {
     for (J *e = arr ? arr->child : NULL; e; e = e->next)
     {
@@ -114,13 +118,13 @@ static void tc_delta(J *arr)
         const char *id = j_str(j_get(e, "id"));
         int idx = ix ? (int)ix->num : -1;
         if (idx < 0)
-            idx = (id && *id) ? g_ntc : (g_ntc ? g_ntc - 1 : 0);
+            idx = (id && *id) ? t->n : (t->n ? t->n - 1 : 0);
         if (idx < 0 || idx >= MAXTC)
             continue;
-        TcAcc *a = &g_tc[idx];
+        TcAcc *a = &t->a[idx];
         a->used = 1;
-        if (idx + 1 > g_ntc)
-            g_ntc = idx + 1;
+        if (idx + 1 > t->n)
+            t->n = idx + 1;
         if (id && *id && !a->id[0])
         {
             strncpy(a->id, id, sizeof a->id - 1);
@@ -140,14 +144,14 @@ static void tc_delta(J *arr)
     }
 }
 /* final OpenAI-style tool_calls array as JSON text, or NULL when the model made no call */
-static char *tc_build(void)
+static char *tcs_build(TcSet *t)
 {
     SB s = {0};
     int n = 0;
     sb_putc(&s, '[');
-    for (int i = 0; i < g_ntc; i++)
+    for (int i = 0; i < t->n; i++)
     {
-        TcAcc *a = &g_tc[i];
+        TcAcc *a = &t->a[i];
         char gen[40];
         if (!a->used || !a->name[0])
             continue;
@@ -174,6 +178,9 @@ static char *tc_build(void)
     }
     return s.p;
 }
+static void tc_reset(void) { tcs_reset(&g_tcs); }
+static void tc_delta(J *arr) { tcs_delta(&g_tcs, arr); }
+static char *tc_build(void) { return tcs_build(&g_tcs); }
 static int tc_count(const char *json)
 {
     J *a = json_parse(json);

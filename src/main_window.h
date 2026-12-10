@@ -415,6 +415,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     case WM_APP_MODELS:
         models_done((ModelsJob *)l);
+        think_btn_update(); /* the levels the model offers may have changed */
         return 0;
     case WM_APP_INIT:
         layout();
@@ -1188,6 +1189,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show)
             guides_register();
             skills_register();
             extra_register();
+            research_register();
             refresh_models_sync(); /* context size, vision, slots: needed before the tool runs */
             if (!strcmp(name, "screenshot"))
             { /* bypasses the approval dialog that the tool always shows */

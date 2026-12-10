@@ -150,6 +150,65 @@ static int props_effort_off(J *props)
                 return 0;
     return tp && (strstr(tp, "'off'") || strstr(tp, "\"off\""));
 }
+/* Reasoning effort (the Think button's menu, setting effort). From llama-server's /props: g_effort_caps = the chat
+   template takes reasoning_effort, g_effort_levels = the levels it accepts, "|low|high|xhigh|" ("" = not listed).
+   Levels not listed by the server: low / medium / high. */
+static int g_effort_caps;
+static char g_effort_levels[128];
+#define EFFORT_STD "|low|medium|high|"
+static void props_effort(J *props)
+{
+    J *caps = j_get(props, "chat_template_caps"), *se = j_get(caps, "supports_reasoning_effort"), *lv = j_get(caps, "reasoning_effort_levels");
+    g_effort_off = props_effort_off(props);
+    g_effort_caps = se && se->num != 0;
+    g_effort_levels[0] = 0;
+    if (g_effort_caps && lv && lv->t == J_ARR)
+        for (J *c = lv->child; c; c = c->next)
+        {
+            const char *v = j_str(c);
+            size_t L = strlen(g_effort_levels);
+            if (!v || !*v || strlen(v) > 12 || strchr(v, '|') || !strcmp(v, "off") || !strcmp(v, "none"))
+                continue; /* off is the menu's own item */
+            if (L + strlen(v) + 3 < sizeof g_effort_levels)
+                snprintf(g_effort_levels + L, sizeof g_effort_levels - L, "%s%s|", L ? "" : "|", v);
+        }
+}
+static void effort_reset(void) /* OpenAI-compatible mode or no /props */
+{
+    g_effort_off = g_effort_caps = 0;
+    g_effort_levels[0] = 0;
+}
+/* the levels the Think menu offers now, "|a|b|c|" */
+static const char *effort_levels(const Cfg *g)
+{
+    return !cfg_compat(g) && g_effort_caps && g_effort_levels[0] ? g_effort_levels : EFFORT_STD;
+}
+static int bar_has(const char *list, const char *name)
+{
+    char k[40];
+    snprintf(k, sizeof k, "|%s|", name);
+    return strstr(list, k) != NULL;
+}
+/* How the chosen level is sent: 0 not at all, 1 chat_template_kwargs reasoning_effort (the template takes it),
+   2 reasoning_budget_tokens (llama-server, a template without levels; the Think budget setting wins when set),
+   3 top-level reasoning_effort (OpenAI-compatible API); -1 = this server does not offer the level (not sent). */
+static int effort_mode(const Cfg *g)
+{
+    if (g->nothink || !g->effort[0])
+        return 0;
+    if (!bar_has(effort_levels(g), g->effort))
+        return -1;
+    if (cfg_compat(g))
+        return 3;
+    if (g_effort_caps)
+        return 1;
+    return g->rbud[0] ? 0 : 2;
+}
+/* thinking budget standing in for a level when the template has no reasoning_effort */
+static int effort_budget(const char *lv)
+{
+    return !strcmp(lv, "low") ? 1024 : !strcmp(lv, "medium") ? 4096 : !strcmp(lv, "high") ? 16384 : 32768;
+}
 static char *mem_digest_for(const char *query); /* memory.h */
 /* The memory digest is snapshotted per conversation: a memory_save in the middle of a chat must not change
    the system prompt, because that invalidates llama-server's KV prefix cache for the whole history. It is
@@ -521,6 +580,106 @@ static char *build_template_body(Conv *c, const Cfg *g)
     sb_putc(&s, '}');
     return s.p;
 }
+/* model, sampling overrides, reasoning format, thinking / effort, stop strings and the custom JSON: the part of a
+   chat request that is the same for the main chat and the research sub-agent. Only values SET in the client. */
+static void put_gen_params(SB *s, const Cfg *g)
+{
+    int compat = cfg_compat(g);
+    if (g->model[0])
+    {
+        sb_puts(s, ",\"model\":");
+        sb_json(s, g->model);
+    }
+    for (int i = 0; i < NFIELDS; i++)
+    {
+        const Field *f = &FIELDS[i];
+        const char *v = (const char *)g + f->off;
+        char *e, nb[40];
+        if (f->kind != 1 || !f->rkey || !*v || (compat && !compat_key(f->rkey)))
+            continue;
+        double d = strtod(v, &e);
+        if (e == v || !isfinite(d))
+            continue;
+        if (!strcmp(f->rkey, "max_tokens") && d <= 0)
+            continue;
+        if (!strcmp(f->rkey, "seed") && d < 0)
+            continue;
+        fmt_num(nb, d);
+        /* OpenAI deprecated max_tokens (o-series models reject it); max_completion_tokens is also what Claude's
+           compatibility layer documents */
+        sb_printf(s, ",\"%s\":%s", compat && !strcmp(f->rkey, "max_tokens") ? "max_completion_tokens" : f->rkey, nb);
+    }
+    if (g->rfmt[0] && !compat)
+    {
+        sb_puts(s, ",\"reasoning_format\":");
+        sb_json(s, g->rfmt);
+    }
+    {
+        int em = effort_mode(g);
+        J *k = g->kwargs[0] && !compat ? json_parse_strict(g->kwargs) : NULL;
+        if (!compat && (g->nothink || em == 1))
+        { /* Think off (enable_thinking false) or a level the template takes, merged with the user's kwargs (which
+             may not override them). chat_template_kwargs reach llama-server's Jinja template only. */
+            int drop_eff = g->nothink ? g_effort_off : 1;
+            sb_puts(s, ",\"chat_template_kwargs\":{\"enable_thinking\":");
+            if (g->nothink)
+                sb_puts(s, g_effort_off ? "false,\"reasoning_effort\":\"off\"" : "false");
+            else
+            { /* both, so the server fills neither from its defaults */
+                sb_puts(s, "true,\"reasoning_effort\":");
+                sb_json(s, g->effort);
+            }
+            if (k && k->t == J_OBJ)
+                for (J *c = k->child; c; c = c->next)
+                    if (c->key && strcmp(c->key, "enable_thinking") && !(drop_eff && !strcmp(c->key, "reasoning_effort")))
+                    {
+                        sb_putc(s, ',');
+                        sb_json(s, c->key);
+                        sb_putc(s, ':');
+                        j_dump(s, c);
+                    }
+            sb_putc(s, '}');
+        }
+        else if (k && k->t == J_OBJ)
+            sb_printf(s, ",\"chat_template_kwargs\":%s", g->kwargs);
+        j_free(k);
+        if (em == 2)
+            sb_printf(s, ",\"reasoning_budget_tokens\":%d", effort_budget(g->effort));
+        else if (em == 3)
+        {
+            sb_puts(s, ",\"reasoning_effort\":");
+            sb_json(s, g->effort);
+        }
+    }
+    if (g->stop[0])
+    {
+        char tmp[256];
+        strcpy(tmp, g->stop);
+        int any = 0;
+        sb_puts(s, ",\"stop\":[");
+        for (char *t = strtok(tmp, "|"); t; t = strtok(NULL, "|"))
+        {
+            if (any)
+                sb_putc(s, ',');
+            sb_json(s, t);
+            any = 1;
+        }
+        sb_putc(s, ']');
+    }
+    {
+        const char *a = g->custom;
+        while (*a == ' ' || *a == '\n')
+            a++;
+        size_t len = strlen(a);
+        while (len && (a[len - 1] == ' ' || a[len - 1] == '\n'))
+            len--;
+        if (len > 2 && a[0] == '{' && a[len - 1] == '}')
+        {
+            sb_putc(s, ',');
+            sb_add(s, a + 1, len - 2);
+        }
+    }
+}
 /* Only parameters SET in the client are sent; all others fall back to llama-server's own values. */
 static char *build_request(Conv *c, const Cfg *g)
 {
@@ -545,86 +704,30 @@ static char *build_request(Conv *c, const Cfg *g)
         sb_puts(&s, ",\"logprobs\":true,\"top_logprobs\":5");
     if (g->kvslot && !compat) /* the per-chat KV cache is saved from / restored into this slot */
         sb_puts(&s, ",\"id_slot\":0");
-    if (g->model[0])
+    put_gen_params(&s, g);
+    sb_putc(&s, '}');
+    return s.p;
+}
+
+/* Request of the research sub-agent (research.h): its own messages (a JSON array), the tools it may use (NULL =
+   none), tool_choice none for the final report, a pinned slot (id_slot >= 0, llama-server only). */
+static char *build_sub_request(const Cfg *g, const char *msgs, const char *tools, int notools, int id_slot)
+{
+    SB s = {0};
+    int compat = cfg_compat(g);
+    sb_puts(&s, "{\"messages\":");
+    sb_puts(&s, msgs);
+    sb_puts(&s, compat ? ",\"stream\":true,\"stream_options\":{\"include_usage\":true}" : ",\"stream\":true");
+    if (tools)
     {
-        sb_puts(&s, ",\"model\":");
-        sb_json(&s, g->model);
+        sb_puts(&s, ",\"tools\":");
+        sb_puts(&s, tools);
+        if (notools)
+            sb_puts(&s, ",\"tool_choice\":\"none\"");
     }
-    for (int i = 0; i < NFIELDS; i++)
-    {
-        const Field *f = &FIELDS[i];
-        const char *v = (const char *)g + f->off;
-        char *e, nb[40];
-        if (f->kind != 1 || !f->rkey || !*v || (compat && !compat_key(f->rkey)))
-            continue;
-        double d = strtod(v, &e);
-        if (e == v || !isfinite(d))
-            continue;
-        if (!strcmp(f->rkey, "max_tokens") && d <= 0)
-            continue;
-        if (!strcmp(f->rkey, "seed") && d < 0)
-            continue;
-        fmt_num(nb, d);
-        /* OpenAI deprecated max_tokens (o-series models reject it); max_completion_tokens is also what Claude's
-           compatibility layer documents */
-        sb_printf(&s, ",\"%s\":%s", compat && !strcmp(f->rkey, "max_tokens") ? "max_completion_tokens" : f->rkey, nb);
-    }
-    if (g->rfmt[0] && !compat)
-    {
-        sb_puts(&s, ",\"reasoning_format\":");
-        sb_json(&s, g->rfmt);
-    }
-    if ((g->kwargs[0] || g->nothink) && !compat) /* chat_template_kwargs reach llama-server's Jinja template only */
-    {
-        J *k = g->kwargs[0] ? json_parse_strict(g->kwargs) : NULL;
-        if (g->nothink)
-        { /* Think button off: enable_thinking false, merged with the user's kwargs (which may not override it) */
-            sb_puts(&s, ",\"chat_template_kwargs\":{\"enable_thinking\":false");
-            if (g_effort_off)
-                sb_puts(&s, ",\"reasoning_effort\":\"off\"");
-            if (k && k->t == J_OBJ)
-                for (J *c = k->child; c; c = c->next)
-                    if (c->key && strcmp(c->key, "enable_thinking") && !(g_effort_off && !strcmp(c->key, "reasoning_effort")))
-                    {
-                        sb_putc(&s, ',');
-                        sb_json(&s, c->key);
-                        sb_putc(&s, ':');
-                        j_dump(&s, c);
-                    }
-            sb_putc(&s, '}');
-        }
-        else if (k && k->t == J_OBJ)
-            sb_printf(&s, ",\"chat_template_kwargs\":%s", g->kwargs);
-        j_free(k);
-    }
-    if (g->stop[0])
-    {
-        char tmp[256];
-        strcpy(tmp, g->stop);
-        int any = 0;
-        sb_puts(&s, ",\"stop\":[");
-        for (char *t = strtok(tmp, "|"); t; t = strtok(NULL, "|"))
-        {
-            if (any)
-                sb_putc(&s, ',');
-            sb_json(&s, t);
-            any = 1;
-        }
-        sb_putc(&s, ']');
-    }
-    {
-        const char *a = g->custom;
-        while (*a == ' ' || *a == '\n')
-            a++;
-        size_t len = strlen(a);
-        while (len && (a[len - 1] == ' ' || a[len - 1] == '\n'))
-            len--;
-        if (len > 2 && a[0] == '{' && a[len - 1] == '}')
-        {
-            sb_putc(&s, ',');
-            sb_add(&s, a + 1, len - 2);
-        }
-    }
+    if (id_slot >= 0 && !compat)
+        sb_printf(&s, ",\"id_slot\":%d", id_slot);
+    put_gen_params(&s, g);
     sb_putc(&s, '}');
     return s.p;
 }

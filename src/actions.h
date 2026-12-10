@@ -11,24 +11,104 @@ static void set_busy(int b)
     SetWindowTextW(B(IDC_SEND), b ? L"Stop" : L"Send");
     InvalidateRect(B(IDC_SEND), NULL, FALSE);
 }
-/* the Think button in the input box: off sends chat_template_kwargs {"enable_thinking": false}, plus reasoning_effort
-   "off" when the server's template takes it (g_effort_off, request.h) */
+/* The Think button in the input box opens a menu: Off (enable_thinking false, plus reasoning_effort "off" when the
+   template takes it: g_effort_off), On (the model's default: nothing sent) or a reasoning effort level (setting
+   effort; request.h effort_mode says how it is sent). */
 static void think_btn_update(void)
 {
     HWND b = B(IDC_THINKBTN);
+    int em = effort_mode(&G);
+    wchar_t t[24];
+    char tip[400];
     if (!b)
         return;
-    SetWindowTextW(b, G.nothink ? L"\x273B\toff" : L"\x273B\ton"); /* glyph with an on / off badge */
-    main_tip(b, G.nothink ? "Thinking is OFF: requests send enable_thinking = false (chat template kwargs; also reasoning_effort = off when the model's template uses it, e.g. Qwen4). Click to turn it on."
-                          : "Thinking is ON (the model's default). Click to send enable_thinking = false with the next requests.");
+    if (G.nothink)
+        wcscpy(t, L"\x273B\toff");
+    else if (em > 0)
+        _snwprintf(t, 24, L"\x273B\t%hs", !strcmp(G.effort, "medium") ? "med" : G.effort); /* glyph with a level badge */
+    else
+        wcscpy(t, L"\x273B\ton");
+    t[23] = 0;
+    SetWindowTextW(b, t);
+    if (G.nothink)
+        snprintf(tip, sizeof tip, "Thinking is OFF: requests send enable_thinking = false%s. Click to choose.", g_effort_off ? " and reasoning_effort = off" : "");
+    else if (em == 1 || em == 3)
+        snprintf(tip, sizeof tip, "Reasoning effort: %s (sent as reasoning_effort). Click to choose.", G.effort);
+    else if (em == 2)
+        snprintf(tip, sizeof tip, "Reasoning effort: %s. This model's template has no effort levels, so thinking is limited to %d tokens (reasoning_budget_tokens). Click to choose.",
+                 G.effort, effort_budget(G.effort));
+    else if (em == -1)
+        snprintf(tip, sizeof tip, "Thinking is ON (the model's default). The chosen effort \"%s\" is not offered by this model, so it is not sent. Click to choose.", G.effort);
+    else
+        snprintf(tip, sizeof tip, "Thinking is ON (the model's default effort). Click to choose a reasoning effort or turn thinking off.");
+    main_tip(b, tip);
     InvalidateRect(b, NULL, FALSE);
 }
 static void act_think(void)
 {
-    G.nothink = !G.nothink;
+    HWND b = B(IDC_THINKBTN);
+    HMENU m = CreatePopupMenu();
+    RECT br;
+    char lv[8][16], st[300];
+    int n = 0, cmd, em = effort_mode(&G), compat = cfg_compat(&G), budget = !compat && !g_effort_caps;
+    const char *list = effort_levels(&G);
+    for (const char *p = list + 1; *p && n < 8;)
+    { /* "|low|high|xhigh|" -> lv[] */
+        const char *e = strchr(p, '|');
+        if (!e)
+            break;
+        snprintf(lv[n++], sizeof lv[0], "%.*s", (int)(e - p), p);
+        p = e + 1;
+    }
+    AppendMenuW(m, MF_STRING | (G.nothink ? MF_CHECKED : 0), 1, L"Off - no thinking");
+    AppendMenuW(m, MF_STRING | (!G.nothink && em <= 0 ? MF_CHECKED : 0), 2, L"On - the model's default effort");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    for (int i = 0; i < n; i++)
+    {
+        wchar_t w[120];
+        char lbl[120];
+        int on = !G.nothink && !strcmp(G.effort, lv[i]) && em != -1;
+        if (budget)
+            snprintf(lbl, sizeof lbl, "Effort: %s  (thinking budget %d tokens)", lv[i], effort_budget(lv[i]));
+        else
+            snprintf(lbl, sizeof lbl, "Effort: %s", lv[i]);
+        MultiByteToWideChar(CP_UTF8, 0, lbl, -1, w, 120);
+        AppendMenuW(m, MF_STRING | (on ? MF_CHECKED : 0) | (budget && G.rbud[0] ? MF_GRAYED : 0), 10 + i, w);
+    }
+    if (budget && G.rbud[0])
+        AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"(Settings > Think budget is set: it limits thinking instead)");
+    else if (budget)
+        AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"(this model's template has no effort levels: a thinking budget is used)");
+    GetWindowRect(b, &br);
+    cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, br.left, br.top - 2, 0, owner_wnd(), NULL);
+    DestroyMenu(m);
+    if (!cmd)
+        return;
+    if (cmd == 1)
+    {
+        G.nothink = 1;
+        snprintf(st, sizeof st, "Thinking off: the next request sends enable_thinking = false%s.", g_effort_off ? " and reasoning_effort = off" : "");
+    }
+    else if (cmd == 2)
+    {
+        G.nothink = 0;
+        G.effort[0] = 0;
+        snprintf(st, sizeof st, "Thinking on with the model's default effort: nothing about thinking is sent.");
+    }
+    else if (cmd >= 10 && cmd < 10 + n)
+    {
+        G.nothink = 0;
+        snprintf(G.effort, sizeof G.effort, "%s", lv[cmd - 10]);
+        if (budget)
+            snprintf(st, sizeof st, "Reasoning effort %s: the next request limits thinking to %d tokens (reasoning_budget_tokens).", G.effort, effort_budget(G.effort));
+        else
+            snprintf(st, sizeof st, "Reasoning effort %s: the next request sends reasoning_effort = %s.", G.effort, G.effort);
+    }
+    else
+        return;
     cfg_save();
     think_btn_update();
-    set_status(G.nothink ? (g_effort_off ? "Thinking off: the next request sends enable_thinking = false and reasoning_effort = off." : "Thinking off: the next request sends enable_thinking = false.") : "Thinking on: enable_thinking is no longer sent.");
+    set_status(st);
 }
 static int g_toolround; /* tool rounds used for the current user message */
 /* A generation requested while compression runs waits for it, so the request is built from the

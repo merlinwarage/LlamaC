@@ -516,6 +516,94 @@ static void t_effort(Cfg *g)
     free(b);
     g_effort_off = 0;
 }
+/* Think menu levels (setting effort): kwargs when the template takes reasoning_effort, a thinking budget when it does
+   not, top-level reasoning_effort for OpenAI-compatible APIs */
+static void t_levels(Cfg *g)
+{
+    Conv *c = agent_chat(1, 100);
+    Cfg h = *g;
+    char *b;
+    J *r = json_parse("{\"chat_template\":\"'off'\",\"chat_template_caps\":{\"supports_reasoning_effort\":true,"
+                      "\"reasoning_effort_levels\":[\"low\",\"high\",\"xhigh\",\"off\"],\"reasoning_effort_rejected\":[\"medium\"]}}");
+    props_effort(r);
+    j_free(r);
+    CHECK(g_effort_caps == 1 && g_effort_off == 1);
+    CHECK(!strcmp(g_effort_levels, "|low|high|xhigh|")); /* off is the menu's own item */
+    g_req_lim = 0;
+    h.provider = 0;
+    h.nothink = 0;
+    strcpy(h.kwargs, "{\"reasoning_effort\":\"low\",\"x\":1}");
+    strcpy(h.effort, "xhigh");
+    CHECK(effort_mode(&h) == 1);
+    b = build_request(c, &h);
+    CHECK(valid_json(b));
+    CHECK(strstr(b, "\"chat_template_kwargs\":{\"enable_thinking\":true,\"reasoning_effort\":\"xhigh\",\"x\":1}") != NULL);
+    CHECK(strstr(b, "reasoning_budget_tokens") == NULL);
+    free(b);
+    strcpy(h.effort, "medium"); /* not offered by this template: not sent, the user's kwargs as they are */
+    CHECK(effort_mode(&h) == -1);
+    b = build_request(c, &h);
+    CHECK(strstr(b, "\"chat_template_kwargs\":{\"reasoning_effort\":\"low\",\"x\":1}") != NULL);
+    free(b);
+    h.nothink = 1; /* Off wins over a level */
+    strcpy(h.effort, "xhigh");
+    CHECK(effort_mode(&h) == 0);
+    b = build_request(c, &h);
+    CHECK(strstr(b, "\"enable_thinking\":false,\"reasoning_effort\":\"off\",\"x\":1}") != NULL);
+    free(b);
+    h.nothink = 0;
+    h.kwargs[0] = 0;
+    r = json_parse("{\"chat_template\":\"x\"}"); /* a template without reasoning_effort: a thinking budget */
+    props_effort(r);
+    j_free(r);
+    CHECK(g_effort_caps == 0 && !strcmp(effort_levels(&h), EFFORT_STD));
+    strcpy(h.effort, "medium");
+    CHECK(effort_mode(&h) == 2);
+    b = build_request(c, &h);
+    CHECK(valid_json(b));
+    CHECK(strstr(b, "\"reasoning_budget_tokens\":4096") != NULL);
+    CHECK(strstr(b, "chat_template_kwargs") == NULL);
+    free(b);
+    strcpy(h.rbud, "500"); /* Settings > Think budget wins */
+    b = build_request(c, &h);
+    CHECK(strstr(b, "\"reasoning_budget_tokens\":500") != NULL && strstr(b, "4096") == NULL);
+    free(b);
+    h.rbud[0] = 0;
+    h.provider = 1; /* OpenAI-compatible: top-level reasoning_effort, standard levels */
+    CHECK(effort_mode(&h) == 3);
+    b = build_request(c, &h);
+    CHECK(valid_json(b));
+    CHECK(strstr(b, "\"reasoning_effort\":\"medium\"") != NULL);
+    CHECK(strstr(b, "chat_template_kwargs") == NULL && strstr(b, "reasoning_budget_tokens") == NULL);
+    free(b);
+    strcpy(h.effort, "xhigh");
+    CHECK(effort_mode(&h) == -1);
+    effort_reset();
+}
+/* the research sub-agent's request */
+static void t_subreq(Cfg *g)
+{
+    Cfg h = *g;
+    char *b;
+    const char *msgs = "[{\"role\":\"system\",\"content\":\"S\"},{\"role\":\"user\",\"content\":\"T\"}]";
+    const char *tools = "[{\"type\":\"function\",\"function\":{\"name\":\"grep\",\"parameters\":{\"type\":\"object\"}}}]";
+    h.provider = 0;
+    strcpy(h.temp, "0.3");
+    b = build_sub_request(&h, msgs, tools, 0, 1);
+    CHECK(valid_json(b));
+    CHECK(strstr(b, "\"tools\":[") && strstr(b, "\"id_slot\":1") && strstr(b, "\"temperature\":0.3"));
+    CHECK(strstr(b, "tool_choice") == NULL && strstr(b, "timings_per_token") == NULL);
+    free(b);
+    b = build_sub_request(&h, msgs, tools, 1, -1);
+    CHECK(valid_json(b));
+    CHECK(strstr(b, "\"tool_choice\":\"none\"") && !strstr(b, "id_slot"));
+    free(b);
+    h.provider = 1;
+    b = build_sub_request(&h, msgs, NULL, 0, 1);
+    CHECK(valid_json(b));
+    CHECK(strstr(b, "include_usage") && !strstr(b, "id_slot") && !strstr(b, "\"tools\""));
+    free(b);
+}
 int main(int argc, char **argv)
 {
     Cfg g;
@@ -533,6 +621,8 @@ int main(int argc, char **argv)
     t_compat(&g);
     t_keepthink(&g);
     t_effort(&g);
+    t_levels(&g);
+    t_subreq(&g);
     t_urls();
     t_keymap();
     printf("%d checks, %d failed\n", runs, fails);

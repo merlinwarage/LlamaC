@@ -212,7 +212,7 @@ static void models_apply(ModelsJob *j)
     char info[600], *err = j->err;
     SendMessageW(hModel, CB_RESETCONTENT, 0, 0);
     memset(srvdef, 0, sizeof srvdef);
-    g_effort_off = 0; /* known only from llama-server's /props */
+    effort_reset(); /* known only from llama-server's /props */
     if (compat)
     { /* no /props: the context size comes from Settings > Context limit; images are assumed to be understood */
         g_nctx = 0;
@@ -289,7 +289,7 @@ static void models_apply(ModelsJob *j)
         int aud = mod && j_get(mod, "audio") && j_get(mod, "audio")->num != 0;
         const char *tp = j_str(j_get(r, "chat_template"));
         setstr(&g_tmpl, tp ? tp : "");
-        g_effort_off = props_effort_off(r);
+        props_effort(r); /* g_effort_off, levels for the Think menu */
         srv_parse(r, srvdef);
         snprintf(info + strlen(info), sizeof info - strlen(info), "  |  n_ctx %d%s%s", (int)nctx, vis ? "  |  vision" : "", aud ? "  |  audio" : "");
         snprintf(info + strlen(info), sizeof info - strlen(info), "  |  server defaults: temp %s, top_k %s, top_p %s, min_p %s, repeat %s",

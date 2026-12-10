@@ -156,7 +156,7 @@ static void ctxview_fill(HWND e)
     cv_bar(&o, "AGENTS.md", t_agm, total, G.agentsmd ? "" : "off in Settings");
     cv_bar(&o, "Memory digest", t_dig, total, "");
     cv_bar(&o, "Summary", t_sum, total, "");
-    snprintf(note, sizeof note, "%d tool(s), tool set: %s", ntl, G.toolset == 2 ? "none" : G.toolset == 1 ? "chat" : "all");
+    snprintf(note, sizeof note, "%d tool(s), tool set: %s", ntl, toolset_name(G.toolset));
     cv_bar(&o, "Tool definitions", t_tools, total, note);
     cv_bar(&o, "User messages", t_usr, total, "");
     cv_bar(&o, "Assistant replies", t_asst, total, "");

@@ -23,7 +23,7 @@ typedef struct
     char remind[1024];                       /* appended to the latest user message at send time (not stored) */
     char verify[512];                        /* command run after a tool round that changed files */
     char rbud[24];                           /* reasoning budget override (reasoning_budget_tokens), empty = not sent */
-    int toolset;                             /* 0 all tools, 1 chat tools only (date, memory, guides, MCP), 2 none */
+    int toolset;                             /* 0 all, 1 chat, 2 none, 3 coding, 4 research, 5 writing (tools.h TOOLSETS) */
     int kvslot;                              /* 1 = save/restore the server KV cache per chat (--slot-save-path) */
     int logprobs;                            /* 1 = request token probabilities (only possible without tools) */
     int precompact;                          /* 1 = prepare compression while idle, before the limit is reached */
@@ -39,6 +39,7 @@ typedef struct
     int keepthink;                           /* reasoning sent back: 0 none, 1 after the last user message, 2 all (request.h) */
     char skillon[1024];                      /* skills switched ON in the Skills dialog (new ones start off): "|name|name|" */
     int nothink;                             /* 1 = thinking switched off in the input box: chat_template_kwargs enable_thinking false */
+    char effort[16];                         /* reasoning effort picked in the Think menu ("" = the model's default; request.h) */
     int copilot;                             /* 1 = copilot mode: tray icon, global hotkey, floating panel */
     char cphk[48];                           /* copilot hotkey, e.g. "Ctrl+Shift+Space" */
     int cpx, cpy, cpw, cpup;                 /* copilot panel: left, anchored edge y, width (0 = not placed yet), 1 = grows upwards */
@@ -124,6 +125,7 @@ static const Field FIELDS[] = {
     FLD("workrules", "Working rules for file tasks in the system prompt", 3, workrules, NULL, NULL),
     FLD("keepthink", "Send reasoning back (0 off, 1 this turn, 2 all)", 2, keepthink, NULL, NULL),
     FLD("nothink", NULL, 2, nothink, NULL, NULL), /* no settings control: the Think button in the input box */
+    FLD("effort", NULL, 0, effort, NULL, NULL),   /* no settings control: the Think button's menu */
     FLD("copilot", "Copilot mode (tray icon + floating panel)", 3, copilot, NULL, NULL),
     FLD("cphk", "Copilot hotkey", 0, cphk, NULL, NULL),
     FLD("cpx", NULL, 2, cpx, NULL, NULL), /* no settings control: where the panel was left */
@@ -399,7 +401,7 @@ static void cfg_parse(Cfg *g, char *txt)
         g->ctx_limit = 0;
     if (g->compact_pct < 0)
         g->compact_pct = 0;
-    if (g->toolset < 0 || g->toolset > 2)
+    if (g->toolset < 0 || g->toolset > 5)
         g->toolset = 0;
     if (g->provider < 0 || g->provider > 1)
         g->provider = 0;
