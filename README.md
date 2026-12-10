@@ -7,7 +7,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
 ![Language: C](https://img.shields.io/badge/language-C-blue)
 ![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen)
-![Version: 3.5.0](https://img.shields.io/badge/version-4.0.0-lightgrey)
+![Version: 3.5.0](https://img.shields.io/badge/version-4.3.0-lightgrey)
 
 <p align="center">
   <img src="docs/main.png" alt="LlamaC chat window" width="49%"> <img src="docs/settings.png" alt="LlamaC settings window" width="49%"> <img src="docs/tools.png" alt="LlamaC settings window" width="49%"> <img src="docs/skills.png" alt="LlamaC settings window" width="49%">
@@ -60,7 +60,7 @@ LlamaC is a single, portable `.exe` with no runtime, Electron, or browser depend
 - **Model per reply.** Each answer's header names the model that wrote it (for a llama-server model, its `.gguf` file name), so a chat that switched models shows which reply came from which. It is saved with the chat.
 - **Branching conversations.** Regenerate or edit a message and flip between alternatives (`‹ 1 / 2 ›`).
 - **Edit a reply and continue.** Correct the model's answer and let it go on from your text, as a new branch. This also continues a reply that hit the token limit.
-- **Message queue.** Press Enter while the model is working, and the message is sent when the reply is complete.
+- **Message queue.** Press Enter while the model is working. While it is running tools, the message joins the task after the current tool round: it appears as "You (while it worked)" after the tool results, and the model reads it in its next step. Otherwise it is sent when the reply is complete. A reply that is still being written is not interrupted; **Stop** puts the queued message back in the box. The task goes on with the same reasoning (Send reasoning back counts the queued message as part of the running task), so the server's prompt cache stays valid.
 - **Reasoning support.** Collapsible "Thinking" blocks for `reasoning_content` and inline `<think>` tags. Tool results are collapsible blocks too; turning off **Show reasoning blocks** hides both.
 - **Reasoning sent back.** During tool calls the model gets its own earlier reasoning back (`reasoning_content`), so it keeps its plan from one tool round to the next. **Settings > Reasoning back**: 1 = the current turn (default), 2 = every reply (for templates that keep old reasoning, such as Qwen4; uses more context and is left out first when a request would not fit), 0 = never. llama-server only; the chat template decides what it uses.
 - **Copilot mode.** LlamaC can live in the tray: a global hotkey opens a small floating panel with the input box that shows the latest exchange. See [Copilot mode](#copilot-mode).
@@ -117,12 +117,12 @@ Under **Settings > Connection**, set **Server type** to **OpenAI-compatible API*
 
 **Switching between servers.** The llama-server address is kept while you use an API, so switching **Server type** back brings it back. **API keys are kept per address:** picking another address, or switching Server type, shows the key saved for that address, or an empty box if there is none. A key is never sent to an address it was not entered for. All keys are stored encrypted for your Windows account (DPAPI). To forget a key, clear the box for that address and press **OK**.
 
-| Provider | Server URL | API key from |
-| --- | --- | --- |
-| OpenAI | `https://api.openai.com/v1` | the OpenAI platform |
-| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | Google AI Studio |
-| Anthropic Claude | `https://api.anthropic.com/v1` | the Claude Console |
-| vLLM, LM Studio, llama-server and others | the server's base URL ending in `/v1` | as the server requires |
+| Provider                                 | Server URL                                                | API key from           |
+| ---------------------------------------- | --------------------------------------------------------- | ---------------------- |
+| OpenAI                                   | `https://api.openai.com/v1`                               | the OpenAI platform    |
+| Google Gemini                            | `https://generativelanguage.googleapis.com/v1beta/openai` | Google AI Studio       |
+| Anthropic Claude                         | `https://api.anthropic.com/v1`                            | the Claude Console     |
+| vLLM, LM Studio, llama-server and others | the server's base URL ending in `/v1`                     | as the server requires |
 
 - **Requests** go to `<URL>/chat/completions`, and the model list comes from `<URL>/models`. The key is sent as `Authorization: Bearer <key>`.
 - **Model:** pick the model in the list at the top of the main window. If the provider does not list its models, type the name in **Settings > Model**. A model you chose is kept even when it is missing from the list, so LlamaC never switches a paid API to another model by itself.
@@ -194,25 +194,25 @@ Turn everything on or off with **Enable tools** in Settings. The model must supp
 
 File tools work only inside the **Root folder** (Settings). A relative root such as `.\` is taken from the folder of `llamac.exe`, however LlamaC was started. The model is told the root's full path in the system message, and it is asked to use paths relative to the root and to save new files there. A path outside the root is refused with an error that names the root, so the model can correct itself.
 
-| Tool               | Purpose                                           | Asks first |
-| ------------------ | ------------------------------------------------- | ---------- |
-| `list_directory`   | List files and folders                            | no         |
-| `read_file`        | Read a text file, optionally a line range         | no         |
-| `search_files`     | Find files by wildcard and search their text      | no         |
-| `grep`             | Regular-expression search in file contents        | no         |
-| `glob`             | Find files by path pattern (`src/**/*.h`)         | no         |
-| `write_file`       | Create, overwrite or append to a file             | yes        |
-| `edit_file`        | Replace an exact piece of text (once, or all)     | yes        |
-| `create_directory` | Create a folder and missing parents               | yes        |
-| `move_path`        | Move or rename a file or folder                   | yes        |
-| `delete_file`      | Delete one file                                   | yes        |
-| `run_command`      | Run a `cmd.exe` command, return its output        | yes        |
-| `multi_edit`       | Several replacements in one file, all or nothing  | yes        |
-| `copy_lines`       | Copy a line range into another file, byte for byte | yes       |
-| `compare_lines`    | Check that a copy is exact: a line range against a file, a block of it, or several files in order; finds a block when no range is given | no |
-| `find_symbol`      | Where a function, class, type or macro is defined | no         |
-| `summarize_file`   | Summarize a long file in a separate model call    | no         |
-| `research`         | A sub-agent investigates with read-only tools in its own context and returns a short report | no |
+| Tool               | Purpose                                                                                                                                 | Asks first |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `list_directory`   | List files and folders                                                                                                                  | no         |
+| `read_file`        | Read a text file, optionally a line range                                                                                               | no         |
+| `search_files`     | Find files by wildcard and search their text                                                                                            | no         |
+| `grep`             | Regular-expression search in file contents                                                                                              | no         |
+| `glob`             | Find files by path pattern (`src/**/*.h`)                                                                                               | no         |
+| `write_file`       | Create, overwrite or append to a file                                                                                                   | yes        |
+| `edit_file`        | Replace an exact piece of text (once, or all)                                                                                           | yes        |
+| `create_directory` | Create a folder and missing parents                                                                                                     | yes        |
+| `move_path`        | Move or rename a file or folder                                                                                                         | yes        |
+| `delete_file`      | Delete one file                                                                                                                         | yes        |
+| `run_command`      | Run a `cmd.exe` command, return its output                                                                                              | yes        |
+| `multi_edit`       | Several replacements in one file, all or nothing                                                                                        | yes        |
+| `copy_lines`       | Copy a line range into another file, byte for byte                                                                                      | yes        |
+| `compare_lines`    | Check that a copy is exact: a line range against a file, a block of it, or several files in order; finds a block when no range is given | no         |
+| `find_symbol`      | Where a function, class, type or macro is defined                                                                                       | no         |
+| `summarize_file`   | Summarize a long file in a separate model call                                                                                          | no         |
+| `research`         | A sub-agent investigates with read-only tools in its own context and returns a short report                                             | no         |
 
 - The tools are limited to the **Root folder** set in Settings (type it or pick it with **...**). Paths are resolved to their real location, so links and junctions cannot escape the root. With no root folder there are no file tools.
 - Write, move and delete tools only exist when **Allow file write / edit tools** is ticked.
@@ -227,16 +227,17 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 - Tool results are capped at 60,000 characters, and at about 40% of the free context (shared by the calls of one round). Command output keeps its end, where errors are; other output keeps its beginning. ANSI colours, progress redraws and repeated warning lines are removed from command output.
 - **Tool set** (the **Tools** button in the input box, Settings, or per profile): which tools the model gets.
 
-    | Set        | Built-in tools                                                                                                     |
-    | ---------- | ------------------------------------------------------------------------------------------------------------------ |
-    | _All_      | every available tool                                                                                               |
-    | _Coding_   | `list_directory`, `read_file`, `grep`, `glob`, `find_symbol`, `edit_file`, `multi_edit`, `write_file`, `run_command`, `update_plan`, `ask_user`, `research`, guides, skills |
+    | Set        | Built-in tools                                                                                                                                                                                            |
+    | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | _All_      | every available tool                                                                                                                                                                                      |
+    | _Coding_   | `list_directory`, `read_file`, `grep`, `glob`, `find_symbol`, `edit_file`, `multi_edit`, `write_file`, `run_command`, `update_plan`, `ask_user`, `research`, guides, skills                               |
     | _Research_ | `list_directory`, `read_file`, `search_files`, `grep`, `glob`, `find_symbol`, `summarize_file`, `research`, `get_datetime`, memory, guides, skills, `ask_user`, `update_plan`. Nothing that changes files |
-    | _Writing_  | `list_directory`, `read_file`, `search_files`, `glob`, `summarize_file`, `write_file`, `edit_file`, `get_datetime`, guides, skills, `ask_user`, `update_plan`. No shell |
-    | _Chat_     | `get_datetime`, memory, guides, skills, `ask_user`                                                                 |
-    | _None_     | none                                                                                                               |
+    | _Writing_  | `list_directory`, `read_file`, `search_files`, `glob`, `summarize_file`, `write_file`, `edit_file`, `get_datetime`, guides, skills, `ask_user`, `update_plan`. No shell                                   |
+    | _Chat_     | `get_datetime`, memory, guides, skills, `ask_user`                                                                                                                                                        |
+    | _None_     | none                                                                                                                                                                                                      |
 
     MCP tools are in every set but _None_ (switch servers with the **MCP** button). While LlamaC Loop is on, every set also has `update_plan` and `save_note`, and _Coding_ has `copy_lines` and `compare_lines`. A tool unticked in the Tools list stays off in every set; after a switch, the status line names the tools of the set that are unticked. A tool also needs its setting (root folder, file writes, shell). The working rules list only the tools in the set.
+
 - `read_file`, `summarize_file` and attachments read **PDF, DOCX and XLSX** as text, using a built-in decompressor and parsers (no other software needed):
     - **PDF:** text per page (`--- page N ---`). Handles compressed streams, object streams and ToUnicode font maps.
     - **Word:** paragraphs, with headings as `#`, list items as `-`, and table cells separated by `|`.
@@ -256,7 +257,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 | `system_info` | Windows version, CPU, RAM, GPU, drives, locale and the developer tools found on PATH (no user or computer names)    | no                                 |
 | `ask_user`    | The model asks you a question, with up to 8 answers to click or your own text, instead of guessing                  | no (it is a question to you)       |
 | `update_plan` | The model keeps a checklist for a multi-step task. The chat shows it with ☑ done, ▶ current and ☐ pending           | no                                 |
-| `save_note`   | Only while LlamaC Loop is on: the model saves a finding, carried word for word into every later session          | no                                 |
+| `save_note`   | Only while LlamaC Loop is on: the model saves a finding, carried word for word into every later session             | no                                 |
 | `screenshot`  | The model sees the screen or one window (by title). Only for vision models; the image is downscaled to 1280 px wide | **always**, even with auto-approve |
 
 `screenshot` exists only when **Allow screenshot tool** is ticked (off by default). The screen can show anything, including personal or confidential data, so every capture asks first. The image is saved in the chat with the tool result. It is sent to the model as a user message right after the tool results, because tool results can only carry text.
@@ -404,7 +405,7 @@ With **Auto-compress when context is low** ticked, llamac keeps long chats withi
 - **Research and other tasks without files:** `save_note` is what such a task saves instead of a file; it counts as progress. It exists only while the loop is on, and also in the Chat tool set (with `update_plan`).
 - **Splitting and moving code:** `copy_lines` copies a line range from one file to another byte for byte, so the model does not have to read and retype the code. It is a write tool: it needs **Allow file write / edit tools** and asks first unless auto-approve is on.
 - **Checking a copy:** `compare_lines` compares a source line range with the copy - one file, a block of it, or all parts of a split in order - and answers IDENTICAL, or lists each missing, extra, changed or moved line with its file and line number. Without a source range it finds where a file came from ("the copy is exactly source lines 1159-1174"). One call replaces dozens of small verifying reads: in a split test, verifying took 6 of 11 sessions, and the defects it found (a duplicated line that kept the game from starting, a missing `</body>`) are what `compare_lines` reports in one call of about 50 ms. The file list carried to the next session records the copied ranges (`js/a.js: written (copied from game.html lines 283-320)`), so the next session knows what to compare.
-- **New session:** a new chat named "*task* - part *N*" starts with one note in the system message and a "continue" message. The model is told to check the real state of the files first. The new chat links to the previous session, and the previous one ends with a link to the next.
+- **New session:** a new chat named "_task_ - part _N_" starts with one note in the system message and a "continue" message. The model is told to check the real state of the files first. The new chat links to the previous session, and the previous one ends with a link to the next.
 - **Carried over exactly** (from the chat and the tool log, not from the model's handoff notes):
     - your messages, verbatim, including text attachments (knowledge passages are left out: they are found again by search). Above 12,000 characters, the first message and the latest ones are kept;
     - the latest `update_plan` checklist, with its done / in progress / pending marks;
@@ -474,19 +475,19 @@ Then rebuild.
 
 ## Keyboard shortcuts
 
-| Shortcut                      | Action                                                                 |
-| ----------------------------- | ---------------------------------------------------------------------- |
-| `Ctrl+Shift+N`                | New chat                                                               |
-| `Ctrl+Shift+D`                | Delete chat (the selected chats, when some are selected)               |
-| `Ctrl+click`, `Shift+click`   | In the chat list: select several chats (`Ctrl+A` all, `Esc` none)      |
-| `Delete`                      | In the chat list: delete the selected chats, else the highlighted one  |
-| `Ctrl+K`                      | Search chats                                                           |
-| `Ctrl+B`                      | Toggle sidebar                                                         |
-| `Enter` while the model works | Queue the message (Stop puts it back in the box)                       |
-| `Ctrl+V`                      | Paste text, a screenshot (attached as PNG) or files copied in Explorer |
-| `Shift+F10`                   | Menu for the selected chat in the list (right-click works too)         |
-| `Ctrl+Shift+Space` (default)  | Copilot mode: show / hide the floating panel (set under Settings)      |
-| `Esc` in the copilot panel    | Hide the panel                                                         |
+| Shortcut                      | Action                                                                                                          |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `Ctrl+Shift+N`                | New chat                                                                                                        |
+| `Ctrl+Shift+D`                | Delete chat (the selected chats, when some are selected)                                                        |
+| `Ctrl+click`, `Shift+click`   | In the chat list: select several chats (`Ctrl+A` all, `Esc` none)                                               |
+| `Delete`                      | In the chat list: delete the selected chats, else the highlighted one                                           |
+| `Ctrl+K`                      | Search chats                                                                                                    |
+| `Ctrl+B`                      | Toggle sidebar                                                                                                  |
+| `Enter` while the model works | Queue the message: added after the current tool round, else sent after the reply (Stop puts it back in the box) |
+| `Ctrl+V`                      | Paste text, a screenshot (attached as PNG) or files copied in Explorer                                          |
+| `Shift+F10`                   | Menu for the selected chat in the list (right-click works too)                                                  |
+| `Ctrl+Shift+Space` (default)  | Copilot mode: show / hide the floating panel (set under Settings)                                               |
+| `Esc` in the copilot panel    | Hide the panel                                                                                                  |
 
 ## Project layout
 
@@ -577,10 +578,10 @@ Only parameters you set in the client are included in the request. When tools ar
 
 With **Server type** set to **OpenAI-compatible API**, the URL is the API base including its version path, and only two endpoints are used:
 
-| Endpoint | Purpose |
-| --- | --- |
+| Endpoint                      | Purpose                                                                                                                  |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `POST <URL>/chat/completions` | Streaming chat (`stream: true`, `stream_options: {"include_usage": true}`), the compression summary and `summarize_file` |
-| `GET <URL>/models` | The model list (optional: a model typed in Settings is used when it fails) |
+| `GET <URL>/models`            | The model list (optional: a model typed in Settings is used when it fails)                                               |
 
 Token counts come from the `usage` chunk at the end of the stream, instead of llama-server's per-token timings.
 

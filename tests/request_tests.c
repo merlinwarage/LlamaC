@@ -580,6 +580,33 @@ static void t_levels(Cfg *g)
     CHECK(effort_mode(&h) == -1);
     effort_reset();
 }
+/* a message sent between tool rounds (Node.mid) keeps the turn going: the reasoning before it is still sent back */
+static void t_mid(Cfg *g)
+{
+    Conv *c = conv_new();
+    Cfg h = *g;
+    int at = add(c, c->root, ROLE_USER, "Fix the bug");
+    char *b;
+    at = add(c, at, ROLE_ASSIST, "");
+    setstr(&c->n[at].reasoning, "PLAN_A");
+    setstr(&c->n[at].tcalls, "[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}]");
+    at = add(c, at, ROLE_TOOL, "file text");
+    setstr(&c->n[at].tcid, "c1");
+    at = add(c, at, ROLE_USER, "also check the tests");
+    g_req_lim = 0;
+    h.provider = 0;
+    h.keepthink = 1;
+    c->n[at].mid = 0; /* an ordinary new message: a new turn, the old reasoning stays home */
+    b = build_request(c, &h);
+    CHECK(valid_json(b) && strstr(b, "PLAN_A") == NULL);
+    free(b);
+    c->n[at].mid = 1;
+    b = build_request(c, &h);
+    CHECK(valid_json(b) && strstr(b, "\"reasoning_content\":\"PLAN_A\"") != NULL);
+    CHECK(strstr(b, "\"role\":\"tool\"") < strstr(b, "also check the tests")); /* after the tool result */
+    free(b);
+    conv_free(c);
+}
 /* the research sub-agent's request */
 static void t_subreq(Cfg *g)
 {
@@ -623,6 +650,7 @@ int main(int argc, char **argv)
     t_effort(&g);
     t_levels(&g);
     t_subreq(&g);
+    t_mid(&g);
     t_urls();
     t_keymap();
     printf("%d checks, %d failed\n", runs, fails);

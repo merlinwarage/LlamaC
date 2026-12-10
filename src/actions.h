@@ -507,7 +507,7 @@ static void act_queue(void)
     npend = 0;
     attach_badge_refresh();
     SetWindowTextW(hInput, L"");
-    set_status("Queued: your message is sent when the current reply is complete (Stop puts it back in the box).");
+    set_status("Queued: the model gets it after the current tool round, or when the reply is complete (Stop puts it back in the box).");
 }
 static void do_send(void);
 /* the queued attachments go (back) into pend; what does not fit (16) is freed, not leaked */
@@ -525,6 +525,7 @@ static void queue_att_to_pend(void)
     g_queue_natt = 0;
 }
 static int skill_attach(Node *u, const char *text); /* skills.h: "/name" attaches a skill */
+static int g_send_mid; /* the next do_send joins a running task between tool rounds (main_window.h kind 8) */
 static int kb_attach(Conv *c, int u, const char *text); /* kb_ui.h: matching passages of the knowledge folder */
 /* called whenever the app becomes idle */
 static void queue_flush(void)
@@ -589,6 +590,7 @@ static void do_send(void)
     }
     int u = node_add(cur, cur->leaf, ROLE_USER);
     setstr(&cur->n[u].content, t);
+    cur->n[u].mid = g_send_mid;
     for (int i = 0; i < npend; i++)
         att_add(&cur->n[u], pend[i].kind, pend[i].name, pend[i].data, pend[i].mime);
     skill_attach(&cur->n[u], t);

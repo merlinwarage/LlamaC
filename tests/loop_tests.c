@@ -411,6 +411,7 @@ static void t_io(void)
     int k = add(c, c->root, ROLE_SYS, "note");
     c->n[k].loop = 1;
     k = add(c, k, ROLE_USER, "go");
+    c->n[k].mid = 1; /* a message sent between tool rounds (not a loop flag, but the same file format) */
     c->loop_part = 3;
     c->loop_stall = 1;
     strcpy(c->loop_prev, "p-1");
@@ -420,6 +421,7 @@ static void t_io(void)
     d = conv_from_json(o, 0);
     CHECK(d && d->loop_part == 3 && !strcmp(d->loop_prev, "p-1") && !strcmp(d->loop_next, "n-1") && d->loop_stall == 1);
     CHECK(d && d->n[1].loop == 1 && d->n[2].loop == 0);
+    CHECK(d && d->n[2].mid == 1 && d->n[1].mid == 0);
     j_free(o);
     free(s.p);
     conv_free(c);
@@ -429,7 +431,7 @@ static void t_io(void)
     add(c, c->root, ROLE_USER, "plain");
     memset(&s, 0, sizeof s);
     conv_json(&s, c);
-    CHECK(strstr(s.p, "llamacLoop") == NULL); /* nothing added to ordinary chats */
+    CHECK(strstr(s.p, "llamacLoop") == NULL && strstr(s.p, "llamacMid") == NULL); /* nothing added to ordinary chats */
     free(s.p);
     conv_free(c);
 }

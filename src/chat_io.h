@@ -102,6 +102,8 @@ static void conv_json(SB *s, Conv *c)
         sb_puts(s, "]");
         if (m->loop)
             sb_puts(s, ",\"llamacLoop\":1");
+        if (m->mid)
+            sb_puts(s, ",\"llamacMid\":1");
         if (m->na)
         {
             sb_puts(s, ",\"extra\":[");
@@ -202,6 +204,7 @@ static Conv *conv_from_json(J *o, int newid)
         nd->ts = (long long)j_num(j_get(e, "timestamp"), (double)nd->ts);
         nd->elided = j_num(j_get(e, "llamacElided"), 0) != 0;
         nd->loop = j_num(j_get(e, "llamacLoop"), 0) != 0;
+        nd->mid = j_num(j_get(e, "llamacMid"), 0) != 0;
         pids[idx] = j_str(j_get(e, "parent"));
         if (isroot && c->root < 0)
             c->root = idx;

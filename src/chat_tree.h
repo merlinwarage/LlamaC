@@ -49,6 +49,8 @@ typedef struct
     char *model;        /* assistant: the model that generated it (saved as "model"; NULL = unknown) */
     int loop;           /* LlamaC Loop (loop.h), saved as "llamacLoop": system = handoff note of a new session,
                            user = message written by the loop (handoff request, continue, nudge), not by the user */
+    int mid;            /* user: sent while the model worked, between two tool rounds (saved as "llamacMid"). The task
+                           goes on: the reasoning of the turn is still sent back (request.h keep_reasoning) */
 } Node;
 typedef struct
 {

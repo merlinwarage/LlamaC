@@ -344,7 +344,7 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
     int first = 1;
     int *p;
     int n;
-    int tools_left = 0, i0 = 0, lastu = -1, nimg = 0;
+    int tools_left = 0, i0 = 0, lastu = -1, lastt = -1, nimg = 0; /* lastt: the user message that started this turn */
     Att *imgs[16];
     char *md, *mode;
     size_t *cap;
@@ -415,7 +415,11 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
     }
     for (int i = i0; i < n; i++)
         if (c->n[p[i]].role == ROLE_USER)
+        {
             lastu = i;
+            if (!c->n[p[i]].mid) /* a message sent between tool rounds does not start a new turn */
+                lastt = i;
+        }
     if (g->remind[0] && lastu >= 0)
     { /* repeated at the end, where small models follow instructions best; not stored, so only the newest
          user message carries it and the cached prefix stays valid */
@@ -430,11 +434,11 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
         {
             Node *m = &c->n[p[i]];
             total += m->role == ROLE_TOOL && m->elided ? 250 : (long long)node_chars(m);
-            if (keep_reasoning(g, m, i, lastu, 0))
+            if (keep_reasoning(g, m, i, lastt, 0))
             {
                 long long r = (long long)strlen(m->reasoning) + 24;
                 total += r;
-                if (!keep_reasoning(g, m, i, lastu, 1))
+                if (!keep_reasoning(g, m, i, lastt, 1))
                     rold += r; /* earlier turns' reasoning: the first thing left out when over budget */
             }
         }
@@ -552,7 +556,7 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
             sb_puts(s, "null");
         else
             put_msg_content(s, m, i == lastu && rem.n ? sbs(&rem) : NULL);
-        if (keep_reasoning(g, m, i, lastu, thin))
+        if (keep_reasoning(g, m, i, lastt, thin))
         {
             sb_puts(s, ",\"reasoning_content\":");
             sb_json(s, m->reasoning);

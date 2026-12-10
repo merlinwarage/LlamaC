@@ -845,7 +845,9 @@ static void render_node(const int *p, int i, int n, int base)
     if (summ && m->loop)
         snprintf(hdr, sizeof hdr, "\xE2\x97\x8F  LlamaC Loop - session %d", cur->loop_part);
     else
-        snprintf(hdr, sizeof hdr, "\xE2\x97\x8F  %s", summ ? "Summary of earlier messages" : m->role == ROLE_USER && m->loop ? "LlamaC Loop" : role_label(m->role));
+        snprintf(hdr, sizeof hdr, "\xE2\x97\x8F  %s", summ ? "Summary of earlier messages" : m->role == ROLE_USER && m->loop ? "LlamaC Loop"
+                                                                      : m->role == ROLE_USER && m->mid ? "You (while it worked)"
+                                                                                                       : role_label(m->role));
     if (pn->nk > 1)
         snprintf(hdr + strlen(hdr), sizeof hdr - strlen(hdr), "     \xE2\x80\xB9 %d / %d \xE2\x80\xBA", pos + 1, pn->nk);
     re_add(hdr, strlen(hdr), m->role == ROLE_USER && !m->loop ? cUser : m->role == ROLE_TOOL || summ || m->loop ? cDim

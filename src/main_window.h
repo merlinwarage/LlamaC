@@ -956,6 +956,20 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                         g_queue_text = NULL;
                     }
                 }
+                else if (g_queue_text && cur == genConv && !g_compacting && !g_loop_phase)
+                { /* a message queued while the model worked: it joins the task now, between two tool rounds, as a
+                     user message after the tool results (instead of waiting for the end of the whole task) */
+                    Conv *gc = genConv;
+                    save_all();
+                    set_busy(0);
+                    g_send_mid = 1;
+                    queue_flush(); /* do_send: the user node under the last tool result, then the next generation */
+                    g_send_mid = 0;
+                    if (!busy && gc == cur) /* nothing was sent (an empty message): the task goes on as before */
+                        start_gen_ex(gc->leaf, 1);
+                    else if (busy)
+                        set_status("Your message was added between two tool rounds: the model reads it now.");
+                }
                 else
                 {
                     if (cur != genConv)
