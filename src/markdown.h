@@ -523,12 +523,14 @@ static void md_render(const char *s, COLORREF col)
         }
         size_t indent = len - l;
         const char *next = *e ? e + 1 : e;
-        if (l >= 3 && !strncmp(q, "```", 3))
+        char fch;
+        int flen = tx_fence_open(p, len, &fch); /* ``` or ~~~, 3 or more (textops.h) */
+        if (flen)
         {
             char lang[24];
             size_t m = 0;
-            const char *a = q + 3;
-            size_t kq = l - 3;
+            const char *a = q + flen;
+            size_t kq = l - (size_t)flen;
             while (kq && *a == ' ')
             {
                 a++;
@@ -546,10 +548,7 @@ static void md_render(const char *s, COLORREF col)
                 const char *xe = strchr(x, '\n');
                 if (!xe)
                     xe = x + strlen(x);
-                const char *y = x;
-                while (y < xe && (*y == ' ' || *y == '\t'))
-                    y++;
-                if (xe - y >= 3 && !strncmp(y, "```", 3))
+                if (tx_fence_close(x, (size_t)(xe - x), fch, flen)) /* same character, at least as long */
                 {
                     bend = x;
                     next = *xe ? xe + 1 : xe;

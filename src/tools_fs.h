@@ -876,6 +876,7 @@ typedef struct
     Rx rx;
     wchar_t *inc;
     int ctx, maxm, matches, nfiles;
+    int one; /* path named one file: no size limit beyond read_file's, no include filter */
 } FsGrep;
 static int fs_grep_cb(const wchar_t *full, const WIN32_FIND_DATAW *fd, void *c)
 {
@@ -884,9 +885,9 @@ static int fs_grep_cb(const wchar_t *full, const WIN32_FIND_DATAW *fd, void *c)
     unsigned char *b;
     if (g_stop)
         return 0;
-    if (S->inc && !PathMatchSpecW(fd->cFileName, S->inc))
+    if (!S->one && S->inc && !PathMatchSpecW(fd->cFileName, S->inc))
         return 1;
-    if (fd->nFileSizeHigh || fd->nFileSizeLow > 2u * 1024 * 1024)
+    if (!S->one && (fd->nFileSizeHigh || fd->nFileSizeLow > 2u * 1024 * 1024))
         return 1;
     b = read_file(full, &len);
     if (!b)
@@ -925,9 +926,13 @@ static char *fs_grep(J *a)
         return fs_err("'pattern' is required");
     if ((e = fs_resolve(j_str(j_get(a, "path")), p)) != NULL)
         return fs_err(e);
-    if (!fs_isdir(p))
-        return fs_err("not a directory");
     memset(&S, 0, sizeof S);
+    if (!fs_isdir(p))
+    { /* a file: models pass one as often as a folder (eval runs 2026-12-11: "not a directory" cost a round) */
+        if (!fs_isfile(p))
+            return fs_err("no such file or folder");
+        S.one = 1;
+    }
     if (lit)
     {
         SB x = {0};
@@ -942,8 +947,12 @@ static char *fs_grep(J *a)
     }
     if (!rx_compile(&S.rx, use, ic))
     {
-        char m[200];
-        snprintf(m, sizeof m, "invalid pattern: %.120s", S.rx.err);
+        char m[400];
+        snprintf(m, sizeof m, "invalid pattern: %.120s%s", S.rx.err,
+                 strstr(pat, "(?=") || strstr(pat, "(?!") || strstr(pat, "(?<") || strstr(pat, "(?i")
+                     ? ". Lookahead (?= (?!, lookbehind (?<= (?<! and inline flags such as (?i) are not supported: use ignore_case, "
+                       "or two simpler searches"
+                     : "");
         rx_free(&S.rx);
         free(esc);
         return fs_err(m);
@@ -956,7 +965,18 @@ static char *fs_grep(J *a)
         S.maxm = 1;
     if (S.maxm > 500)
         S.maxm = 500;
-    fs_each(p, 0, fs_grep_cb, &S, &budget);
+    if (S.one)
+    {
+        WIN32_FIND_DATAW fd;
+        HANDLE fh = FindFirstFileW(p, &fd);
+        if (fh != INVALID_HANDLE_VALUE)
+        {
+            FindClose(fh);
+            fs_grep_cb(p, &fd, &S);
+        }
+    }
+    else
+        fs_each(p, 0, fs_grep_cb, &S, &budget);
     if (S.matches >= S.maxm)
         sb_puts(&S.out, "[result limit reached; narrow the pattern, path or include]\n");
     if (!S.out.n)
@@ -2127,7 +2147,7 @@ static void fs_register(void)
     tool_add("search_files", "Find files by name pattern and optionally search their text for a string (case-insensitive). For regular expressions use grep.",
              "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Start directory relative to the root folder. Default: the root.\"},\"pattern\":{\"type\":\"string\",\"description\":\"File name wildcard, e.g. *.c or *.h;*.c. Default: *\"},\"query\":{\"type\":\"string\",\"description\":\"Text to look for inside files. Omit to just list matching files.\"},\"max_results\":{\"type\":\"integer\",\"description\":\"Default 100, max 500\"}}}", 0, 0, "search_files", 1, 0);
     tool_add("grep", "Search file contents with a regular expression (supports . ^ $ * + ? {n,m} | ( ) [a-z] \\d \\w \\s \\b; no back-references). Returns path:line: text, with optional context lines. Skips .git and node_modules.",
-             "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\",\"description\":\"Regular expression\"},\"path\":{\"type\":\"string\",\"description\":\"Start directory relative to the root folder. Default: the root.\"},\"include\":{\"type\":\"string\",\"description\":\"File name wildcard(s), e.g. *.c;*.h\"},\"ignore_case\":{\"type\":\"boolean\",\"description\":\"Case-insensitive match. Default false.\"},\"literal\":{\"type\":\"boolean\",\"description\":\"Treat pattern as plain text, not a regex\"},\"context\":{\"type\":\"integer\",\"description\":\"Lines of context around each match, 0-5. Default 0.\"},\"max_results\":{\"type\":\"integer\",\"description\":\"Maximum matching lines. Default 100, max 500.\"}},\"required\":[\"pattern\"]}", 0, 0, "grep", 1, 0);
+             "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\",\"description\":\"Regular expression\"},\"path\":{\"type\":\"string\",\"description\":\"Folder to search (with its subfolders) or one file, relative to the root folder. Default: the root.\"},\"include\":{\"type\":\"string\",\"description\":\"File name wildcard(s), e.g. *.c;*.h\"},\"ignore_case\":{\"type\":\"boolean\",\"description\":\"Case-insensitive match. Default false.\"},\"literal\":{\"type\":\"boolean\",\"description\":\"Treat pattern as plain text, not a regex\"},\"context\":{\"type\":\"integer\",\"description\":\"Lines of context around each match, 0-5. Default 0.\"},\"max_results\":{\"type\":\"integer\",\"description\":\"Maximum matching lines. Default 100, max 500.\"}},\"required\":[\"pattern\"]}", 0, 0, "grep", 1, 0);
     tool_add("glob", "Find files by path pattern: * and ? match inside one folder name, ** matches any number of folders. Example: src/**/*.h. A pattern without / matches file names at any depth, e.g. *.c.",
              "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\",\"description\":\"Glob pattern\"},\"path\":{\"type\":\"string\",\"description\":\"Start directory relative to the root folder. Default: the root.\"},\"max_results\":{\"type\":\"integer\",\"description\":\"Default 200, max 500\"}},\"required\":[\"pattern\"]}", 0, 0, "glob", 1, 0);
     tool_add("find_symbol", "Find where a function, class, type, macro or constant is defined (not its uses). Returns path:line: text. Quicker than grep for finding code.",

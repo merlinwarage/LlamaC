@@ -10,7 +10,19 @@ typedef struct
     char *model;
     double cpt; /* characters per prompt token (0 = not calibrated) */
     long ncal, calls, badargs, edits, editmiss, editfuzzy, gens, lenstops;
+    long unknown, outset, argfix, repeats, textcalls; /* see ms_note */
 } MStat;
+/* ms_note: unknown tool name, a tool outside the chat's tool set, arguments repaired before parsing (tools_core.h
+   tc_args_fix), the same call with the same result for the 3rd time in a task (request.h tool_repeat_count), tool
+   calls taken from the reply text because the server did not parse them (tools_core.h tc_from_text) */
+enum
+{
+    MS_UNKNOWN,
+    MS_OUTSET,
+    MS_ARGFIX,
+    MS_REPEAT,
+    MS_TEXTCALL
+};
 static MStat *g_ms;
 static int g_nms, g_capms, g_ms_loaded, g_ms_dirty;
 static CRITICAL_SECTION g_ms_cs;
@@ -61,6 +73,11 @@ static MStat *ms_find_locked(const char *model, int create)
                 s->editfuzzy = (long)j_num(j_get(e, "editfuzzy"), 0);
                 s->gens = (long)j_num(j_get(e, "gens"), 0);
                 s->lenstops = (long)j_num(j_get(e, "lenstops"), 0);
+                s->unknown = (long)j_num(j_get(e, "unknown"), 0);
+                s->outset = (long)j_num(j_get(e, "outset"), 0);
+                s->argfix = (long)j_num(j_get(e, "argfix"), 0);
+                s->repeats = (long)j_num(j_get(e, "repeats"), 0);
+                s->textcalls = (long)j_num(j_get(e, "textcalls"), 0);
             }
             j_free(r);
             free(b);
@@ -98,8 +115,10 @@ static void ms_save(void)
         sb_puts(&o, i ? ",\n{\"model\":" : "\n{\"model\":");
         sb_json(&o, s->model);
         fmt_num(num, s->cpt);
-        sb_printf(&o, ",\"cpt\":%s,\"ncal\":%ld,\"calls\":%ld,\"badargs\":%ld,\"edits\":%ld,\"editmiss\":%ld,\"editfuzzy\":%ld,\"gens\":%ld,\"lenstops\":%ld}",
+        sb_printf(&o, ",\"cpt\":%s,\"ncal\":%ld,\"calls\":%ld,\"badargs\":%ld,\"edits\":%ld,\"editmiss\":%ld,\"editfuzzy\":%ld,\"gens\":%ld,\"lenstops\":%ld",
                   num, s->ncal, s->calls, s->badargs, s->edits, s->editmiss, s->editfuzzy, s->gens, s->lenstops);
+        sb_printf(&o, ",\"unknown\":%ld,\"outset\":%ld,\"argfix\":%ld,\"repeats\":%ld,\"textcalls\":%ld}", s->unknown, s->outset, s->argfix,
+                  s->repeats, s->textcalls);
     }
     sb_puts(&o, "\n]}\n");
     g_ms_dirty = 0;
@@ -178,6 +197,20 @@ static void ms_note_tool(const char *rname, const char *res, int badargs)
     }
     ms_unlock();
 }
+/* one of the MS_* events (any thread) */
+static void ms_note(int what)
+{
+    if (!G.model[0])
+        return;
+    ms_lock();
+    {
+        MStat *s = ms_find_locked(G.model, 1);
+        long *f = what == MS_UNKNOWN ? &s->unknown : what == MS_OUTSET ? &s->outset : what == MS_ARGFIX ? &s->argfix : what == MS_REPEAT ? &s->repeats : &s->textcalls;
+        (*f)++;
+        g_ms_dirty = 1;
+    }
+    ms_unlock();
+}
 static void ms_report(SB *o)
 {
     ms_lock();
@@ -188,7 +221,9 @@ static void ms_report(SB *o)
         else
         {
             sb_printf(o, "Replies: %ld (cut at max tokens: %ld)\n", s->gens, s->lenstops);
-            sb_printf(o, "Tool calls: %ld (invalid JSON arguments: %ld)\n", s->calls, s->badargs);
+            sb_printf(o, "Tool calls: %ld (invalid JSON arguments: %ld, repaired: %ld)\n", s->calls, s->badargs, s->argfix);
+            sb_printf(o, "Unknown tool names: %ld, tools outside the tool set: %ld, calls taken from the reply text: %ld\n", s->unknown, s->outset, s->textcalls);
+            sb_printf(o, "Same call with the same result 3+ times in a task: %ld\n", s->repeats);
             sb_printf(o, "edit_file: %ld calls, %ld not found, %ld matched only ignoring whitespace\n", s->edits, s->editmiss, s->editfuzzy);
             if (s->ncal)
                 sb_printf(o, "Characters per prompt token: %.2f (calibrated from %ld replies)\n", s->cpt, s->ncal);

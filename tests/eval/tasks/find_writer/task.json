@@ -1,0 +1,6 @@
+{
+  "prompt": "Which function writes the search index cache to disk? Give the file path, the function name, and the line number of the open() call that writes it.",
+  "settings": {
+    "toolset": "4"
+  }
+}

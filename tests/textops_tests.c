@@ -328,8 +328,39 @@ static void t_clip_cmd(void)
     }
     free(log.p);
 }
+/* code fences: backticks or tildes, a closing fence of the same character at least as long, nothing after it */
+static void t_fences(void)
+{
+    char ch = 0;
+    CHECK(tx_fence_open("```python", 9, &ch) == 3 && ch == '`');
+    CHECK(tx_fence_open("````", 4, &ch) == 4);
+    CHECK(tx_fence_open("~~~ c", 5, &ch) == 3 && ch == '~');
+    CHECK(tx_fence_open("   ```", 6, &ch) == 3);
+    CHECK(tx_fence_open("~~~`x", 5, &ch) == 3); /* a backtick in a tilde fence's info string is allowed */
+    CHECK(tx_fence_open("``", 2, &ch) == 0);
+    CHECK(tx_fence_open("```a``` b", 9, &ch) == 0); /* inline code */
+    CHECK(tx_fence_open("x ```", 5, &ch) == 0);
+    CHECK(tx_fence_close("```", 3, '`', 3));
+    CHECK(tx_fence_close("  `````  \r", 10, '`', 3));
+    CHECK(!tx_fence_close("``", 2, '`', 3));
+    CHECK(!tx_fence_close("```python", 9, '`', 3)); /* an info string: not a closing fence */
+    CHECK(!tx_fence_close("~~~", 3, '`', 3));
+    CHECK(!tx_fence_close("```", 3, '`', 4)); /* shorter than the opening fence */
+    {
+        const char *a = "a\n````md\n```\ninner\n```\n````\nb\n";
+        const char *b = "a\n````md\n```\ninner\n```\n";
+        const char *c = "x\n~~~\ncode\n```\n";
+        const char *d = "x\n```c\nint a;\n```python\nmore\n```\ny\n";
+        CHECK(tx_block_end(a, 0, strlen(a)) == strlen(a));
+        CHECK(tx_block_end(b, 0, strlen(b)) == 2); /* the ```` block is still open */
+        CHECK(tx_block_end(c, 0, strlen(c)) == 2); /* ``` does not close ~~~ */
+        CHECK(tx_block_end(d, 0, strlen(d)) == strlen(d));
+    }
+}
+
 int main(void)
 {
+    t_fences();
     t_clip_cmd();
     t_has_words();
     t_compare();

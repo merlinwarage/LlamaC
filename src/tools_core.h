@@ -330,4 +330,596 @@ static size_t skill_frontmatter(const char *s, char *name, size_t ncap, char *de
     return (size_t)(body - s);
 }
 
+/* ---------- tool calls: what went wrong, narrow repairs, recovering calls written as text ----------
+   A small model that gets "invalid arguments" or "unknown tool" without saying why tends to send the same call
+   again. These helpers let tools.h answer with the place and the reason, repair only what has one meaning, and
+   point to the tool that was probably meant. */
+
+/* JSON check that follows json.h's parser (raw control characters inside strings are accepted there too).
+   tc_json_err returns the byte offset of the first problem and a reason, or -1 when s is one valid JSON value. */
+typedef struct
+{
+    const char *s, *p, *why;
+} TcJs;
+static void tcj_ws(TcJs *c)
+{
+    while (*c->p == ' ' || *c->p == '\t' || *c->p == '\n' || *c->p == '\r')
+        c->p++;
+}
+static int tcj_str(TcJs *c)
+{
+    c->p++;
+    while (*c->p && *c->p != '"')
+    {
+        if (*c->p == '\\')
+        {
+            const char *e = c->p + 1;
+            if (!*e)
+            {
+                c->p = e;
+                break;
+            }
+            if (strchr("nrtbf/\\\"", *e))
+                c->p += 2;
+            else if (*e == 'u')
+            {
+                for (int i = 1; i <= 4; i++)
+                    if (!isxdigit((unsigned char)e[i]))
+                    {
+                        c->why = "invalid \\u escape (it needs 4 hex digits)";
+                        return 0;
+                    }
+                c->p += 6;
+            }
+            else
+            {
+                c->why = "invalid escape: a backslash inside a string must be written as \\\\";
+                return 0;
+            }
+        }
+        else
+            c->p++;
+    }
+    if (!*c->p)
+    {
+        c->why = "the text ends inside a string (the call was probably cut off)";
+        return 0;
+    }
+    c->p++;
+    return 1;
+}
+static int tcj_val(TcJs *c, int depth)
+{
+    tcj_ws(c);
+    if (depth > 64)
+    {
+        c->why = "nested too deeply";
+        return 0;
+    }
+    if (!*c->p)
+    {
+        c->why = "the text ends where a value should follow (the call was probably cut off)";
+        return 0;
+    }
+    if (*c->p == '{' || *c->p == '[')
+    {
+        int obj = *c->p == '{';
+        char close = obj ? '}' : ']';
+        c->p++;
+        tcj_ws(c);
+        if (*c->p == close)
+        {
+            c->p++;
+            return 1;
+        }
+        for (;;)
+        {
+            int str;
+            tcj_ws(c);
+            if (*c->p == close)
+            {
+                c->why = obj ? "a comma before '}' (trailing comma)" : "a comma before ']' (trailing comma)";
+                return 0;
+            }
+            if (obj)
+            {
+                if (*c->p == '\'')
+                {
+                    c->why = "a key in single quotes: JSON needs double quotes";
+                    return 0;
+                }
+                if (*c->p != '"')
+                {
+                    c->why = *c->p ? "expected a key in double quotes" : "the text ends inside an object (missing '}': the call was probably cut off)";
+                    return 0;
+                }
+                if (!tcj_str(c))
+                    return 0;
+                tcj_ws(c);
+                if (*c->p != ':')
+                {
+                    c->why = "expected ':' after the key";
+                    return 0;
+                }
+                c->p++;
+                tcj_ws(c);
+            }
+            str = *c->p == '"';
+            if (!tcj_val(c, depth + 1))
+                return 0;
+            tcj_ws(c);
+            if (*c->p == ',')
+            {
+                c->p++;
+                continue;
+            }
+            if (*c->p == close)
+            {
+                c->p++;
+                return 1;
+            }
+            if (!*c->p)
+                c->why = obj ? "the text ends inside an object (missing '}': the call was probably cut off)"
+                             : "the text ends inside a list (missing ']': the call was probably cut off)";
+            else if (str)
+                c->why = "expected ',' or a closing bracket after a string - probably a double quote inside the string that is not escaped (write \\\")";
+            else
+                c->why = obj ? "expected ',' or '}'" : "expected ',' or ']'";
+            return 0;
+        }
+    }
+    if (*c->p == '"')
+        return tcj_str(c);
+    if (*c->p == '\'')
+    {
+        c->why = "a string in single quotes: JSON needs double quotes";
+        return 0;
+    }
+    if (!strncmp(c->p, "true", 4) || !strncmp(c->p, "null", 4))
+    {
+        c->p += 4;
+        return 1;
+    }
+    if (!strncmp(c->p, "false", 5))
+    {
+        c->p += 5;
+        return 1;
+    }
+    if (!strncmp(c->p, "True", 4) || !strncmp(c->p, "False", 5) || !strncmp(c->p, "None", 4))
+    {
+        c->why = "True / False / None are Python: JSON writes true / false / null";
+        return 0;
+    }
+    {
+        char *e;
+        (void)strtod(c->p, &e);
+        if (e == c->p)
+        {
+            c->why = "not a JSON value (expected a string in double quotes, a number, true, false, null, an object or a list)";
+            return 0;
+        }
+        c->p = e;
+        return 1;
+    }
+}
+static long tc_json_err(const char *s, const char **why)
+{
+    TcJs c;
+    c.s = c.p = s;
+    c.why = NULL;
+    if (tcj_val(&c, 0))
+    {
+        tcj_ws(&c);
+        if (!*c.p)
+            return -1;
+        c.why = "extra text after the end of the JSON value";
+    }
+    *why = c.why ? c.why : "invalid JSON";
+    return (long)(c.p - s);
+}
+
+/* Repairs that have only one meaning: a backslash before a character that is no JSON escape ("\d" in a regex ->
+   "\\d"), a comma right before '}' or ']', Python's True / False / None outside strings. Not repaired: cut-off
+   text, unescaped quotes, single quotes (what was meant is not certain). Returns the repaired text (malloc'd) or
+   NULL when nothing was changed. */
+static char *tc_args_fix(const char *s)
+{
+    SB o = {0};
+    int q = 0, changed = 0;
+    for (const char *p = s; *p; p++)
+    {
+        if (q)
+        {
+            if (*p == '\\')
+            {
+                const char *e = p + 1;
+                int ok = *e && strchr("nrtbf/\\\"", *e);
+                if (*e == 'u')
+                {
+                    ok = 1;
+                    for (int i = 1; i <= 4; i++)
+                        if (!isxdigit((unsigned char)e[i]))
+                            ok = 0;
+                }
+                if (ok)
+                {
+                    sb_putc(&o, *p);
+                    sb_putc(&o, *++p);
+                }
+                else if (*e)
+                {
+                    sb_puts(&o, "\\\\");
+                    changed = 1;
+                }
+                else
+                    sb_putc(&o, *p);
+                continue;
+            }
+            if (*p == '"')
+                q = 0;
+            sb_putc(&o, *p);
+            continue;
+        }
+        if (*p == '"')
+            q = 1;
+        else if (*p == ',')
+        {
+            const char *e = p + 1;
+            while (*e == ' ' || *e == '\t' || *e == '\n' || *e == '\r')
+                e++;
+            if (*e == '}' || *e == ']')
+            {
+                changed = 1;
+                continue;
+            }
+        }
+        else if ((p == s || !isalnum((unsigned char)p[-1])) && (!strncmp(p, "True", 4) || !strncmp(p, "None", 4) || !strncmp(p, "False", 5)))
+        {
+            int L = *p == 'F' ? 5 : 4;
+            if (!isalnum((unsigned char)p[L]) && p[L] != '_')
+            {
+                sb_puts(&o, *p == 'T' ? "true" : *p == 'F' ? "false" : "null");
+                p += L - 1;
+                changed = 1;
+                continue;
+            }
+        }
+        sb_putc(&o, *p);
+    }
+    if (!changed)
+    {
+        free(o.p);
+        return NULL;
+    }
+    return o.p ? o.p : xstrdup("");
+}
+
+/* "Read-File", "functions.read_file", "default_api:read_file", " `read_file` " -> "read_file" */
+static void tc_norm_name(const char *in, char *out, size_t cap)
+{
+    const char *b = in, *e, *d;
+    size_t n = 0;
+    while (*b == ' ' || *b == '"' || *b == '\'' || *b == '`')
+        b++;
+    e = b + strlen(b);
+    while (e > b && (e[-1] == ' ' || e[-1] == '"' || e[-1] == '\'' || e[-1] == '`'))
+        e--;
+    for (d = e; d > b; d--)
+        if (d[-1] == '.' || d[-1] == ':' || d[-1] == '/')
+            break;
+    if (d < e)
+        b = d;
+    for (; b < e && n + 1 < cap; b++)
+        out[n++] = *b == '-' || *b == ' ' ? '_' : (char)tolower((unsigned char)*b);
+    out[n] = 0;
+}
+/* the llamac tool other agents' names for it usually mean (normalized name in), or NULL. Their arguments differ, so
+   the call is never run under the other name: the error names the tool instead. */
+static const char *tc_alias(const char *n)
+{
+    static const char *const A[] = {
+        "bash", "run_command", "shell", "run_command", "sh", "run_command", "cmd", "run_command", "exec", "run_command",
+        "execute", "run_command", "execute_command", "run_command", "run", "run_command", "terminal", "run_command",
+        "run_shell_command", "run_command", "run_terminal_cmd", "run_command", "powershell", "run_command",
+        "str_replace", "edit_file", "str_replace_editor", "edit_file", "str_replace_based_edit_tool", "edit_file",
+        "replace", "edit_file", "replace_in_file", "edit_file", "edit", "edit_file", "apply_patch", "edit_file",
+        "patch", "edit_file", "search_replace", "edit_file", "multiedit", "multi_edit",
+        "read", "read_file", "cat", "read_file", "view", "read_file", "open", "read_file", "open_file", "read_file",
+        "view_file", "read_file", "get_file", "read_file", "read_text_file", "read_file", "file_read", "read_file",
+        "write", "write_file", "create", "write_file", "create_file", "write_file", "write_to_file", "write_file",
+        "save_file", "write_file", "file_write", "write_file",
+        "ls", "list_directory", "list", "list_directory", "list_dir", "list_directory", "list_files", "list_directory",
+        "dir", "list_directory", "directory_tree", "list_directory", "tree", "list_directory",
+        "search", "grep", "grep_search", "grep", "ripgrep", "grep", "rg", "grep", "search_code", "grep", "codebase_search", "grep",
+        "find", "glob", "find_files", "glob", "file_search", "glob", "find_file", "glob",
+        "mkdir", "create_directory", "make_directory", "create_directory", "create_dir", "create_directory",
+        "rm", "delete_file", "delete", "delete_file", "remove", "delete_file", "remove_file", "delete_file",
+        "mv", "move_path", "move", "move_path", "rename", "move_path", "rename_file", "move_path", "move_file", "move_path",
+        "todo_write", "update_plan", "todowrite", "update_plan", "plan", "update_plan", "write_todos", "update_plan", "todo", "update_plan",
+        "ask", "ask_user", "ask_followup_question", "ask_user", "ask_question", "ask_user",
+        "date", "get_datetime", "time", "get_datetime", "now", "get_datetime", "current_time", "get_datetime", "get_time", "get_datetime",
+        "task", "research", "agent", "research", "dispatch_agent", "research", "subagent", "research",
+        NULL};
+    for (int i = 0; A[i]; i += 2)
+        if (!strcmp(A[i], n))
+            return A[i + 1];
+    return NULL;
+}
+/* edit distance, stops counting above lim (returns lim + 1) */
+static int tc_lev(const char *a, const char *b, int lim)
+{
+    int la = (int)strlen(a), lb = (int)strlen(b), *r, best;
+    if (la - lb > lim || lb - la > lim || la > 200 || lb > 200)
+        return lim + 1;
+    r = (int *)malloc(sizeof(int) * (size_t)(lb + 1));
+    for (int j = 0; j <= lb; j++)
+        r[j] = j;
+    for (int i = 1; i <= la; i++)
+    {
+        int diag = r[0], rowmin;
+        r[0] = rowmin = i;
+        for (int j = 1; j <= lb; j++)
+        {
+            int up = r[j], v = diag + (a[i - 1] != b[j - 1]);
+            if (up + 1 < v)
+                v = up + 1;
+            if (r[j - 1] + 1 < v)
+                v = r[j - 1] + 1;
+            r[j] = v;
+            diag = up;
+            if (v < rowmin)
+                rowmin = v;
+        }
+        if (rowmin > lim)
+        {
+            free(r);
+            return lim + 1;
+        }
+    }
+    best = r[lb];
+    free(r);
+    return best;
+}
+/* index of the name in names[] the model probably meant by `name` (unknown), or -1: a known other name for it
+   (tc_alias), then the nearest by edit distance (at most 2, or a quarter of the length), then a name that contains
+   it as a whole word part ("directory" -> "list_directory") */
+static int tc_suggest(const char *name, const char *const *names, int n)
+{
+    char nn[128], tn[128];
+    const char *al;
+    int best = -1, bd = 1000, lim;
+    tc_norm_name(name, nn, sizeof nn);
+    if (!nn[0])
+        return -1;
+    al = tc_alias(nn);
+    for (int i = 0; al && i < n; i++)
+        if (!strcmp(names[i], al))
+            return i;
+    lim = (int)strlen(nn) / 4;
+    if (lim < 2)
+        lim = 2;
+    for (int i = 0; i < n; i++)
+    {
+        int d;
+        tc_norm_name(names[i], tn, sizeof tn);
+        d = tc_lev(nn, tn, lim);
+        if (d <= lim && d < bd)
+        {
+            bd = d;
+            best = i;
+        }
+    }
+    if (best >= 0 || strlen(nn) < 3)
+        return best;
+    for (int i = 0; i < n; i++)
+    {
+        const char *f;
+        tc_norm_name(names[i], tn, sizeof tn);
+        f = strstr(tn, nn);
+        if (f && (f == tn || f[-1] == '_') && (!f[strlen(nn)] || f[strlen(nn)] == '_'))
+            return i;
+    }
+    return -1;
+}
+
+/* Tool calls the server left in the reply text (its parser did not recognise them), at the END of the reply:
+     <tool_call>{"name": "read_file", "arguments": {...}}</tool_call>                         (Hermes / Qwen 2.5 style)
+     <tool_call><function=read_file><parameter=path>a.c</parameter></function></tool_call>    (Qwen 3 / Qwen 4 style)
+   one or more, with only blanks after them; the closing </tool_call> may be missing at the very end (a stop string).
+   Not inside a code block (an example the model shows). Returns the number of calls and puts an OpenAI tool_calls
+   array (arguments as JSON text; ids idpfx + 1, 2, ...) in *calls and the length of the text before them in *keep; 0 when there are none.
+   The caller checks the tool names. */
+static const char *tcx_ws(const char *p)
+{
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+        p++;
+    return p;
+}
+/* a <parameter=...> value: one line break after the tag and one before the closing tag belong to the format */
+static void tcx_param(SB *o, const char *v, size_t n)
+{
+    char *t;
+    J *j;
+    if (n && v[0] == '\n')
+        v++, n--;
+    else if (n > 1 && v[0] == '\r' && v[1] == '\n')
+        v += 2, n -= 2;
+    if (n && v[n - 1] == '\n')
+        n--;
+    if (n && v[n - 1] == '\r')
+        n--;
+    t = xstrndup(v, n);
+    j = n && n <= 40 && !memchr(v, '\n', n) ? json_parse_strict(t) : NULL;
+    if (j && (j->t == J_NUM || j->t == J_BOOL || j->t == J_NULL))
+        sb_puts(o, t); /* a number, true / false or null: what the schema most likely asks for */
+    else if (n && (v[0] == '{' || v[0] == '[') && (j = (j ? j : json_parse_strict(t))) != NULL && (j->t == J_OBJ || j->t == J_ARR))
+        sb_puts(o, t);
+    else
+        sb_json(o, t);
+    j_free(j);
+    free(t);
+}
+/* one block starting at p ("<tool_call>"): name and arguments JSON into o / nm; returns the end, or NULL */
+static const char *tcx_block(const char *p, SB *args, char *nm, size_t nmcap)
+{
+    const char *b = tcx_ws(p + 11), *end = strstr(b, "</tool_call>"), *stop = end ? end : b + strlen(b);
+    if (!strncmp(b, "<function=", 10))
+    {
+        const char *ne = strchr(b + 10, '>'), *q, *fe;
+        size_t L;
+        int any = 0;
+        if (!ne || ne > stop)
+            return NULL;
+        L = (size_t)(ne - (b + 10));
+        if (!L || L >= nmcap)
+            return NULL;
+        memcpy(nm, b + 10, L);
+        nm[L] = 0;
+        fe = strstr(ne, "</function>");
+        if (!fe || fe > stop)
+            return NULL;
+        sb_putc(args, '{');
+        for (q = ne + 1;;)
+        {
+            const char *pn, *pe, *ve;
+            q = tcx_ws(q);
+            if (q >= fe)
+                break;
+            if (strncmp(q, "<parameter=", 11))
+                return NULL;
+            pn = q + 11;
+            pe = strchr(pn, '>');
+            if (!pe || pe > fe)
+                return NULL;
+            ve = strstr(pe + 1, "</parameter>");
+            if (!ve || ve > fe)
+                return NULL;
+            if (any++)
+                sb_putc(args, ',');
+            {
+                char *k = xstrndup(pn, (size_t)(pe - pn));
+                sb_json(args, k);
+                free(k);
+            }
+            sb_putc(args, ':');
+            tcx_param(args, pe + 1, (size_t)(ve - (pe + 1)));
+            q = ve + 12;
+        }
+        sb_putc(args, '}');
+        b = fe + 11;
+    }
+    else if (*b == '{')
+    {
+        const char *e = stop;
+        char *t;
+        J *j, *a;
+        const char *n;
+        while (e > b && e[-1] != '}')
+            e--;
+        if (e <= b)
+            return NULL;
+        t = xstrndup(b, (size_t)(e - b));
+        j = json_parse_strict(t);
+        free(t);
+        n = j ? j_str(j_get(j, "name")) : NULL;
+        a = j ? j_get(j, "arguments") : NULL;
+        if (!a && j)
+            a = j_get(j, "parameters");
+        if (!n || !*n || strlen(n) >= nmcap || (a && a->t != J_OBJ && a->t != J_STR))
+        {
+            j_free(j);
+            return NULL;
+        }
+        strcpy(nm, n);
+        if (!a)
+            sb_puts(args, "{}");
+        else if (a->t == J_STR)
+            sb_puts(args, a->str);
+        else
+            j_dump(args, a);
+        j_free(j);
+        b = e;
+    }
+    else
+        return NULL;
+    b = tcx_ws(b);
+    if (end && b == end)
+        return end + 12;
+    return *b ? NULL : b; /* no closing tag: only at the very end */
+}
+static int tc_from_text(const char *s, const char *idpfx, char **calls, size_t *keep)
+{
+    const char *at = s;
+    *calls = NULL;
+    *keep = 0;
+    while ((at = strstr(at, "<tool_call>")) != NULL)
+    {
+        SB out = {0};
+        int n = 0, fence = 0;
+        char fch = 0, ch;
+        const char *p = at;
+        for (const char *l = s; l < at;)
+        { /* inside a code block: an example, not a call (textops.h fence rules, as the chat view renders it) */
+            const char *e = strchr(l, '\n');
+            size_t len = (size_t)((e && e < at ? e : at) - l);
+            int k;
+            if (fence)
+                fence = tx_fence_close(l, len, fch, fence) ? 0 : fence;
+            else if ((k = tx_fence_open(l, len, &ch)) != 0)
+            {
+                fence = k;
+                fch = ch;
+            }
+            if (!e)
+                break;
+            l = e + 1;
+        }
+        if (!fence)
+        {
+            sb_putc(&out, '[');
+            for (;;)
+            {
+                SB a = {0};
+                char nm[128];
+                const char *e = tcx_block(p, &a, nm, sizeof nm);
+                if (!e)
+                {
+                    free(a.p);
+                    n = 0;
+                    break;
+                }
+                if (n)
+                    sb_putc(&out, ',');
+                n++;
+                sb_printf(&out, "{\"id\":\"%s%d\",\"type\":\"function\",\"function\":{\"name\":", idpfx, n);
+                sb_json(&out, nm);
+                sb_puts(&out, ",\"arguments\":");
+                sb_json(&out, a.p ? a.p : "{}");
+                sb_puts(&out, "}}");
+                free(a.p);
+                p = tcx_ws(e);
+                if (!*p)
+                    break;
+                if (strncmp(p, "<tool_call>", 11))
+                {
+                    n = 0;
+                    break;
+                }
+            }
+        }
+        if (n)
+        {
+            sb_putc(&out, ']');
+            *calls = out.p;
+            while (at > s && (at[-1] == ' ' || at[-1] == '\n' || at[-1] == '\r' || at[-1] == '\t'))
+                at--;
+            *keep = (size_t)(at - s);
+            return n;
+        }
+        free(out.p);
+        at += 11;
+    }
+    return 0;
+}
+
 #endif /* LLAMAC_TOOLS_CORE_H */

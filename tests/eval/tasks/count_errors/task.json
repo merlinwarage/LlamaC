@@ -1,0 +1,6 @@
+{
+  "prompt": "How many lines in logs/server.log are ERROR lines that mention a timeout (any letter case)? Answer with the exact number.",
+  "settings": {
+    "toolset": "4"
+  }
+}

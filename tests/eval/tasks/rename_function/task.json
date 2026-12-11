@@ -1,0 +1,3 @@
+{
+  "prompt": "Rename the function get_usr to get_user everywhere in this project (the code and the README). The behaviour must stay the same."
+}

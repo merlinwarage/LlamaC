@@ -53,6 +53,8 @@ typedef struct
     int loop_max;                            /* most sessions of one task, then the loop stops */
     int updcheck;                            /* 1 = ask GitHub for a newer release at start (update.h) */
     char updskip[32];                        /* version the user chose to skip ("4.4.0"): no reminder at start */
+    int ptc;                                 /* 1 = parallel_tool_calls: several tool calls in one reply (llama-server,
+                                                when its template supports them; request.h g_ptc_caps) */
 } Cfg;
 /* kind: 0 text, 1 number override (string, empty = server default), 2 integer, 3 checkbox */
 typedef struct
@@ -136,6 +138,7 @@ static const Field FIELDS[] = {
     FLD("cpup", NULL, 2, cpup, NULL, NULL),
     FLD("updcheck", "Check for updates at start", 3, updcheck, NULL, NULL),
     FLD("updskip", NULL, 0, updskip, NULL, NULL), /* no settings control: "Skip this version" in the update dialog */
+    FLD("ptc", "Several tool calls per reply", 3, ptc, NULL, NULL),
 };
 #define NFIELDS ((int)(sizeof FIELDS / sizeof FIELDS[0]))
 

@@ -13,6 +13,8 @@
 #include "../src/json.h"
 #include "../src/config.h"
 #include "../src/chat_tree.h"
+#include "../src/regex.h"
+#include "../src/textops.h" /* tools_core.h uses its code-fence rules */
 #include "../src/tools_core.h"
 
 static int fails, runs;

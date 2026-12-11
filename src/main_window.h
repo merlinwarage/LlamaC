@@ -443,13 +443,15 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             convs_add(conv_new());
         qsort(convs, (size_t)nconv, sizeof(Conv *), cmp_mod);
         select_conv(convs[0]);
-        refresh_models();
+        if (!g_ev_on)
+            refresh_models();
         kb_scan_async(); /* knowledge folder: index in the background */
         upd_init();      /* newer release on GitHub? (background, setting updcheck) */
         SetFocus(hInput);
         cp_apply(); /* copilot mode: tray icon and hotkey */
         if (G.copilot)
             cp_show(); /* the main window stays hidden (WinMain did not show it) */
+        ev_start(); /* --run test mode: send the prompt */
         return 0;
     case WM_SIZE:
         if (w == SIZE_MINIMIZED && G.copilot)
@@ -805,6 +807,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 char b[700];
                 snprintf(b, sizeof b, "\n[Error] %s\n", g->text);
                 g_loop_err = 1; /* no handoff / nudge after a failed request */
+                ev_note_err(g->text);
                 if (cur == genConv)
                 {
                     ScrollKeep k;
@@ -833,6 +836,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                         ms_note_gen(g_last_prompt_n, g_job_chars, n->trunc);
                         pred_note(G.model, g_last_pred_n); /* reply reserve (request.h pred_reserve) */
                     }
+                    ev_note_gen(g_last_prompt_n, g_last_cache_n, g_last_pred_n);
                     if (g_last_prompt_n > 0 && g_last_cache_n >= 0)
                     { /* how much of the prompt the server reused: shown in the context view */
                         genConv->cache_req++;
@@ -841,6 +845,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     }
                     if (maxr <= 0)
                         maxr = 10;
+                    if (!g_stop && !g_loop_phase)
+                        tool_text_calls(n); /* calls the server left in the text (not in a handoff: tool_choice none) */
                     if (n->tcalls && *n->tcalls)
                     {
                         if (g_stop)
@@ -960,6 +966,18 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     setstr(&tn->tcid, id);
                     setstr(&tn->tname, nm);
                     genConv->leaf = t;
+                    {
+                        int rc = tool_repeat_count(genConv, t); /* the same call with the same result again */
+                        if (rc >= TOOL_REPEAT_MIN)
+                        {
+                            SB m = {0};
+                            sb_puts(&m, tn->content);
+                            sb_printf(&m, TOOL_REPEAT_NOTE, rc);
+                            free(tn->content);
+                            tn->content = m.p;
+                            ms_note(MS_REPEAT);
+                        }
+                    }
                     loop_tool_result(genConv, t); /* LlamaC Loop: "save before reading more" when much is unsaved */
                     if (cur == genConv)
                         render_all();
@@ -1161,6 +1179,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         else if (w == 5)
             sc_tick(); /* the glide kills its own timer when it ends */
+        else if (w == 9)
+            ev_tick(); /* --run test mode */
         else if (w == 4)
         {
             if (!lt_tick())
@@ -1215,6 +1235,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show)
     load_all();
     set_theme();
 #ifdef LLAMAC_TOOLTEST
+    if (ev_args() < 0) /* --run <prompt.txt> <out.json> [seconds] (evalrun.h) */
+        return 2;
     /* developer test mode (not in release builds): llamac.exe --tool <name> <args.json> <out.txt>
        runs one built-in tool with the saved settings, without approval dialogs, and writes its result */
     {
@@ -1225,6 +1247,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show)
             size_t n = 0;
             char *name = u_from(argv[2]), *args = (char *)read_file(argv[3], &n), *res;
             G.autoappr = 1;
+            G.toolset = 0; /* any tool by name, whatever set the settings name */
             fs_register();
             mem_register();
             date_register();
@@ -1283,8 +1306,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show)
         {FVIRTKEY | FCONTROL, 'B', IDC_SIDEBAR},
     };
     hAcc = CreateAcceleratorTableW(ac, 4);
-    if (!G.copilot)
-    { /* copilot mode starts in the tray with the panel (WM_APP_INIT) */
+    if (!G.copilot && !g_ev_on)
+    { /* copilot mode starts in the tray with the panel (WM_APP_INIT); a --run test stays hidden */
         ShowWindow(w, show);
         UpdateWindow(w);
     }

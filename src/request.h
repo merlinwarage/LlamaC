@@ -173,6 +173,65 @@ static char *tool_call_key(const char *nm, const char *args)
     }
     return o.p;
 }
+/* Repeated calls: how many times the call of tool result node t (normally the leaf) was made in the current task -
+   since the last user message the user typed before the task (mid-task messages do not start a new one) - with the
+   same arguments AND exactly the same result, this one included. Results replaced by a "removed to save context"
+   stub (elided 1) do not count: the model could no longer see them, so calling again was right. A result that
+   changed (a file edited in between, a command whose output moved on) is not a repeat. */
+#define TOOL_REPEAT_MIN 3
+#define TOOL_REPEAT_HEAD "\n\n[llamac: this is call number"
+#define TOOL_REPEAT_NOTE TOOL_REPEAT_HEAD " %d with exactly these arguments in this task, and the result is the same " \
+                         "each time. Calling it again will not change it. Use the result you have, change the arguments or the " \
+                         "approach, or tell the user what blocks you.]"
+static int tool_repeat_count(Conv *c, int t)
+{
+    int *p, n = conv_path(c, &p), i = -1, start = 0, cnt = 1;
+    char *a, *key;
+    Node *m;
+    size_t lm;
+    for (int k = 0; k < n; k++)
+        if (p[k] == t)
+            i = k;
+    if (i < 0 || c->n[t].role != ROLE_TOOL || !c->n[t].tname || !c->n[t].content)
+    {
+        free(p);
+        return 0;
+    }
+    m = &c->n[t];
+    lm = strlen(m->content);
+    for (int k = i - 1; k >= 0; k--)
+        if (c->n[p[k]].role == ROLE_USER && !c->n[p[k]].mid && !c->n[p[k]].loop) /* LlamaC Loop nudges go on with the task */
+        {
+            start = k + 1;
+            break;
+        }
+    a = tool_call_args(c, p, i);
+    if (!a)
+    {
+        free(p);
+        return 0;
+    }
+    key = tool_call_key(m->tname, a);
+    free(a);
+    for (int k = start; k < i; k++)
+    {
+        Node *x = &c->n[p[k]];
+        char *xa, *xk;
+        if (x->role != ROLE_TOOL || x->elided == 1 || !x->tname || strcmp(x->tname, m->tname) || !x->content || strncmp(x->content, m->content, lm) ||
+            (x->content[lm] && strncmp(x->content + lm, TOOL_REPEAT_HEAD, sizeof TOOL_REPEAT_HEAD - 1))) /* an earlier note does not count */
+            continue;
+        xa = tool_call_args(c, p, k);
+        if (!xa)
+            continue;
+        xk = tool_call_key(x->tname, xa);
+        cnt += !strcmp(xk, key);
+        free(xk);
+        free(xa);
+    }
+    free(key);
+    free(p);
+    return cnt;
+}
 /* Tier 1 of compression (compact.h compact_elide): marks, once, what the model no longer needs in full.
    - a tool result (>= 600 chars) before the latest user message -> stub (Node.elided 1);
    - a result of a tool_repeatable call made again later on the path with the same arguments, in ANY turn (also the
@@ -301,6 +360,7 @@ static int props_effort_off(J *props)
    template takes reasoning_effort, g_effort_levels = the levels it accepts, "|low|high|xhigh|" ("" = not listed).
    Levels not listed by the server: low / medium / high. */
 static int g_effort_caps;
+static int g_ptc_caps; /* /props chat_template_caps.supports_parallel_tool_calls: parallel_tool_calls may be sent */
 static char g_effort_levels[128];
 #define EFFORT_STD "|low|medium|high|"
 static void props_effort(J *props)
@@ -308,6 +368,10 @@ static void props_effort(J *props)
     J *caps = j_get(props, "chat_template_caps"), *se = j_get(caps, "supports_reasoning_effort"), *lv = j_get(caps, "reasoning_effort_levels");
     g_effort_off = props_effort_off(props);
     g_effort_caps = se && se->num != 0;
+    {
+        J *pt = j_get(caps, "supports_parallel_tool_calls");
+        g_ptc_caps = pt && pt->num != 0;
+    }
     g_effort_levels[0] = 0;
     if (g_effort_caps && lv && lv->t == J_ARR)
         for (J *c = lv->child; c; c = c->next)
@@ -322,7 +386,7 @@ static void props_effort(J *props)
 }
 static void effort_reset(void) /* OpenAI-compatible mode or no /props */
 {
-    g_effort_off = g_effort_caps = 0;
+    g_effort_off = g_effort_caps = g_ptc_caps = 0;
     g_effort_levels[0] = 0;
 }
 /* the levels the Think menu offers now, "|a|b|c|" */
@@ -936,6 +1000,12 @@ static void put_gen_params(SB *s, const Cfg *g)
         }
     }
 }
+/* parallel_tool_calls (setting ptc, default off): llama-server passes it to the chat template and its tool-call
+   parser; only sent when the template supports it (g_ptc_caps). Measured 2026-12-11 (b13145, Qwen4 35B-A3B, the
+   tests/eval tasks): the model already made several calls per reply without it (47 calls in 45 requests; with it
+   44 in 43, 11/11 passed both ways), so no gain shown there. Not sent to OpenAI-compatible APIs: their default is
+   already several calls. The calls of one reply that are all read-only run at the same time (tools.h). */
+static int ptc_on(const Cfg *g) { return g->ptc && !cfg_compat(g) && g_ptc_caps; }
 /* Only parameters SET in the client are sent; all others fall back to llama-server's own values. g = the settings
    that shape the prompt (messages, fitting), gp = the generation parameters (normally the same) */
 static char *build_request_x(Conv *c, const Cfg *g, const Cfg *gp)
@@ -956,6 +1026,8 @@ static char *build_request_x(Conv *c, const Cfg *g, const Cfg *gp)
         free(tl);
         if (g_req_notools) /* measured (b12436, Qwen3 27B): no tool call, prompt cache reused */
             sb_puts(&s, ",\"tool_choice\":\"none\"");
+        else if (ptc_on(g))
+            sb_puts(&s, ",\"parallel_tool_calls\":true");
     }
     else if (gp->logprobs && !compat) /* llama-server rejects logprobs together with tools in streaming mode */
         sb_puts(&s, ",\"logprobs\":true,\"top_logprobs\":5");
@@ -1021,6 +1093,8 @@ static char *build_sub_request(const Cfg *g, const char *msgs, const char *tools
         sb_puts(&s, tools);
         if (notools)
             sb_puts(&s, ",\"tool_choice\":\"none\"");
+        else if (ptc_on(g))
+            sb_puts(&s, ",\"parallel_tool_calls\":true");
     }
     if (id_slot >= 0 && !compat)
         sb_printf(&s, ",\"id_slot\":%d", id_slot);

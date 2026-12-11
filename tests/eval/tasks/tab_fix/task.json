@@ -1,0 +1,3 @@
+{
+  "prompt": "In mathx.c, clamp() returns the wrong value when x is above hi. Fix it with a minimal change. (No C compiler is needed: just fix the source.)"
+}

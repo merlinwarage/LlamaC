@@ -379,27 +379,136 @@ static int tool_allowed(const Tool *t, const char *args)
 /* ---------- executor ---------- */
 /* sub = called by the research sub-agent (research.h): its reads are what the LlamaC Loop read gate asks for (they
    stay out of the main context), so the gate does not apply */
+/* the tool the model named: the exact name, else the only tool whose name is the same written differently
+   ("Read_File", "functions.read_file", "read-file"); -1 when none */
+static int tool_index_locked(const char *name)
+{
+    char nn[128], tn[128];
+    int hit = -1;
+    for (int i = 0; i < g_ntools; i++)
+        if (!strcmp(g_tools[i].name, name))
+            return i;
+    tc_norm_name(name, nn, sizeof nn);
+    for (int i = 0; nn[0] && i < g_ntools; i++)
+    {
+        tc_norm_name(g_tools[i].name, tn, sizeof tn);
+        if (!strcmp(tn, nn))
+        {
+            if (hit >= 0)
+                return -1; /* two tools would fit: not certain */
+            hit = i;
+        }
+    }
+    return hit;
+}
+/* "Error: there is no tool named ..." / "... is not available in this chat", with the tool the model probably meant
+   and the names it can call (the tools sent with the request: tool set minus the Tools dialog's off list) */
+static char *tool_unknown_msg(const char *name, int outset)
+{
+    SB o = {0};
+    const char **names;
+    int n = 0, s, mcp = 0;
+    tl_enter();
+    names = (const char **)calloc((size_t)g_ntools + 1, sizeof(char *));
+    for (int i = 0; i < g_ntools; i++)
+        if (tool_in_set(&g_tools[i]))
+            names[n++] = g_tools[i].name;
+    s = outset ? -1 : tc_suggest(name, names, n);
+    if (outset)
+        sb_printf(&o, "Error: the tool \"%.100s\" is not available in this chat (tool set: %s), so nothing was run.", name, toolset_name(G.toolset));
+    else
+        sb_printf(&o, "Error: there is no tool named \"%.100s\", so nothing was run.", name);
+    if (s >= 0)
+        sb_printf(&o, " Did you mean \"%s\"? Check its parameters in its description: they may differ from what you sent.", names[s]);
+    if (!n)
+        sb_puts(&o, " No tools are available in this chat: answer without tools.");
+    else
+    {
+        sb_puts(&o, " Tools you can call: ");
+        for (int i = 0, k = 0; i < n; i++)
+        {
+            if (o.n > 1800 && strstr(names[i], "__"))
+            {
+                mcp++;
+                continue;
+            }
+            sb_puts(&o, k++ ? ", " : "");
+            sb_puts(&o, names[i]);
+        }
+        if (mcp)
+            sb_printf(&o, " and %d more MCP tools", mcp);
+        sb_putc(&o, '.');
+    }
+    free((void *)names);
+    tl_leave();
+    return o.p;
+}
+/* arguments that are not valid JSON: where and why, so the model can send the call again correctly */
+static char *tool_badargs_msg(const char *name, const char *args)
+{
+    SB o = {0};
+    const char *why = NULL;
+    long at = tc_json_err(args, &why);
+    size_t n = strlen(args);
+    if (at < 0)
+    { /* valid JSON, but not an object */
+        sb_printf(&o, "Error: the arguments of %.100s must be one JSON object such as {\"name\": value}, so nothing was run. Send the call again.", name);
+        return o.p;
+    }
+    sb_printf(&o, "Error: the arguments of this %.100s call are not valid JSON, so nothing was run. At character %ld of %llu: %s. Near: ", name, at,
+              (unsigned long long)n, why);
+    {
+        size_t b = (size_t)at > 40 ? (size_t)at - 40 : 0, e = (size_t)at + 30 < n ? (size_t)at + 30 : n;
+        while (b > 0 && ((unsigned char)args[b] & 0xC0) == 0x80)
+            b--;
+        while (e < n && ((unsigned char)args[e] & 0xC0) == 0x80)
+            e++;
+        sb_puts(&o, b ? "..." : "");
+        for (size_t i = b; i < e; i++)
+        {
+            if (i == (size_t)at)
+                sb_puts(&o, " >>HERE<< ");
+            if (args[i] == '\n')
+                sb_puts(&o, "\\n");
+            else if (args[i] == '\r' || args[i] == '\t')
+                sb_putc(&o, ' ');
+            else
+                sb_putc(&o, args[i]);
+        }
+        if ((size_t)at >= e)
+            sb_puts(&o, " >>HERE<< (end)");
+        sb_puts(&o, e < n ? "..." : "");
+    }
+    sb_puts(&o, "\nSend the whole call again with the arguments as one complete JSON object. Inside strings write \\\" for a double "
+                "quote, \\\\ for a backslash and \\n for a line break. For a long file write it in parts (write_file, then edits).");
+    return o.p;
+}
 static char *tool_execute_x(const char *name, const char *args, int sub)
 {
     Tool t;
-    int found = 0;
+    int idx, fixed = 0;
     J *a;
     char *res;
     tl_enter();
-    for (int i = 0; i < g_ntools; i++)
-        if (!strcmp(g_tools[i].name, name))
-        {
-            t = g_tools[i];
-            found = 1;
-            break;
-        }
+    idx = tool_index_locked(name);
+    if (idx >= 0)
+        t = g_tools[idx];
     tl_leave();
-    if (!found)
-        return xstrdup("Error: unknown tool");
+    if (idx < 0)
+    {
+        ms_note(MS_UNKNOWN);
+        return tool_unknown_msg(name, 0);
+    }
     if (!G.tools_on)
         return xstrdup("Error: tools are disabled in Settings");
     if (t.kind == 0 && name_in_list(G.tooloff, t.name))
         return xstrdup("Error: the user has switched this tool off. Do not call it again; continue without it.");
+    if (!sub && !toolset_allows(G.toolset, &t))
+    { /* not sent with the request (a name the model knows from elsewhere): the tool set is the user's limit, e.g.
+         Research = nothing is changed. The research sub-agent checks its own list (research.h rs_allowed). */
+        ms_note(MS_OUTSET);
+        return tool_unknown_msg(t.name, 1);
+    }
     if (g_loop_noread && !sub && (t.kind != 0 || !strcmp(t.rname, "read_file") || !strcmp(t.rname, "grep") || !strcmp(t.rname, "search_files") ||
                           !strcmp(t.rname, "find_symbol") || !strcmp(t.rname, "summarize_file")))
     { /* LlamaC Loop read gate (loop_ui.h loop_gate_tools): models ignored "save first" advice and read until the handoff */
@@ -412,37 +521,40 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
     if (!tool_allowed(&t, args))
         return xstrdup("The user denied this tool call.");
     a = (args && *args) ? json_parse_strict(args) : NULL;
+    if (!a && args && *args)
+    { /* repairs with one meaning only (tools_core.h tc_args_fix) */
+        char *fx = tc_args_fix(args);
+        if (fx && (a = json_parse_strict(fx)) != NULL)
+            fixed = 1;
+        free(fx);
+    }
+    if (a && a->t == J_STR && a->str)
+    { /* the object sent as a JSON string ("{\"path\": ...}"): encoded twice */
+        J *in = json_parse_strict(a->str);
+        j_free(a);
+        a = NULL;
+        if (in && in->t == J_OBJ)
+        {
+            a = in;
+            fixed = 1;
+        }
+        else
+            j_free(in);
+    }
     if (a && a->t != J_OBJ)
     {
         j_free(a);
         a = NULL;
     }
+    if (a && fixed)
+        ms_note(MS_ARGFIX);
     if (!a && args && *args && strcmp(args, "{}"))
     {
         wchar_t debug_path[MAX_PATH];
         ms_note_tool(t.rname, NULL, 1);
-        size_t n = strlen(args);
-        char message[400];
-
-        data_path(L"last_invalid_tool_args.json", debug_path);
-
-        if (write_file(debug_path, args, n))
-        {
-            snprintf(message, sizeof message,
-                     "Error: tool arguments failed JSON validation (%llu bytes). "
-                     "No file was changed. Raw arguments saved to "
-                     "last_invalid_tool_args.json in the app data folder.",
-                     (unsigned long long)n);
-        }
-        else
-        {
-            snprintf(message, sizeof message,
-                     "Error: tool arguments failed JSON validation (%llu bytes). "
-                     "No file was changed. Could not save the diagnostic file.",
-                     (unsigned long long)n);
-        }
-
-        return xstrdup(message);
+        data_path(L"last_invalid_tool_args.json", debug_path); /* for the user (Settings > data folder); the model gets the reason */
+        write_file(debug_path, args, strlen(args));
+        return tool_badargs_msg(t.name, args);
     }
     if (t.kind == 0 && !strcmp(t.rname, "get_datetime"))
         res = date_call();
@@ -473,6 +585,47 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
     return res ? res : xstrdup("");
 }
 static char *tool_execute(const char *name, const char *args) { return tool_execute_x(name, args, 0); }
+/* A reply that ends with tool calls written as text (the server's parser missed them, tools_core.h tc_from_text):
+   they become the reply's tool calls and leave its text, when every name is a tool the request offered. UI thread,
+   at the end of a reply that has no tool calls. Returns the number of calls. */
+static int tool_text_calls(Node *n)
+{
+    char *calls = NULL;
+    size_t keep = 0;
+    int k, ok = 1;
+    J *arr;
+    if (!n->content || !G.tools_on || G.toolset == 2 || (n->tcalls && *n->tcalls))
+        return 0;
+    {
+        static unsigned seq;
+        char pfx[48];
+        snprintf(pfx, sizeof pfx, "call_text_%llx_%x_", (unsigned long long)now_ms(), ++seq); /* ids unique in the chat */
+        k = tc_from_text(n->content, pfx, &calls, &keep);
+    }
+    if (!k)
+        return 0;
+    arr = json_parse(calls);
+    tl_enter();
+    for (J *c = arr ? arr->child : NULL; c; c = c->next)
+    {
+        const char *nm = j_str(j_get(j_get(c, "function"), "name"));
+        int i = nm ? tool_index_locked(nm) : -1;
+        if (i < 0 || !tool_in_set(&g_tools[i]))
+            ok = 0;
+    }
+    tl_leave();
+    j_free(arr);
+    if (!ok)
+    { /* an unknown name: more likely text about tools than a call */
+        free(calls);
+        return 0;
+    }
+    n->content[keep] = 0;
+    free(n->tcalls);
+    n->tcalls = calls;
+    ms_note(MS_TEXTCALL);
+    return k;
+}
 static int tool_is_ro(const char *name)
 {
     int ro = 0;

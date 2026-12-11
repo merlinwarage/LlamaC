@@ -1,0 +1,3 @@
+{
+  "prompt": "Running `python stats.py` prints the wrong mean: for 2, 4, 6, 8 it should be 5.0. Find the bug and fix it."
+}

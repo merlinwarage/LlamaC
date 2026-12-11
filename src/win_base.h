@@ -139,6 +139,7 @@ static int nmap;
 static Att pend[16];
 static int npend;
 static volatile LONG busy, g_stop;
+static int g_ev_on; /* evalrun.h: an automatic test run (--run, developer builds), no dialogs */
 static volatile HINTERNET g_req;
 static Conv *genConv;
 static int genNode, genPhase;

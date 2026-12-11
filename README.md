@@ -203,6 +203,14 @@ Tools are sent to the model in the `tools` field of each chat request, so you do
 
 Turn everything on or off with **Enable tools** in Settings. The model must support tool calling and the server must run with `--jinja`.
 
+When a call goes wrong, the model gets a reason it can act on, instead of a bare "error":
+
+- **Arguments that are not valid JSON:** the error gives the position, the cause and the text around it. Examples: "a double quote inside the string that is not escaped", "the text ends inside a string (the call was probably cut off)", "a comma before '}'". Nothing is run. Mistakes that can mean only one thing are repaired, and the call runs: a backslash that starts no JSON escape (`"\d+"` in a regex), a trailing comma, Python's `True` / `False` / `None`, and the whole object sent as a JSON string. Cut-off text, unescaped quotes and single quotes are not repaired, because what was meant is not certain.
+- **Unknown tool name:** a name written differently (`Read_File`, `functions.read_file`) runs the tool. Otherwise the error names the tool the model probably meant: `bash` -> `run_command`, `str_replace` -> `edit_file`, a misspelling or a part of the name. It also lists the tools the model can call. Nothing is run under another name, because the parameters differ.
+- **The same call again:** the third time a call with the same arguments returns exactly the same result within one task, a short note is added to the result. It says that calling again will not change anything, and suggests other arguments, another approach, or telling you what blocks it.
+- **Several calls in one reply:** the model may call several tools in one reply. Calls that only read run at the same time. **Several tool calls per reply** (Settings > Tools, off by default) also sends `parallel_tool_calls`, when the server's chat template supports it. With Qwen4 on llama-server b13145, the model already made several calls per reply without it, and the test tasks showed no difference. It needs no extra server slots (`--parallel`): llamac runs the tools, not the server.
+- **A tool call written as text:** some models now and then write the call into the answer (`<tool_call>...`) instead of making it, and the server leaves it as text. When the reply ends with such calls, they are taken as real calls and removed from the text. This needs well-formed calls of tools the request offered, with nothing after them, and not inside a code block.
+
 ### Date and time
 
 `get_datetime` returns the current local date, weekday, time and UTC offset from your computer, so the model never has to guess the date. It is read-only (no approval) and available whenever **Enable tools** is on, with or without a root folder.
@@ -216,7 +224,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 | `list_directory`   | List files and folders                                                                                                                  | no         |
 | `read_file`        | Read a text file, optionally a line range                                                                                               | no         |
 | `search_files`     | Find files by wildcard and search their text                                                                                            | no         |
-| `grep`             | Regular-expression search in file contents                                                                                              | no         |
+| `grep`             | Regular-expression search in file contents, in a folder with its subfolders or in one file                                              | no         |
 | `glob`             | Find files by path pattern (`src/**/*.h`)                                                                                               | no         |
 | `write_file`       | Create, overwrite or append to a file                                                                                                   | yes        |
 | `edit_file`        | Replace an exact piece of text (once, or all)                                                                                           | yes        |
@@ -287,7 +295,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 
 The **Tools 18/21** button in the input box (and **Built-in tools > Choose tools...** in Settings) opens a list of the built-in tools available with the current settings. Each row shows a checkbox, the tool's purpose and its approximate cost in tokens per request, and a total at the bottom. Hover the name or the shortened purpose to see the full description.
 
-- **Unticked tools** are not sent to the model. If the model still calls one, for example because it saw it earlier in the chat, the call is refused.
+- **Unticked tools** are not sent to the model. If the model still calls one, for example because it saw it earlier in the chat, the call is refused. The same goes for a tool outside the current **Tool set**: in _Research_, a `write_file` call is refused even when write tools are allowed.
 - **Saved** in the settings, and in a profile when you **Save** the profile. A coding profile can keep the file tools, while a chat profile drops them.
 - **The estimate** uses the model's measured characters per token. For a model not used yet it is rough until the first reply.
 - **Tested:** unticking `list_directory`, `read_file` and `search_files` lowered the tool definitions from 2,070 to 1,727 tokens (server tokenizer).
@@ -458,7 +466,7 @@ Small (9B-35B) models lose track of instructions in long contexts, choose wrong 
 - **Profiles:** **Save** next to the prompt name stores the prompt with the reminder, tool set, temperature, top-k, top-p, min-p, think budget and kwargs. Picking the profile sets them all. This fits per-model recommended sampling values.
 - **Edit reply:** correct the one wrong step of an answer and let the model continue from there (llama-server continues a final assistant message), instead of regenerating everything.
 - **Token confidence** (Display): needs requests without tools (Tool set _None_), because llama-server does not stream token probabilities together with tools. Words below 50% are shaded, and strongly below 20%. Clicking one lists the alternatives and their probabilities. Picking one keeps the answer up to that word and continues from the alternative, as a new branch.
-- **Per-model statistics** (`data\model_stats.json`, shown in the context window): replies cut at max tokens, invalid tool arguments, `edit_file` misses and whitespace-tolerant matches. The measured characters per token make the context estimates and the fitting accurate for each model.
+- **Per-model statistics** (`data\model_stats.json`, shown in the context window): replies cut at max tokens, invalid and repaired tool arguments, unknown tool names, tools outside the set, repeated calls, calls recovered from the reply text, `edit_file` misses and whitespace-tolerant matches. The measured characters per token make the context estimates and the fitting accurate for each model.
 
 ### KV cache per chat
 
@@ -535,7 +543,7 @@ src/
   inflate.h         DEFLATE decoder for ZIP and PDF streams
   docs.h            text from PDF, DOCX and XLSX
   kb.h              knowledge folder: chunking, trigram search, follow-up detection
-  tools_core.h      JSON dump, streamed tool_calls accumulator, UTF-8 sanitiser
+  tools_core.h      JSON dump, streamed tool_calls accumulator, UTF-8 sanitiser, tool-call repair and diagnostics
   request.h         request body and /apply-template builders
   chat_io.h         WebUI-compatible import/export
   win_base.h        Windows includes, control IDs, global state
@@ -568,6 +576,7 @@ src/
   copilot.h         copilot mode: tray icon, global hotkey, floating panel
   update.h          app update: check at start, download, swap llamac.exe, restart
   conv_ui.h         chat list mouse and keys, selecting several chats, deleting, list menu
+  evalrun.h         --run test mode for the task runner (developer builds only)
   main_window.h     window procedure, layout, context gauge, WinMain
   compact.h         chat compression (tool-result stubs, streaming summary)
   loop.h            LlamaC Loop, portable: handoff note, plan / files / commands from the tool log
@@ -584,12 +593,31 @@ tests/
   kb_tests.c        knowledge folder: folding, chunking, search, follow-ups (optional timing run over files)
   loop_tests.c      LlamaC Loop: what is carried over, plan, note round trip, copied ranges, chat file fields
   update_tests.c    app update: versions, release JSON, SHA-256, CRC-32, zip and program checks
+  toolcall_tests.c  tool calls: JSON error position, argument repair, name suggestions, calls in text, repeated calls
+  eval/             fixed tasks run through the real app (run_eval.py, see "Measuring changes")
   make_doc_fixtures.py  writes the test documents (Python standard library only)
 ```
 
-The portable modules (`util`, `json`, `config`, `chat_tree`, `regex`, `textops`, `inflate`, `docs`, `kb`, `tools_core`, `request`, `chat_io`, `loop`, `update_core`) use no Windows APIs. The tests build with `cl /nologo /W3 /utf-8 tests\textops_tests.c` (likewise `request_tests.c`, `docs_tests.c`, `skills_tests.c`, `kb_tests.c`, `loop_tests.c` and `update_tests.c`) and need no Windows UI. `kb_tests.exe file...` also times a search over the given files. `docs_tests` needs `python tests\make_doc_fixtures.py <folder>` first. It also checks `<folder>\browser.pdf` if present, a page printed with `msedge --headless --print-to-pdf`.
+The portable modules (`util`, `json`, `config`, `chat_tree`, `regex`, `textops`, `inflate`, `docs`, `kb`, `tools_core`, `request`, `chat_io`, `loop`, `update_core`) use no Windows APIs. The tests build with `cl /nologo /W3 /utf-8 tests\textops_tests.c` (likewise `request_tests.c`, `docs_tests.c`, `skills_tests.c`, `kb_tests.c`, `loop_tests.c`, `update_tests.c` and `toolcall_tests.c`) and need no Windows UI. `kb_tests.exe file...` also times a search over the given files. `docs_tests` needs `python tests\make_doc_fixtures.py <folder>` first. It also checks `<folder>\browser.pdf` if present, a page printed with `msedge --headless --print-to-pdf`.
 
 For developers: building with `/DLLAMAC_TOOLTEST` adds `llamac.exe --tool <name> <args.json> <out.txt>`. It runs one built-in tool with the saved settings, without approval dialogs, and writes the result to a file. Release builds do not contain it.
+
+### Measuring changes
+
+The same build adds `llamac.exe --run <prompt.txt> <out.json> [seconds]`: with the window hidden, it sends the prompt in a new chat, waits until the task is finished (no reply streaming, no tool round, no compression a send waits for), writes what happened as JSON, and exits. That JSON lists the tool calls with their results, the requests, the prompt and cached tokens, the errors and the final answer. The whole normal path runs: request building, fitting, compression, LlamaC Loop and tool rounds. `ask_user` is answered "not available".
+
+`tests\eval\run_eval.py` uses it to run fixed tasks against your server and check the results:
+
+```bat
+cl /nologo /O2 /W3 /utf-8 /DLLAMAC_TOOLTEST llamac.c res\llamac.res /Fe<folder>\llamac.exe /link /MANIFEST:EMBED
+python tests\eval\run_eval.py --exe <folder>\llamac.exe --url http://127.0.0.1:8080 --label base
+python tests\eval\run_eval.py --exe <folder>\llamac.exe --label ptc --set ptc=1 --repeat 3
+python tests\eval\run_eval.py --report %TEMP%\llamac-eval
+```
+
+Each run gets its own folder (under `%TEMP%\llamac-eval` unless `--out` is given): a copy of the exe, its own `data\` with settings written by the runner, and a copy of the task's files as the root folder. None of your own settings, chats or memory are used. A task is a folder in `tests\eval\tasks` holding `task.json` (the prompt, plus optional settings and a timeout), `files\` and `check.py`. The checks run the program the model changed, then compare its output with the expected output. The report lists for each task: passed runs, time, requests, tool calls, tool errors, and how often each of the safeguards below was used (repaired arguments, unknown tool names, tools outside the set, repeated calls, calls recovered from text, `edit_file` misses), plus the share of prompt tokens taken from the server's cache. Run each configuration several times (`--repeat`): a single run of a sampled model says little.
+
+**Caution:** the tasks let the model run commands without asking (auto-approve, as in the settings the runner writes), and the checks run the code the model wrote. Both run under your Windows account, without a sandbox, in the run folder. Use the runner only with your own server and these tasks.
 
 ## How it talks to the server
 
@@ -637,7 +665,7 @@ Token counts come from the `usage` chunk at the end of the stream, instead of ll
 - PDF, DOCX and XLSX are read as text only: no OCR for scanned PDFs, no images, no layout beyond lines, paragraphs, table cells and rows. Encrypted PDFs and the old `.doc` / `.xls` formats are not supported.
 - Token confidence works only in requests without tools (a llama-server restriction).
 - Attachments are limited to 100 MB per file.
-- Markdown rendering is a lightweight subset, not a full CommonMark implementation.
+- Markdown rendering is a lightweight subset, not a full CommonMark implementation. Code fences follow CommonMark: backticks or tildes, closed only by the same character at least as often, with nothing after it. Their indentation is not checked.
 - The knowledge folder matches words, not meaning, and recognises a follow-up only by words such as _it_ or _that_; a follow-up without one ("Part-timers?") is searched on its own.
 - OpenAI-compatible APIs get only the standard Chat Completions fields; llama-server features (token shading, KV cache per chat, Template viewer, Think off, extra samplers) are off there. Anthropic's native Messages API is not supported, only its OpenAI-compatible endpoint, which does not return Claude's thinking.
 

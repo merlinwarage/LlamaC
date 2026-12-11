@@ -1,0 +1,3 @@
+{
+  "prompt": "Add an entry to messages.json with the key \"note\" and this exact value (it contains double quotes and backslashes):\nShe said \"hi\" and saved it to C:\\temp\\new folder\nKeep the other entries."
+}

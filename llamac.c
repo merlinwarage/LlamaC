@@ -2,7 +2,7 @@
  * llamac.c - native Win32 / pure C client for llama-server (llama.cpp WebUI clone)
  * Build (x64 Native Tools Command Prompt for VS 2022):   build.bat   (or: cl /O2 /W3 /utf-8 llamac.c)
  */
-#define LLAMAC_VERSION L"4.5.0"
+#define LLAMAC_VERSION L"4.6.0"
 #define _CRT_SECURE_NO_WARNINGS
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,4 +63,5 @@
 #include "src/copilot.h"     /* tray, hotkey, floating panel */
 #include "src/update.h"      /* app update from the GitHub releases */
 #include "src/conv_ui.h"     /* sidebar: task groups, marks, deleting */
+#include "src/evalrun.h"     /* --run test mode (developer builds) */
 #include "src/main_window.h"

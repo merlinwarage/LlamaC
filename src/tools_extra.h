@@ -256,6 +256,8 @@ static char *ask_call(J *a)
     for (J *e = op && op->t == J_ARR ? op->child : NULL; e && r.nopt < 8; e = e->next)
         if (j_str(e) && *j_str(e))
             r.opts[r.nopt++] = j_str(e);
+    if (g_ev_on) /* automatic test run: nobody to ask */
+        return xstrdup("The user is not available to answer. Continue with your best judgment and say what you assumed.");
     SendMessageW(hMain, WM_APP_ASK, 0, (LPARAM)&r); /* blocks until the dialog is closed */
     if (!r.answer)
         return xstrdup("The user closed the question without answering. Continue with your best judgment and say what you assumed.");

@@ -1,0 +1,232 @@
+/* toolcall_tests.c - portable tests for tool-call handling: where invalid JSON arguments go wrong (tc_json_err),
+   the narrow repairs (tc_args_fix), tool name normalisation and suggestions (tc_norm_name, tc_suggest), tool calls
+   recovered from the reply text (tc_from_text) and the repeated-call count (request.h tool_repeat_count).
+   Build: cl /nologo /W3 /utf-8 tests\toolcall_tests.c */
+#define _CRT_SECURE_NO_WARNINGS
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <time.h>
+#include <math.h>
+#include <ctype.h>
+#include "../src/util.h"
+#include "../src/json.h"
+#include "../src/config.h"
+#include "../src/chat_tree.h"
+#include "../src/regex.h"
+#include "../src/textops.h"
+#include "../src/tools_core.h"
+#include "../src/request.h"
+
+static char *tools_schema_build(void) { return NULL; }
+static char *mem_digest_for(const char *q)
+{
+    (void)q;
+    return NULL;
+}
+
+static int fails, runs;
+#define CHECK(c)                                                \
+    do                                                          \
+    {                                                           \
+        runs++;                                                 \
+        if (!(c))                                               \
+        {                                                       \
+            fails++;                                            \
+            printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); \
+        }                                                       \
+    } while (0)
+
+static void t_json_err(void)
+{
+    const char *why = NULL;
+    CHECK(tc_json_err("{\"a\": 1, \"b\": [1, 2, {\"c\": null}]}", &why) == -1);
+    CHECK(tc_json_err("  \"x\"  ", &why) == -1);
+    CHECK(tc_json_err("{\"a\": \"line\nbreak\"}", &why) == -1); /* raw newline: json.h accepts it */
+    CHECK(tc_json_err("{\"a\": 1,}", &why) == 8 && strstr(why, "trailing comma"));
+    CHECK(tc_json_err("[1, 2,]", &why) == 6 && strstr(why, "trailing comma"));
+    CHECK(tc_json_err("{\"text\": \"say \"hi\" now\"}", &why) == 15 && strstr(why, "not escaped"));
+    CHECK(tc_json_err("{\"path\": \"a.c\", \"content\": \"abc", &why) == 31 && strstr(why, "cut off"));
+    CHECK(tc_json_err("{\"path\": \"a.c\"", &why) == 14 && strstr(why, "missing '}'"));
+    CHECK(tc_json_err("{\"pattern\": \"\\d+\"}", &why) == 13 && strstr(why, "invalid escape"));
+    CHECK(tc_json_err("{\"all\": True}", &why) == 8 && strstr(why, "Python"));
+    CHECK(tc_json_err("{'path': 'a'}", &why) == 1 && strstr(why, "single quotes"));
+    CHECK(tc_json_err("{\"a\": 1} extra", &why) == 9 && strstr(why, "extra text"));
+    CHECK(tc_json_err("{\"a\" 1}", &why) == 5 && strstr(why, "':'"));
+    CHECK(tc_json_err("", &why) == 0 && strstr(why, "cut off"));
+    CHECK(tc_json_err("{\"a\": \"x\\", &why) >= 0 && strstr(why, "cut off"));
+    CHECK(tc_json_err("{\"a\": \"\\u12G4\"}", &why) >= 0 && strstr(why, "\\u"));
+}
+static void t_args_fix(void)
+{
+    char *f;
+    J *j;
+    f = tc_args_fix("{\"pattern\": \"\\d+\\s*(\\w)\"}");
+    j = f ? json_parse_strict(f) : NULL;
+    CHECK(j && !strcmp(j_str(j_get(j, "pattern")), "\\d+\\s*(\\w)"));
+    j_free(j);
+    free(f);
+    f = tc_args_fix("{\"a\": \"x\\n\\\"q\\\" \\u00e9\", \"b\": [1, 2,], }");
+    j = f ? json_parse_strict(f) : NULL;
+    CHECK(j && !strcmp(j_str(j_get(j, "a")), "x\n\"q\" \xC3\xA9") && j_get(j, "b") && j_get(j, "b")->child);
+    j_free(j);
+    free(f);
+    f = tc_args_fix("{\"all\": True, \"x\": None, \"y\": False, \"s\": \"True story\", \"TrueName\": 1}");
+    CHECK(f && !strcmp(f, "{\"all\": true, \"x\": null, \"y\": false, \"s\": \"True story\", \"TrueName\": 1}"));
+    free(f);
+    CHECK(tc_args_fix("{\"a\": 1}") == NULL);                      /* nothing to repair */
+    CHECK(tc_args_fix("{\"a\": \"cut off") == NULL);               /* not repaired: meaning unknown */
+    CHECK(tc_args_fix("{\"text\": \"say \"hi\" now\"}") == NULL); /* not repaired */
+    f = tc_args_fix("{\"a\": \"tail\\");                           /* a backslash at the very end stays */
+    CHECK(f == NULL);
+}
+static void t_names(void)
+{
+    char b[128];
+    const char *names[] = {"read_file", "list_directory", "edit_file", "run_command", "grep", "glob", "write_file", "update_plan", "github__search_issues"};
+    int n = (int)(sizeof names / sizeof *names);
+    tc_norm_name("functions.Read-File", b, sizeof b);
+    CHECK(!strcmp(b, "read_file"));
+    tc_norm_name(" `default_api:grep` ", b, sizeof b);
+    CHECK(!strcmp(b, "grep"));
+    tc_norm_name("github__search_issues", b, sizeof b);
+    CHECK(!strcmp(b, "github__search_issues"));
+    CHECK(tc_suggest("bash", names, n) == 3);
+    CHECK(tc_suggest("str_replace_editor", names, n) == 2);
+    CHECK(tc_suggest("Read", names, n) == 0);
+    CHECK(tc_suggest("readfile", names, n) == 0);
+    CHECK(tc_suggest("gerp", names, n) == 4);
+    CHECK(tc_suggest("directory", names, n) == 1);
+    CHECK(tc_suggest("TodoWrite", names, n) == 7);
+    CHECK(tc_suggest("search_issues", names, n) == 8);
+    CHECK(tc_suggest("web_fetch", names, n) == -1);
+    CHECK(tc_suggest("ab", names, n) == -1);
+    CHECK(tc_lev("kitten", "sitting", 5) == 3);
+    CHECK(tc_lev("abc", "abcdefgh", 2) == 3);
+}
+static void t_from_text(void)
+{
+    char *calls = NULL;
+    size_t keep = 0;
+    J *a;
+    const char *s1 = "I will read it.\n\n<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.c\", \"offset\": 5}}\n</tool_call>\n";
+    CHECK(tc_from_text(s1, "t", &calls, &keep) == 1);
+    CHECK(keep == strlen("I will read it."));
+    a = json_parse(calls);
+    CHECK(a && a->child && !strcmp(j_str(j_get(a->child, "id")), "t1"));
+    CHECK(a && a->child && !strcmp(j_str(j_get(j_get(a->child, "function"), "name")), "read_file"));
+    {
+        J *x = a && a->child ? json_parse_strict(j_str(j_get(j_get(a->child, "function"), "arguments"))) : NULL;
+        CHECK(x && !strcmp(j_str(j_get(x, "path")), "a.c") && j_num(j_get(x, "offset"), 0) == 5);
+        j_free(x);
+    }
+    j_free(a);
+    free(calls);
+    { /* Qwen XML style, two calls, a number, a multi-line value, the last closing tag missing */
+        const char *s2 = "<tool_call>\n<function=read_file>\n<parameter=path>\nsrc/a.c\n</parameter>\n<parameter=limit>\n40\n</parameter>\n</function>\n</tool_call>\n"
+                         "<tool_call>\n<function=write_file>\n<parameter=path>\nb.txt\n</parameter>\n<parameter=content>\nline 1\nline 2\n</parameter>\n</function>\n";
+        CHECK(tc_from_text(s2, "c", &calls, &keep) == 2 && keep == 0);
+        a = json_parse(calls);
+        if (a && a->child && a->child->next)
+        {
+            J *x = json_parse_strict(j_str(j_get(j_get(a->child, "function"), "arguments")));
+            J *y = json_parse_strict(j_str(j_get(j_get(a->child->next, "function"), "arguments")));
+            CHECK(x && !strcmp(j_str(j_get(x, "path")), "src/a.c") && j_get(x, "limit") && j_get(x, "limit")->t == J_NUM);
+            CHECK(y && !strcmp(j_str(j_get(y, "content")), "line 1\nline 2"));
+            CHECK(!strcmp(j_str(j_get(a->child->next, "id")), "c2"));
+            j_free(x);
+            j_free(y);
+        }
+        else
+            CHECK(0);
+        j_free(a);
+        free(calls);
+    }
+    { /* arguments as a JSON string, "parameters" instead of "arguments" */
+        const char *s3 = "<tool_call>{\"name\": \"grep\", \"arguments\": \"{\\\"pattern\\\": \\\"x\\\"}\"}</tool_call>";
+        const char *s4 = "<tool_call>{\"name\": \"glob\", \"parameters\": {\"pattern\": \"*.c\"}}</tool_call>";
+        CHECK(tc_from_text(s3, "c", &calls, &keep) == 1 && strstr(calls, "pattern"));
+        free(calls);
+        CHECK(tc_from_text(s4, "c", &calls, &keep) == 1 && strstr(calls, "*.c"));
+        free(calls);
+    }
+    /* not calls: text after the block, an example in a code block, a broken block, no name */
+    CHECK(tc_from_text("<tool_call>{\"name\": \"grep\", \"arguments\": {}}</tool_call>\nThen I will look.", "c", &calls, &keep) == 0 && !calls);
+    CHECK(tc_from_text("Example:\n```\n<tool_call>{\"name\": \"grep\", \"arguments\": {}}</tool_call>\n", "c", &calls, &keep) == 0);
+    CHECK(tc_from_text("<tool_call>{\"name\": \"grep\", \"arguments\": {</tool_call>", "c", &calls, &keep) == 0);
+    CHECK(tc_from_text("<tool_call>{\"arguments\": {}}</tool_call>", "c", &calls, &keep) == 0);
+    CHECK(tc_from_text("No calls here.", "c", &calls, &keep) == 0);
+    CHECK(tc_from_text("````\n```\n<tool_call>{\"name\": \"grep\", \"arguments\": {}}</tool_call>", "c", &calls, &keep) == 0); /* ``` does not close ```` */
+    { /* an example earlier in the text, a real call at the end */
+        const char *s5 = "Format:\n```\n<tool_call>{\"name\":\"x\"}</tool_call>\n```\nNow:\n<tool_call>{\"name\": \"glob\", \"arguments\": {}}</tool_call>";
+        CHECK(tc_from_text(s5, "c", &calls, &keep) == 1 && keep == (size_t)(strstr(s5, "\n<tool_call>{\"name\": \"glob") - s5));
+        free(calls);
+    }
+}
+/* user -> (assistant calls read_file a.c -> tool result) x n */
+static int call(Conv *c, int at, const char *id, const char *name, const char *args, const char *res)
+{
+    char calls[400];
+    int a = node_add(c, at, ROLE_ASSIST), t;
+    snprintf(calls, sizeof calls, "[{\"id\":\"%s\",\"type\":\"function\",\"function\":{\"name\":\"%s\",\"arguments\":\"%s\"}}]", id, name, args);
+    setstr(&c->n[a].content, "");
+    setstr(&c->n[a].tcalls, calls);
+    t = node_add(c, a, ROLE_TOOL);
+    setstr(&c->n[t].content, res);
+    setstr(&c->n[t].tcid, id);
+    setstr(&c->n[t].tname, name);
+    c->leaf = t;
+    return t;
+}
+static void t_repeat(void)
+{
+    Conv *c = conv_new();
+    int u = node_add(c, c->root, ROLE_USER), t1, t2, t3, t4, t5, u2, t6, m, t7;
+    setstr(&c->n[u].content, "Fix it");
+    t1 = call(c, u, "a1", "read_file", "{\\\"path\\\":\\\"a.c\\\"}", "line 1");
+    CHECK(tool_repeat_count(c, t1) == 1);
+    t2 = call(c, t1, "a2", "read_file", "{\\\"path\\\": \\\"a.c\\\"}", "line 1"); /* blanks outside strings do not matter */
+    CHECK(tool_repeat_count(c, t2) == 2);
+    t3 = call(c, t2, "a3", "read_file", "{\\\"path\\\":\\\"a.c\\\"}", "line 1");
+    CHECK(tool_repeat_count(c, t3) == 3);
+    { /* the note on the 3rd result does not stop the 4th from counting it */
+        SB s = {0};
+        sb_puts(&s, c->n[t3].content);
+        sb_printf(&s, TOOL_REPEAT_NOTE, 3);
+        free(c->n[t3].content);
+        c->n[t3].content = s.p;
+    }
+    t4 = call(c, t3, "a4", "read_file", "{\\\"path\\\":\\\"a.c\\\"}", "line 1");
+    CHECK(tool_repeat_count(c, t4) == 4);
+    t5 = call(c, t4, "a5", "read_file", "{\\\"path\\\":\\\"a.c\\\"}", "line 1 changed"); /* other result: not a repeat */
+    CHECK(tool_repeat_count(c, t5) == 1);
+    c->n[t1].elided = 1; /* a stub the model could not read: calling again was right */
+    t6 = call(c, t5, "a6", "read_file", "{\\\"path\\\":\\\"a.c\\\"}", "line 1");
+    CHECK(tool_repeat_count(c, t6) == 4);
+    t6 = call(c, t6, "a7", "read_file", "{\\\"path\\\":\\\"b.c\\\"}", "line 1"); /* other arguments */
+    CHECK(tool_repeat_count(c, t6) == 1);
+    m = node_add(c, t6, ROLE_USER); /* sent while it worked: the same task */
+    setstr(&c->n[m].content, "also b");
+    c->n[m].mid = 1;
+    t7 = call(c, m, "a8", "read_file", "{\\\"path\\\":\\\"a.c\\\"}", "line 1");
+    CHECK(tool_repeat_count(c, t7) == 5);
+    u2 = node_add(c, t7, ROLE_USER); /* a new task */
+    setstr(&c->n[u2].content, "Next");
+    t7 = call(c, u2, "a9", "read_file", "{\\\"path\\\":\\\"a.c\\\"}", "line 1");
+    CHECK(tool_repeat_count(c, t7) == 1);
+    CHECK(tool_repeat_count(c, u2) == 0);
+    conv_free(c);
+}
+
+int main(void)
+{
+    t_json_err();
+    t_args_fix();
+    t_names();
+    t_from_text();
+    t_repeat();
+    printf("%d checks, %d failed\n", runs, fails);
+    return fails != 0;
+}

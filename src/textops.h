@@ -150,6 +150,41 @@ static int tx_grep_buf(SB *out, const char *rel, const char *buf, size_t len, Rx
     return matches;
 }
 
+/* ---------- code fences (CommonMark rules, indentation accepted as before: models indent fences in list items) ----------
+   An opening fence is 3+ backticks or 3+ tildes, then an info string (the language; after backticks it may not
+   contain a backtick). The block ends at a line of the SAME character, at least as long, with only blanks after it -
+   so a ```` block can show ``` lines, and "```python" inside a block does not end it. */
+/* line s[0..n) without its line break: the fence length (its character in *ch) or 0 */
+static int tx_fence_open(const char *s, size_t n, char *ch)
+{
+    size_t a = 0, k;
+    while (a < n && (s[a] == ' ' || s[a] == '\t'))
+        a++;
+    if (a >= n || (s[a] != '`' && s[a] != '~'))
+        return 0;
+    for (k = a; k < n && s[k] == s[a]; k++)
+        ;
+    if (k - a < 3)
+        return 0;
+    if (s[a] == '`' && memchr(s + k, '`', n - k))
+        return 0; /* "```a``` b": inline code, not a fence */
+    *ch = s[a];
+    return (int)(k - a);
+}
+static int tx_fence_close(const char *s, size_t n, char ch, int len)
+{
+    size_t a = 0, k;
+    while (a < n && (s[a] == ' ' || s[a] == '\t'))
+        a++;
+    for (k = a; k < n && s[k] == ch; k++)
+        ;
+    if ((int)(k - a) < len)
+        return 0;
+    while (k < n && (s[k] == ' ' || s[k] == '\t' || s[k] == '\r'))
+        k++;
+    return k == n;
+}
+
 /* ---------- streaming markdown ----------
    md_render() works line by line, except for ``` fences (a block up to the closing fence) and tables (consecutive lines
    starting with '|'). So text can be rendered as final markdown as soon as these units are complete.
@@ -158,45 +193,49 @@ static int tx_grep_buf(SB *out, const char *rel, const char *buf, size_t len, Rx
 static size_t tx_block_end(const char *s, size_t from, size_t n)
 {
     size_t i = from, best = from, tstart = (size_t)-1;
-    int fence = 0;
+    int fence = 0, fence_line;
+    char fch = 0;
     while (i < n)
     {
         const char *nlp = (const char *)memchr(s + i, '\n', n - i);
         size_t e, a;
-        int fence_line, table_line;
+        int table_line;
+        char ch;
         if (!nlp)
             break;
         e = (size_t)(nlp - s);
         a = i;
         while (a < e && (s[a] == ' ' || s[a] == '\t'))
             a++;
-        fence_line = (e - a >= 3 && !strncmp(s + a, "```", 3));
         if (fence)
         {
-            if (fence_line)
+            if (tx_fence_close(s + i, e - i, fch, fence))
             {
                 fence = 0;
                 best = e + 1;
             }
+            i = e + 1;
+            continue;
+        }
+        fence_line = tx_fence_open(s + i, e - i, &ch);
+        table_line = (a < e && s[a] == '|');
+        if (tstart != (size_t)-1 && !table_line)
+        {
+            best = i; /* the table above is complete */
+            tstart = (size_t)-1;
+        }
+        if (fence_line)
+        {
+            fence = fence_line;
+            fch = ch;
+        }
+        else if (table_line)
+        {
+            if (tstart == (size_t)-1)
+                tstart = i;
         }
         else
-        {
-            table_line = (a < e && s[a] == '|');
-            if (tstart != (size_t)-1 && !table_line)
-            {
-                best = i; /* the table above is complete */
-                tstart = (size_t)-1;
-            }
-            if (fence_line)
-                fence = 1;
-            else if (table_line)
-            {
-                if (tstart == (size_t)-1)
-                    tstart = i;
-            }
-            else
-                best = e + 1;
-        }
+            best = e + 1;
         i = e + 1;
     }
     return best;

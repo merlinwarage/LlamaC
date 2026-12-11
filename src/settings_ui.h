@@ -419,6 +419,8 @@ static const SItem SLAY[] = {
      "Run after every tool round that changed files, e.g. build.bat or npm test (cmd.exe, in the root folder, 5 min limit). Its result is added to the tool result, so the model sees build errors at once. Runs without asking: it is your own command."},
     {"toolmax", "Max tool rounds", "Tool rounds for one message before it is stopped. Empty or 0 = 10.",
      "How many tool-call rounds the model may do for one message before it is stopped. Empty or 0 = 10. With LlamaC Loop on: per session; reaching it starts the next session."},
+    {"ptc", "Several tool calls per reply", "Sends parallel_tool_calls. Many models do this already without it.",
+     "Sends parallel_tool_calls, which tells the server that one reply may hold several tool calls. Whether it changes anything depends on the model, its chat template and the llama-server build: with Qwen4 on llama-server b13145, the model already made several calls per reply without it, and the test tasks showed no difference. Read-only calls of one reply run at the same time either way. Only sent when the server's chat template supports it (/props). Needs no extra server slots: llamac runs the tools, not the server."},
     {"shot", "Screenshot tool", "The model can ask to see the screen or a window. Asks every time.",
      "Adds the screenshot tool: the model can ask to see the screen or a window (needs a vision model). Every screenshot asks first, even with auto-approve, because the screen can show anything, including personal or confidential data."},
     {"workrules", "Working rules", "A short \"How to work\" section for file tasks in the system prompt.",

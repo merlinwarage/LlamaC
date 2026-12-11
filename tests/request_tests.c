@@ -878,6 +878,52 @@ static void t_fit_cmd(Cfg *g)
     g_req_lim = 0;
     conv_free(c);
 }
+/* parallel_tool_calls: only with the setting on, tools sent, llama-server whose template supports it, and not with
+   tool_choice none */
+static void t_ptc(Cfg *g0)
+{
+    Cfg g = *g0;
+    Conv *c = agent_chat(1, 100);
+    char *b;
+    g_tools_json = "[{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"parameters\":{}}}]";
+    g.ptc = 1;
+    g_ptc_caps = 1;
+    b = build_request(c, &g);
+    CHECK(strstr(b, "\"parallel_tool_calls\":true") != NULL);
+    free(b);
+    b = build_sub_request(&g, "[]", g_tools_json, 0, -1);
+    CHECK(strstr(b, "\"parallel_tool_calls\":true") != NULL);
+    free(b);
+    b = build_sub_request(&g, "[]", g_tools_json, 1, -1); /* the final report: tool_choice none */
+    CHECK(!strstr(b, "parallel_tool_calls"));
+    free(b);
+    g_req_notools = 1;
+    b = build_request(c, &g);
+    CHECK(!strstr(b, "parallel_tool_calls") && strstr(b, "\"tool_choice\":\"none\""));
+    free(b);
+    g_req_notools = 0;
+    g_ptc_caps = 0; /* the template does not support it */
+    b = build_request(c, &g);
+    CHECK(!strstr(b, "parallel_tool_calls"));
+    free(b);
+    g_ptc_caps = 1;
+    g.provider = 1; /* OpenAI-compatible: their default already allows several calls */
+    b = build_request(c, &g);
+    CHECK(!strstr(b, "parallel_tool_calls"));
+    free(b);
+    g.provider = 0;
+    g.ptc = 0;
+    b = build_request(c, &g);
+    CHECK(!strstr(b, "parallel_tool_calls"));
+    free(b);
+    g_tools_json = NULL;
+    b = build_request(c, g0); /* no tools */
+    CHECK(!strstr(b, "parallel_tool_calls"));
+    free(b);
+    g_ptc_caps = 0;
+    conv_free(c);
+}
+
 int main(int argc, char **argv)
 {
     Cfg g;
@@ -906,6 +952,7 @@ int main(int argc, char **argv)
     t_elide_dry();
     t_urls();
     t_keymap();
+    t_ptc(&g);
     printf("%d checks, %d failed\n", runs, fails);
     return fails != 0;
 }
