@@ -21,6 +21,7 @@ typedef struct
 {
     int kind;
     char *name, *data, *mime;
+    int elided; /* text attachment: a stub is sent instead of the text (request.h ctx_elide); saved as "llamacElided" */
 } Att;
 /* one uncertain token of an assistant answer (memory only, not saved): byte range in `content`, its probability
    and the alternatives the model considered, "token\x1Fprob\x1E..." */
@@ -51,6 +52,9 @@ typedef struct
                            user = message written by the loop (handoff request, continue, nudge), not by the user */
     int mid;            /* user: sent while the model worked, between two tool rounds (saved as "llamacMid"). The task
                            goes on: the reasoning of the turn is still sent back (request.h keep_reasoning) */
+    int fitm;           /* tool result: what request fitting did to it last time (request.h fit_plan): 0 sent, 1 stub,
+                           2 clipped to fitcap. Memory only; reused so the cached prefix stays the same */
+    size_t fitcap;
 } Node;
 typedef struct
 {
@@ -64,6 +68,9 @@ typedef struct
     char loop_prev[40], loop_next[40]; /* chat ids of the previous / next session ("" = none) */
     int loop_stall;                    /* sessions in a row before this one that saved nothing (loop_progress) */
     int lmark;                         /* marked in the sidebar for deleting several (memory only) */
+    int fit_thin;                      /* the last request left out earlier turns' reasoning to fit (memory only) */
+    long long cache_req, cache_hit, cache_tot; /* requests and prompt tokens: reused from the server's cache / all
+                                                  (this session, memory only; the context view shows them) */
 } Conv;
 
 static Conv *g_dig_conv; /* request.h: conversation the memory digest was snapshotted for */
@@ -108,6 +115,7 @@ static void att_add(Node *n, int kind, const char *name, const char *data, const
     a->name = xstrdup(name ? name : "file");
     a->data = xstrdup(data ? data : "");
     a->mime = xstrdup(mime ? mime : "");
+    a->elided = 0;
 }
 static Conv *conv_new(void)
 {

@@ -829,7 +829,16 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     Node *n = &genConv->n[genNode];
                     int maxr = atoi(G.toolmax);
                     if (!g_stop)
+                    {
                         ms_note_gen(g_last_prompt_n, g_job_chars, n->trunc);
+                        pred_note(G.model, g_last_pred_n); /* reply reserve (request.h pred_reserve) */
+                    }
+                    if (g_last_prompt_n > 0 && g_last_cache_n >= 0)
+                    { /* how much of the prompt the server reused: shown in the context view */
+                        genConv->cache_req++;
+                        genConv->cache_hit += g_last_cache_n;
+                        genConv->cache_tot += g_last_prompt_n;
+                    }
                     if (maxr <= 0)
                         maxr = 10;
                     if (n->tcalls && *n->tcalls)

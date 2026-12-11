@@ -273,8 +273,64 @@ static void t_has_words(void)
     CHECK(!tx_has_words("", "a"));
 }
 
+static void t_clip_cmd(void)
+{
+    SB log = {0}, o = {0}, o2 = {0};
+    const char *e;
+    CHECK(tx_err_line("parser.c(77): error C2143: syntax error", 40));
+    CHECK(tx_err_line("Traceback (most recent call last):", 34));
+    CHECK(tx_err_line("FAILED tests/test_x.py::test_a", 30));
+    CHECK(tx_err_line("3 failed, 10 passed", 19));
+    CHECK(!tx_err_line("Build succeeded. 0 Error(s)", 27));
+    CHECK(!tx_err_line("0 errors, 0 warnings", 20));
+    CHECK(!tx_err_line("no failures", 11));
+    CHECK(!tx_err_line("cl /Werror main.c", 17)); /* inside a word */
+    CHECK(!tx_err_line("terror", 6));
+    CHECK(!tx_err_line("compiling unit 7 ok", 19));
+    for (int i = 0; i < 4000; i++)
+    {
+        if (i == 2000)
+            sb_puts(&log, "lexer.c(12): fatal error C1083: cannot open include file\n");
+        sb_printf(&log, "compiling unit %d ok\n", i);
+    }
+    sb_puts(&log, "BUILD FAILED\n");
+    tx_clip_cmd(&o, log.p, 8000);
+    e = strstr(sbs(&o), "lexer.c(12): fatal error C1083");
+    CHECK(e != NULL);
+    CHECK(e && e[-1] == '\n' && strstr(e, "cannot open include file\n")); /* whole line */
+    CHECK(!strncmp(sbs(&o), "compiling unit 0 ok", 19));
+    CHECK(strstr(sbs(&o), "BUILD FAILED\n") != NULL);
+    CHECK(o.n < 8000 + 200);
+    CHECK(strstr(sbs(&o), "unit 1999 ok") != NULL); /* the lines before it */
+    tx_clip_cmd(&o2, log.p, 8000);
+    CHECK(!strcmp(o.p, o2.p)); /* deterministic */
+    free(o.p), free(o2.p);
+    memset(&o, 0, sizeof o);
+    memset(&o2, 0, sizeof o2);
+    /* no failure line: start 1/3 + end, as before */
+    {
+        SB ok = {0};
+        size_t h;
+        for (int i = 0; i < 4000; i++)
+            sb_printf(&ok, "compiling unit %d ok\n", i);
+        tx_clip_cmd(&o, ok.p, 6000);
+        h = tx_cut(ok.p, ok.n, 2000);
+        CHECK(!strncmp(o.p, ok.p, h));
+        CHECK(strstr(o.p, "omitted to fit the context") != NULL);
+        CHECK(!strcmp(o.p + o.n - 21, "compiling unit 3999 ok\n" + 2));
+        CHECK(o.n < 6000 + 80);
+        free(o.p);
+        memset(&o, 0, sizeof o);
+        tx_clip_cmd(&o, "short", 6000);
+        CHECK(!strcmp(o.p, "short"));
+        free(o.p);
+        free(ok.p);
+    }
+    free(log.p);
+}
 int main(void)
 {
+    t_clip_cmd();
     t_has_words();
     t_compare();
     t_symbols();

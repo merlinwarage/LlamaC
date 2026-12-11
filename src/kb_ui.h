@@ -416,12 +416,13 @@ static void kb_att_name(const Kb *k, int chunk, char *name, size_t ns)
     const KbChunk *c = &k->c[chunk];
     snprintf(name, ns, "knowledge: %.240s, line %d", k->d[c->doc].path, c->line);
 }
-/* the passage is already attached to an earlier message of this branch: it is in the context, do not send it twice */
+/* the passage is already attached to an earlier message of this branch: it is in the context, do not send it twice
+   (one left out by compression, Att.elided, is not in the context: it may be attached again) */
 static int kb_att_on_path(const Conv *cv, int u, const char *name)
 {
     for (int p = cv->n[u].parent; p >= 0; p = cv->n[p].parent)
         for (int a = 0; a < cv->n[p].na; a++)
-            if (cv->n[p].att[a].kind == ATT_TEXT && !strcmp(cv->n[p].att[a].name, name))
+            if (cv->n[p].att[a].kind == ATT_TEXT && !cv->n[p].att[a].elided && !strcmp(cv->n[p].att[a].name, name))
                 return 1;
     return 0;
 }

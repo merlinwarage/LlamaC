@@ -14,6 +14,8 @@ static size_t g_req_chars;                      /* characters of the last reques
 static int g_req_fit_elided, g_req_fit_clipped; /* what fitting did to the last request (status line) */
 static int g_req_fit_dropped;
 
+/* sent instead of an old knowledge passage (Att.elided, ctx_elide) */
+#define ATT_STUB "[Passage left out to save context; it is attached again when a later message needs it.]"
 /* head (2/3) + tail (1/3) of s, at most cap bytes, UTF-8 safe */
 static void put_clipped(SB *o, const char *s, size_t cap)
 {
@@ -45,7 +47,7 @@ static void put_msg_content(SB *s, Node *m, const char *suffix)
             sb_puts(&t, "\n\n--- File: ");
             sb_puts(&t, m->att[i].name);
             sb_puts(&t, " ---\n");
-            sb_puts(&t, m->att[i].data);
+            sb_puts(&t, m->att[i].elided ? ATT_STUB : m->att[i].data);
         }
     if (suffix)
         sb_puts(&t, suffix);
@@ -79,13 +81,12 @@ static void put_msg_content(SB *s, Node *m, const char *suffix)
     }
     sb_putc(s, ']');
 }
-/* Short replacement for an old tool result: names the call so the model can repeat it if it needs the data. */
-static void tool_stub(SB *o, Conv *c, const int *p, int i)
+/* the arguments (JSON text) of the call that produced tool result p[i], from the assistant message before it;
+   malloc'd, NULL when not found */
+static char *tool_call_args(Conv *c, const int *p, int i)
 {
     Node *m = &c->n[p[i]];
-    const char *args = NULL;
-    J *a = NULL;
-    size_t lines = 1, n = strlen(m->content);
+    char *args = NULL;
     for (int k = i - 1; k >= 0; k--)
     {
         Node *x = &c->n[p[k]];
@@ -93,16 +94,26 @@ static void tool_stub(SB *o, Conv *c, const int *p, int i)
             continue;
         if (x->tcalls && m->tcid)
         {
-            a = json_parse(x->tcalls);
-            for (J *e = a ? a->child : NULL; e; e = e->next)
+            J *a = json_parse(x->tcalls);
+            for (J *e = a ? a->child : NULL; e && !args; e = e->next)
             {
-                const char *id = j_str(j_get(e, "id"));
-                if (id && !strcmp(id, m->tcid))
-                    args = j_str(j_get(j_get(e, "function"), "arguments"));
+                const char *id = j_str(j_get(e, "id")), *s;
+                if (id && !strcmp(id, m->tcid) && (s = j_str(j_get(j_get(e, "function"), "arguments"))) != NULL)
+                    args = xstrdup(s);
             }
+            j_free(a);
         }
         break;
     }
+    return args;
+}
+/* Short replacement for an old tool result: names the call so the model can repeat it if it needs the data.
+   elided 2: the same call was made again later, so its newer result is in the context. */
+static void tool_stub(SB *o, Conv *c, const int *p, int i)
+{
+    Node *m = &c->n[p[i]];
+    char *args = tool_call_args(c, p, i);
+    size_t lines = 1, n = strlen(m->content);
     for (const char *q = m->content; *q; q++)
         lines += *q == '\n';
     sb_puts(o, "[Earlier result of ");
@@ -116,9 +127,112 @@ static void tool_stub(SB *o, Conv *c, const int *p, int i)
             sb_puts(o, "...");
         sb_putc(o, ')');
     }
-    sb_printf(o, " removed to save context: %llu lines, %llu characters. Call the tool again if you still need it.]",
-              (unsigned long long)lines, (unsigned long long)n);
-    j_free(a);
+    if (m->elided == 2)
+        sb_printf(o, " removed: the same call was made again later, its newer result follows below (%llu lines, %llu characters here).]",
+                  (unsigned long long)lines, (unsigned long long)n);
+    else
+        sb_printf(o, " removed to save context: %llu lines, %llu characters. Call the tool again if you still need it.]",
+                  (unsigned long long)lines, (unsigned long long)n);
+    free(args);
+}
+/* read-only built-in tools: a later call with the same arguments returns the same or newer data, so the earlier
+   result is redundant. Not MCP tools (a repeated call may mean "next page"), not research (a new report each time). */
+static int tool_repeatable(const char *nm)
+{
+    static const char *const R[] = {"read_file", "list_directory", "grep", "search_files", "glob", "find_symbol",
+                                    "compare_lines", "read_guide", "system_info", "summarize_file"};
+    for (size_t k = 0; nm && k < sizeof R / sizeof *R; k++)
+        if (!strcmp(nm, R[k]))
+            return 1;
+    return 0;
+}
+/* "name\x1F" + the arguments without blanks outside strings ({"path": "a"} and {"path":"a"} are the same call) */
+static char *tool_call_key(const char *nm, const char *args)
+{
+    SB o = {0};
+    int q = 0;
+    sb_puts(&o, nm);
+    sb_putc(&o, '\x1F');
+    for (const char *s = args; *s; s++)
+    {
+        if (q)
+        {
+            sb_putc(&o, *s);
+            if (*s == '\\' && s[1])
+                sb_putc(&o, *++s);
+            else if (*s == '"')
+                q = 0;
+        }
+        else if (*s == '"')
+        {
+            q = 1;
+            sb_putc(&o, *s);
+        }
+        else if (!isspace((unsigned char)*s))
+            sb_putc(&o, *s);
+    }
+    return o.p;
+}
+/* Tier 1 of compression (compact.h compact_elide): marks, once, what the model no longer needs in full.
+   - a tool result (>= 600 chars) before the latest user message -> stub (Node.elided 1);
+   - a result of a tool_repeatable call made again later on the path with the same arguments, in ANY turn (also the
+     current one, where an agent run re-reads files) -> stub that points to the newer result (elided 2);
+   - a knowledge passage ("knowledge: ..." attachment) of a user message before the latest one -> stub (Att.elided);
+     kb_attach attaches it again when a later message matches it.
+   Saved with the chat, so every later request sends the same text (the server's cache) until the next compression.
+   Returns the characters saved. */
+static size_t ctx_elide(Conv *c)
+{
+    int *p, n = conv_path(c, &p), lastu = -1;
+    size_t saved = 0;
+    char **key = (char **)calloc((size_t)n + 1, sizeof(char *));
+    for (int i = 0; i < n; i++)
+    {
+        Node *m = &c->n[p[i]];
+        if (m->role == ROLE_USER)
+            lastu = i;
+        if (m->role == ROLE_TOOL && tool_repeatable(m->tname))
+        {
+            char *a = tool_call_args(c, p, i);
+            if (a)
+                key[i] = tool_call_key(m->tname, a);
+            free(a);
+        }
+    }
+    for (int i = 0; i < n; i++)
+    {
+        Node *m = &c->n[p[i]];
+        if (m->role == ROLE_TOOL && !m->elided)
+        {
+            size_t L = strlen(m->content);
+            if (key[i] && L >= 400)
+                for (int j = i + 1; j < n && !m->elided; j++)
+                    if (key[j] && !strcmp(key[i], key[j]))
+                        m->elided = 2;
+            if (!m->elided && i < lastu && L >= 600)
+                m->elided = 1;
+            if (m->elided)
+                saved += L - 250;
+        }
+        else if (m->role == ROLE_USER && i < lastu)
+            for (int a = 0; a < m->na; a++)
+            {
+                Att *t = &m->att[a];
+                size_t L = strlen(t->data);
+                if (t->kind == ATT_TEXT && !t->elided && !strncmp(t->name, "knowledge: ", 11) && L > sizeof ATT_STUB + 100)
+                {
+                    t->elided = 1;
+                    saved += L - sizeof ATT_STUB;
+                }
+            }
+    }
+    for (int i = 0; i < n; i++)
+        free(key[i]);
+    free(key);
+    free(p);
+    if (saved)
+        c->dirty = 1;
+    return saved;
 }
 static char *tools_schema_build(void); /* defined in tools.h: JSON array for the "tools" request field, or NULL */
 /* AGENTS.md text for the system message, after the system prompt; NULL = none. Filled before each request by
@@ -231,16 +345,49 @@ static size_t node_chars(Node *m)
     size_t n = strlen(m->content) + (m->tcalls ? strlen(m->tcalls) : 0) + 16;
     for (int a = 0; a < m->na; a++)
         if (m->att[a].kind == ATT_TEXT)
-            n += strlen(m->att[a].data) + strlen(m->att[a].name) + 20;
+            n += (m->att[a].elided ? sizeof ATT_STUB : strlen(m->att[a].data)) + strlen(m->att[a].name) + 20;
     return n;
 }
-/* tokens the server will need for the reply: max_tokens if set, else max(1/8 of the context, 2048), at most half */
+/* The longest recent replies of the current model (generated tokens incl. reasoning, the last PRED_N): the reply
+   reserve grows to fit them, so a model that thinks or writes long is not cut off at the end of the context.
+   Only grows the fixed reserve, never shrinks it. Memory only; another model starts empty. */
+#define PRED_N 8
+static int g_pred[PRED_N], g_pred_i;
+static char g_pred_model[sizeof ((Cfg *)0)->model];
+static void pred_note(const char *model, int n)
+{
+    if (strcmp(model, g_pred_model))
+    {
+        memset(g_pred, 0, sizeof g_pred);
+        g_pred_i = 0;
+        snprintf(g_pred_model, sizeof g_pred_model, "%s", model);
+    }
+    if (n > 0)
+        g_pred[g_pred_i++ % PRED_N] = n;
+}
+/* tokens to keep free for the reply judged by the recent replies: the longest + 1/8, at most a third of the
+   context; 0 = no measurement for this model */
+static int pred_reserve(const char *model, int lim)
+{
+    int m = 0;
+    if (strcmp(model, g_pred_model))
+        return 0;
+    for (int i = 0; i < PRED_N; i++)
+        if (g_pred[i] > m)
+            m = g_pred[i];
+    m += m / 8;
+    return m < lim / 3 ? m : lim / 3;
+}
+/* tokens the server will need for the reply: max_tokens if set, else max(1/8 of the context, 2048, the recent
+   replies), at most half */
 static int reply_reserve(const Cfg *g, int lim)
 {
     double mt = g->maxtok[0] ? atof(g->maxtok) : 0;
     int r = mt > 0 ? (int)mt : lim / 8;
     if (!(mt > 0) && r < 2048)
         r = 2048;
+    if (!(mt > 0) && pred_reserve(g->model, lim) > r)
+        r = pred_reserve(g->model, lim);
     if (r > lim / 2)
         r = lim / 2;
     return r;
@@ -248,10 +395,17 @@ static int reply_reserve(const Cfg *g, int lim)
 /* Fitting ("context compiler"): when the request would not fit, decide per path node what to send, in order of
    least loss: (1) stub old tool results from earlier turns, oldest first; (2) stub tool results of the current
    turn except the newest two; (3) clip the remaining large tool results; (4) leave out whole early turns.
-   mode[i]: 0 send, 1 stub, 2 clip to cap[i], 3 leave out. Deterministic, so repeated requests stay cache-friendly. */
-static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, char *mode, size_t *cap)
+   mode[i]: 0 send, 1 stub, 2 clip to cap[i], 3 leave out. over = request size - budget (may be <= 0).
+   Cache-friendly: (a) the stubs and clips of the previous request (Node.fitm) are applied first, so a request a
+   little larger or smaller than the last one sends the same text; one is released (newest first) only when the
+   request still has `slack` room with that result sent in full. So it only holds back what the previous request
+   held back, at most one result + slack more than needed; (b) clip sizes are multiples of FIT_Q, so a
+   budget that moves a little (chars per token are recalibrated after every reply) gives the same clipped text. */
+#define FIT_Q 2048
+static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, long long slack, char *mode, size_t *cap)
 {
     int lastu = -1, ntool = 0, seen = 0;
+    long long seeded = 0;
     for (int i = i0; i < n; i++)
     {
         if (c->n[p[i]].role == ROLE_USER)
@@ -259,6 +413,44 @@ static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, char 
         if (c->n[p[i]].role == ROLE_TOOL)
             ntool++;
     }
+    for (int i = i0; i < n; i++)
+    {
+        Node *m = &c->n[p[i]];
+        size_t L;
+        if (m->role != ROLE_TOOL || m->elided || !m->fitm)
+            continue;
+        L = strlen(m->content);
+        if (m->fitm == 1 && L >= 600)
+        {
+            mode[i] = 1;
+            seeded += (long long)L - 250;
+        }
+        else if (m->fitm == 2 && m->fitcap >= 4000 && m->fitcap < L)
+        {
+            mode[i] = 2;
+            cap[i] = m->fitcap;
+            seeded += (long long)(L - m->fitcap);
+        }
+    }
+    for (int last = n; seeded > 0;)
+    { /* hysteresis: an earlier decision is released (newest first) only when the request still has `slack` room
+         after sending that result in full; so a request that grows and shrinks a little keeps the same text */
+        int j = -1;
+        long long sv;
+        for (int i = last - 1; i >= i0 && j < 0; i--)
+            if (mode[i] == 1 || mode[i] == 2)
+                j = i;
+        if (j < 0)
+            break;
+        sv = mode[j] == 1 ? (long long)strlen(c->n[p[j]].content) - 250 : (long long)(strlen(c->n[p[j]].content) - cap[j]);
+        if (seeded - sv - over < slack)
+            break;
+        mode[j] = 0;
+        cap[j] = 0;
+        seeded -= sv;
+        last = j;
+    }
+    over -= seeded;
     for (int pass = 0; pass < 2 && over > 0; pass++)
     {
         seen = 0;
@@ -279,7 +471,6 @@ static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, char 
             if (L < 600)
                 continue;
             mode[i] = 1;
-            g_req_fit_elided++;
             over -= (long long)L - 250;
         }
     }
@@ -298,10 +489,9 @@ static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, char 
             break;
         {
             size_t want = bl - (size_t)(over < (long long)bl ? over : (long long)bl);
+            want -= want % FIT_Q;
             if (want < 4000)
                 want = 4000;
-            if (mode[best] != 2)
-                g_req_fit_clipped++;
             mode[best] = 2;
             cap[best] = want;
             over -= (long long)(bl - want);
@@ -324,6 +514,16 @@ static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, char 
         for (int i = i0; i < k; i++)
             mode[i] = 3;
         g_req_fit_dropped = k - i0;
+    }
+    for (int i = i0; i < n; i++)
+    { /* remembered for the next request; counted for the status line */
+        Node *m = &c->n[p[i]];
+        if (m->role != ROLE_TOOL)
+            continue;
+        m->fitm = mode[i] == 1 || mode[i] == 2 ? mode[i] : 0;
+        m->fitcap = mode[i] == 2 ? cap[i] : 0;
+        g_req_fit_elided += mode[i] == 1;
+        g_req_fit_clipped += mode[i] == 2;
     }
 }
 /* Does this assistant message carry its reasoning back (setting keepthink: 0 none, 1 after the last user message =
@@ -429,7 +629,7 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
     }
     if (g->budget && g_req_lim > 0)
     {
-        long long total = (long long)sy.n + (long long)tools_chars + (long long)rem.n, budget, rold = 0;
+        long long total = (long long)sy.n + (long long)tools_chars + (long long)rem.n, budget, rold = 0, slack;
         for (int i = i0; i < n; i++)
         {
             Node *m = &c->n[p[i]];
@@ -443,13 +643,14 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
             }
         }
         budget = (long long)((g_req_lim - reply_reserve(g, g_req_lim)) * g_cpt);
-        if (total > budget && rold)
+        slack = budget / 10; /* hysteresis: a decision that saved context stays until there is this much room */
+        if (rold && (total > budget || (c->fit_thin && total > budget - slack)))
         {
             thin = 1;
             total -= rold;
         }
-        if (total > budget)
-            fit_plan(c, p, n, i0, total - budget, mode, cap);
+        c->fit_thin = thin;
+        fit_plan(c, p, n, i0, total - budget, slack, mode, cap); /* also when it fits: releases or keeps the earlier plan */
     }
     if (g_req_fit_dropped)
         sb_printf(&sy, "%s[%d earlier message(s) were left out of this request to fit the context window.]", sy.n ? "\n\n" : "", g_req_fit_dropped);
@@ -506,7 +707,10 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
             else if (mode[i] == 2)
             {
                 SB t = {0};
-                put_clipped(&t, m->content, cap[i]);
+                if (m->tname && !strcmp(m->tname, "run_command"))
+                    tx_clip_cmd(&t, m->content, cap[i]); /* same rule as when the result was first capped */
+                else
+                    put_clipped(&t, m->content, cap[i]);
                 sb_json(s, sbs(&t));
                 free(t.p);
             }

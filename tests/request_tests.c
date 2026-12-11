@@ -631,6 +631,181 @@ static void t_subreq(Cfg *g)
     CHECK(strstr(b, "include_usage") && !strstr(b, "id_slot") && !strstr(b, "\"tools\""));
     free(b);
 }
+/* an assistant turn with one tool call; the result has `size` chars of ch */
+static int call_r(Conv *c, int parent, const char *id, const char *name, const char *args, char ch, size_t size)
+{
+    SB t = {0};
+    int a = add(c, parent, ROLE_ASSIST, ""), r;
+    char *b = big(ch, size);
+    sb_printf(&t, "[{\"id\":\"%s\",\"type\":\"function\",\"function\":{\"name\":\"%s\",\"arguments\":", id, name);
+    sb_json(&t, args);
+    sb_puts(&t, "}}]");
+    setstr(&c->n[a].tcalls, t.p);
+    free(t.p);
+    r = add(c, a, ROLE_TOOL, b);
+    free(b);
+    setstr(&c->n[r].tcid, id);
+    setstr(&c->n[r].tname, name);
+    return r;
+}
+/* tier 1 (ctx_elide): repeated read-only calls in any turn, old results, old knowledge passages */
+static void t_ctx_elide(Cfg *g)
+{
+    Conv *c = conv_new();
+    int u1 = add(c, c->root, ROLE_USER, "Q1"), u2, k, r_a1, r_a2, r_b, r_mcp1, r_mcp2, r_small, r_grep1, r_grep2, r_a3;
+    char *b;
+    att_add(&c->n[u1], ATT_TEXT, "knowledge: guide.md, line 4", "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk", "");
+    att_add(&c->n[u1], ATT_TEXT, "spec.txt", "the user's own file: never left out ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss", "");
+    r_a1 = call_r(c, u1, "c1", "read_file", "{\"path\":\"a.c\"}", 'a', 3000);
+    r_mcp1 = call_r(c, r_a1, "c2", "srv__next_page", "{}", 'm', 3000);
+    k = add(c, r_mcp1, ROLE_ASSIST, "Done.");
+    u2 = add(c, k, ROLE_USER, "Q2");
+    att_add(&c->n[u2], ATT_TEXT, "knowledge: guide.md, line 90", "the newest passage stays nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn", "");
+    r_mcp2 = call_r(c, u2, "c3", "srv__next_page", "{}", 'M', 3000);
+    r_grep1 = call_r(c, r_mcp2, "c4", "grep", "{\"pattern\":\"x\", \"path\":\"src\"}", 'g', 3000);
+    r_a2 = call_r(c, r_grep1, "c5", "read_file", "{\"path\":\"a.c\"}", 'A', 3000);   /* same call as c1 */
+    r_b = call_r(c, r_a2, "c6", "read_file", "{\"path\":\"b.c\"}", 'b', 3000);      /* other arguments */
+    r_small = call_r(c, r_b, "c7", "read_file", "{\"path\":\"b.c\"}", 'z', 100);    /* repeats c6 */
+    r_grep2 = call_r(c, r_small, "c8", "grep", "{\"path\":\"src\",\"pattern\":\"x\"}", 'G', 3000); /* other order: kept */
+    r_a3 = call_r(c, r_grep2, "c9", "read_file", "{ \"path\" : \"a.c\" }", 'Q', 3000); /* blanks differ: same call */
+    CHECK(ctx_elide(c) > 0);
+    CHECK(c->n[r_a1].elided == 2);    /* an older turn, but a newer copy exists: points to it */
+    CHECK(c->n[r_mcp1].elided == 1);  /* older turn: the usual stub */
+    CHECK(c->n[r_mcp2].elided == 0);  /* MCP in the current turn: never deduplicated */
+    CHECK(c->n[r_a2].elided == 2);    /* current turn: repeated by c9 */
+    CHECK(c->n[r_b].elided == 2);     /* repeated by c7 (even a short newer result) */
+    CHECK(c->n[r_small].elided == 0); /* the newest copy */
+    CHECK(c->n[r_grep1].elided == 0 && c->n[r_grep2].elided == 0);
+    CHECK(c->n[r_a3].elided == 0);
+    CHECK(c->n[u1].att[0].elided == 1 && c->n[u1].att[1].elided == 0 && c->n[u2].att[0].elided == 0);
+    CHECK(ctx_elide(c) == 0); /* once */
+    g_req_lim = 0;
+    b = build_request(c, g);
+    CHECK(valid_json(b));
+    CHECK(strstr(b, "the same call was made again later") != NULL);
+    CHECK(strstr(b, "aaaaaaaaaa") == NULL && strstr(b, "AAAAAAAAAA") == NULL && strstr(b, "QQQQQQQQQQ") != NULL);
+    CHECK(strstr(b, "kkkkkkkkkk") == NULL && strstr(b, "Passage left out") != NULL);
+    CHECK(strstr(b, "never left out") != NULL && strstr(b, "newest passage stays") != NULL);
+    CHECK(strstr(b, "MMMMMMMMMM") != NULL);
+    dump("ctx_elide", b);
+    free(b);
+    conv_free(c);
+}
+/* request fitting keeps its earlier decisions while the request stays near the budget (the cached prefix) */
+static void t_fit_sticky(Cfg *g)
+{
+    Conv *c = agent_chat(10, 9000);
+    char *b1, *b2, *b3, *b4;
+    int st1 = 0, st2 = 0;
+    g->budget = 1;
+    g_req_lim = 16384;
+    g_cpt = 3.0;
+    b1 = build_request(c, g);
+    st1 = g_req_fit_elided;
+    CHECK(st1 > 0);
+    /* chars per token recalibrated after a reply (3.0 -> 3.36): a fresh plan needs one stub less (another prefix) */
+    for (int i = 0; i < c->cnt; i++)
+        c->n[i].fitm = 0;
+    g_cpt = 3.36;
+    b2 = build_request(c, g);
+    CHECK(g_req_fit_elided == st1 - 1);
+    free(b2);
+    /* with the plan of 3.0 remembered, 3.36 sends the same text as 3.0 */
+    for (int i = 0; i < c->cnt; i++)
+        c->n[i].fitm = 0;
+    g_cpt = 3.0;
+    free(build_request(c, g));
+    g_cpt = 3.36;
+    b2 = build_request(c, g);
+    st2 = g_req_fit_elided;
+    CHECK(st2 == st1 && !strcmp(b1, b2));
+    g_cpt = 6.0; /* plenty of room now: stubs are released, newest first */
+    b3 = build_request(c, g);
+    CHECK(g_req_fit_elided < st1);
+    CHECK(strstr(b3, "ffffffffff") != NULL);
+    g_cpt = 3.0;
+    b4 = build_request(c, g); /* fresh plan again: the same as the first */
+    CHECK(!strcmp(b1, b4));
+    free(b1), free(b2), free(b3), free(b4);
+    conv_free(c);
+    /* clip sizes are multiples of FIT_Q: a little more room gives the same text */
+    {
+        Conv *d = agent_chat(1, 200000);
+        size_t cp1;
+        g_cpt = 3.0;
+        b1 = build_request(d, g);
+        for (int i = 0; i < d->cnt; i++)
+            if (d->n[i].role == ROLE_TOOL)
+                cp1 = d->n[i].fitcap;
+        CHECK(g_req_fit_clipped == 1 && cp1 % FIT_Q == 0);
+        g_cpt = 3.05; /* more room: the remembered clip is kept */
+        b2 = build_request(d, g);
+        CHECK(!strcmp(b1, b2));
+        free(b2);
+        for (int i = 0; i < d->cnt; i++)
+            d->n[i].fitm = 0; /* no memory: the rounding alone keeps the text for small changes */
+        g_cpt = 2.97;
+        b2 = build_request(d, g);
+        CHECK(!strcmp(b1, b2));
+        free(b1), free(b2);
+        conv_free(d);
+    }
+    g_req_lim = 0;
+    g_cpt = 3.0;
+}
+/* the reply reserve grows with the model's long replies, never below the fixed one */
+static void t_pred(Cfg *g)
+{
+    int base;
+    strcpy(g->model, "m1");
+    pred_note("m1", 0);
+    base = reply_reserve(g, 32768);
+    CHECK(base == 4096 && pred_reserve("m1", 32768) == 0);
+    pred_note("m1", 1000);
+    CHECK(reply_reserve(g, 32768) == base); /* short replies: no change */
+    pred_note("m1", 8000);
+    CHECK(pred_reserve("m1", 32768) == 9000 && reply_reserve(g, 32768) == 9000);
+    pred_note("m1", 50000);
+    CHECK(reply_reserve(g, 32768) == 32768 / 3); /* at most a third of the context */
+    for (int i = 0; i < PRED_N; i++)
+        pred_note("m1", 100); /* the long ones age out */
+    CHECK(reply_reserve(g, 32768) == base);
+    pred_note("m1", 8000);
+    CHECK(pred_reserve("m2", 32768) == 0); /* another model */
+    strcpy(g->maxtok, "2000");
+    CHECK(reply_reserve(g, 32768) == 2000); /* max_tokens set: the server stops there */
+    g->maxtok[0] = 0;
+    pred_note("other", 0);
+    g->model[0] = 0;
+}
+/* fitting clips command output like tool_cap: the end and the first failure line stay */
+static void t_fit_cmd(Cfg *g)
+{
+    Conv *c = conv_new();
+    SB log = {0};
+    int u = add(c, c->root, ROLE_USER, "build it"), r;
+    char *b;
+    for (int i = 0; i < 6000; i++)
+    {
+        if (i == 3000)
+            sb_puts(&log, "parser.c(77): error C2143: syntax error: missing ';'\n");
+        sb_printf(&log, "compiling unit %d ok\n", i);
+    }
+    sb_puts(&log, "BUILD FAILED\n");
+    r = call_r(c, u, "c1", "run_command", "{\"command\":\"build.bat\"}", 'x', 1);
+    setstr(&c->n[r].content, log.p);
+    g->budget = 1;
+    g_cpt = 3.0;
+    g_req_lim = 16384;
+    b = build_request(c, g);
+    CHECK(valid_json(b) && g_req_fit_clipped == 1);
+    CHECK(strstr(b, "error C2143") != NULL);
+    CHECK(strstr(b, "BUILD FAILED") != NULL && strstr(b, "compiling unit 0 ok") != NULL);
+    free(b);
+    free(log.p);
+    g_req_lim = 0;
+    conv_free(c);
+}
 int main(int argc, char **argv)
 {
     Cfg g;
@@ -651,6 +826,10 @@ int main(int argc, char **argv)
     t_levels(&g);
     t_subreq(&g);
     t_mid(&g);
+    t_ctx_elide(&g);
+    t_fit_sticky(&g);
+    t_pred(&g);
+    t_fit_cmd(&g);
     t_urls();
     t_keymap();
     printf("%d checks, %d failed\n", runs, fails);

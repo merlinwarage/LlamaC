@@ -393,10 +393,17 @@ Set a folder under **Settings > Knowledge folder** (**Use the knowledge folder**
 With **Auto-compress when context is low** ticked, llamac keeps long chats within the server's context window.
 
 - **When:** before each request, llamac estimates the prompt size: the last measured token count, plus anything added since (such as a large tool result) at the model's measured characters per token. Compression starts when the estimate passes the threshold. It is also checked after every reply.
-- **Threshold:** **Compress at %** of the context. `0` = auto, which keeps `max(15%, 4096 tokens)` free for the reply. Values are limited to 30-95%.
+- **Threshold:** **Compress at %** of the context. `0` = auto, which keeps `max(15%, 4096 tokens)` free for the reply, or more when the model's recent replies (thinking included) were longer: the longest of the last 8 plus 1/8, at most a third of the context. Values are limited to 30-95%.
 - **Context size:** the server's `n_ctx` from `/props`, or **Context limit** if you set one (for example to compress earlier than the server requires). With an OpenAI-compatible API there is no `/props`, so set **Context limit**.
-- **Step 1, instant:** tool results from before your latest message are replaced by a one-line stub in requests ("Earlier result of read_file(...) removed to save context: 412 lines ... call the tool again if you still need it"). The chat keeps the full text, and the view marks those results as shortened. In agent work this step is often enough, and no model call is needed.
+- **Step 1, instant:** in requests, these are replaced by a one-line stub, and no model call is needed:
+    - tool results from before your latest message ("Earlier result of read_file(...) removed to save context: 412 lines ... call the tool again if you still need it");
+    - a result of a read-only built-in tool (`read_file`, `grep`, `list_directory`, ...) whose same call, with the same arguments, was made again later, also within the current task ("... the same call was made again later, its newer result follows below"). MCP tools are not included;
+    - knowledge passages of earlier messages. A passage is attached again when a later message matches it.
+
+    The chat keeps the full text, and the view marks those results as shortened. In agent work this step is often enough.
 - **Step 2, summary:** only if step 1 did not free enough, the oldest ~70% of the messages are sent to the model to summarize. The summary uses fixed sections (goal, current state, decisions and constraints, facts and identifiers, open questions) and merges an earlier summary. It replaces those messages at the top of the chat ("Summary of earlier messages") and is added to the system message of later requests. The original messages stay available: the previous branch (`‹`) on the summary shows them. The chat's first prompt is kept with the summary and sent to the model along with it. It is not shown in the chat, but **Copy original prompt** in the chat list menu still copies it.
+- **Exact record:** llamac appends to each summary, word for word from the tool log, the latest `update_plan` checklist, the files touched (read, written, edited, moved), the last 8 commands and saved notes of the summarized part. File names and commands therefore survive however the model summarizes. The next summary carries the record on.
+- **Long transcripts:** when the messages to summarize exceed half the context, tool results are cut first, only as far as needed, then the other messages. The summary is still one request.
 - **Summary reasoning budget:** reasoning models think before they write the summary. **Summary budget** (default 1024 tokens) caps that thinking with llama-server's `reasoning_budget_tokens`, which recent llama-server builds support. Without a cap, a 27B Qwen3 model needed about 3 minutes for an 8k-token transcript. The status bar shows the progress while the summary streams.
 - **Early, while idle:** with **Prepare compression early** ticked, the work starts after a reply once the context is above 85% of the threshold, while you read. A message you send that still fits cancels it.
 - **Waiting:** a message sent, or a tool round started, while a needed compression runs waits for it, so the request is built from the compressed chat. **Stop** cancels the wait and the compression, and closing the request stops the server generating.
@@ -404,12 +411,12 @@ With **Auto-compress when context is low** ticked, llamac keeps long chats withi
 - **Fitting:** with **Fit requests into the context** ticked, a request that would still not fit is adjusted when it is sent, without changing the chat. In order, llamac:
     1. shortens old tool results;
     2. shortens the current turn's tool results except the newest two;
-    3. clips what is still too large (keeping its beginning and end);
+    3. clips what is still too large (keeping its beginning and end; for command output the end and the first error line in the middle);
     4. as a last resort, leaves out whole early turns.
 
-    A single huge tool result therefore no longer causes a server error.
+    A single huge tool result therefore no longer causes a server error. To keep the server's prompt cache valid, the next request reuses these decisions while it is near the limit. A shortened result is sent in full again only when there is room for it plus 10% of the budget. Clip sizes are rounded to steps of 2048 characters.
 
-- **What is in the context:** click the gauge right of the status bar. It shows token counts from the server's tokenizer for the system prompt, memory, summary, tool definitions, messages, tool results and attachments, the largest tool results, and the model's statistics. It also has buttons to shorten old tool results or compress now.
+- **What is in the context:** click the gauge right of the status bar. It shows token counts from the server's tokenizer for the system prompt, memory, summary, tool definitions, messages, tool results and attachments, the largest tool results, and the model's statistics. It also shows how much of the last prompt, and of this chat's prompts since start, the server reused from its cache. A low share means the start of the prompt keeps changing. It has buttons to shorten old tool results or compress now.
 
 ## LlamaC Loop: long tasks in fresh sessions
 

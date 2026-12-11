@@ -435,6 +435,83 @@ static void t_io(void)
     free(s.p);
     conv_free(c);
 }
+/* compression summary: the exact record of the summarized part (compact.h), parsed back by the next scan */
+static void t_record(void)
+{
+    Conv *c = session1(), *d;
+    LoopState st;
+    SB r = {0}, sum = {0};
+    int *p, n = conv_path(c, &p), s, k;
+    loop_scan_range(c, p, n, &st);
+    loop_record(&st, &r);
+    loop_free(&st);
+    free(p);
+    CHECK(r.p && !strncmp(r.p, LOOP_H_RECORD, strlen(LOOP_H_RECORD)));
+    CHECK(strstr(sbs(&r), "- [~] port lexer") != NULL);
+    CHECK(strstr(sbs(&r), "- src/parser.c: read, written") != NULL);
+    CHECK(strstr(sbs(&r), "- inc/a.h: moved here") != NULL);
+    CHECK(strstr(sbs(&r), LOOP_H_CMDS) && strstr(sbs(&r), "- build.bat\n"));
+    CHECK(strstr(sbs(&r), "SPEC: no malloc") == NULL); /* user messages are not part of it (kept in reasoning) */
+    /* a summary node with the record, then new work: the scan has both */
+    d = conv_new();
+    sb_puts(&sum, "## Goal\nPort the parser.\n## Plan\n- [ ] the model's own words, not parsed\n\n");
+    sb_puts(&sum, r.p);
+    s = add(d, d->root, ROLE_SYS, sum.p);
+    setstr(&d->n[s].reasoning, "Port the parser to C99.");
+    k = add(d, s, ROLE_USER, "go on");
+    k = call(d, k, "read_file", "{\"path\":\"src/new.c\"}");
+    (void)k;
+    loop_scan(d, &st);
+    CHECK(st.nfiles == 5 && !strcmp(st.files[4].path, "src/new.c"));
+    CHECK(st.have_plan && st.nplan == 3 && st.plan[1].st == '~');
+    CHECK(st.ncmds == 1 && !strcmp(st.cmds[0], "build.bat"));
+    CHECK(st.nusers == 2);
+    loop_free(&st);
+    /* nothing to record: no text */
+    {
+        Conv *e = conv_new();
+        SB x = {0};
+        int *q, m;
+        add(e, e->root, ROLE_USER, "hi");
+        m = conv_path(e, &q);
+        loop_scan_range(e, q, m, &st);
+        loop_record(&st, &x);
+        CHECK(x.n == 0);
+        loop_free(&st);
+        free(q);
+        conv_free(e);
+    }
+    free(r.p);
+    free(sum.p);
+    conv_free(c);
+    conv_free(d);
+}
+/* repeated-call stubs (elided 2) and left-out knowledge passages survive a save and load */
+static void t_io_elided(void)
+{
+    Conv *c = conv_new(), *d;
+    SB s = {0};
+    J *o;
+    int u = add(c, c->root, ROLE_USER, "q"), t;
+    att_add(&c->n[u], ATT_TEXT, "knowledge: a.md, line 1", "passage", "");
+    att_add(&c->n[u], ATT_TEXT, "spec.txt", "spec", "");
+    c->n[u].att[0].elided = 1;
+    t = call(c, u, "read_file", "{\"path\":\"a\"}");
+    c->n[t].elided = 2;
+    t = call(c, t, "read_file", "{\"path\":\"b\"}");
+    c->n[t].elided = 1;
+    conv_json(&s, c);
+    o = json_parse(s.p);
+    d = conv_from_json(o, 0);
+    CHECK(d && d->n[u].na == 2 && d->n[u].att[0].elided == 1 && d->n[u].att[1].elided == 0);
+    CHECK(d && !strcmp(d->n[u].att[0].data, "passage")); /* the text itself is kept in the file */
+    CHECK(d && d->n[3].elided == 2 && d->n[5].elided == 1);
+    j_free(o);
+    free(s.p);
+    conv_free(c);
+    if (d)
+        conv_free(d);
+}
 static void t_cfg(void)
 {
     Cfg g;
@@ -458,6 +535,8 @@ int main(void)
     t_notes();
     t_title();
     t_io();
+    t_record();
+    t_io_elided();
     t_cfg();
     printf("%d checks, %d failed\n", runs, fails);
     return fails != 0;

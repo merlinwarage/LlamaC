@@ -510,7 +510,8 @@ static DWORD WINAPI tool_par_thread(LPVOID p)
     t->res = tool_execute(t->nm, t->ar);
     return 0;
 }
-/* keeps a result within cap: command output keeps its end (errors are there), everything else its beginning */
+/* keeps a result within cap: command output keeps its end and the first failure line of the middle (tx_clip_cmd),
+   everything else its beginning */
 static char *tool_cap(char *res, size_t cap, const char *name)
 {
     size_t n = strlen(res);
@@ -518,14 +519,7 @@ static char *tool_cap(char *res, size_t cap, const char *name)
     if (n <= cap)
         return res;
     if (!strcmp(name, "run_command"))
-    {
-        size_t h = tx_cut(res, n, cap / 3), t = n - (cap - h);
-        while (t < n && ((unsigned char)res[t] & 0xC0) == 0x80)
-            t++;
-        sb_add(&o, res, h);
-        sb_printf(&o, "\n[... %llu characters omitted to fit the context ...]\n", (unsigned long long)(t - h));
-        sb_puts(&o, res + t);
-    }
+        tx_clip_cmd(&o, res, cap);
     else
     {
         sb_add(&o, res, tx_cut(res, n, cap));

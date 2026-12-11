@@ -1122,4 +1122,104 @@ static int tx_has_words(const char *hay, const char *q)
     return 1;
 }
 
+/* Command output: does this line report a failure? error / fail / traceback / exception / fatal / panic / assert /
+   undefined reference / segmentation fault at a word start, ASCII case ignored; not after "0 " or "no "
+   ("0 errors", "Build succeeded. 0 Error(s)", "no failures"). */
+static int tx_err_line(const char *s, size_t n)
+{
+    static const char *const W[] = {"error", "fail", "traceback", "exception", "fatal", "panic", "assert",
+                                    "undefined reference", "segmentation fault"};
+    for (size_t i = 0; i < n; i++)
+    {
+        if (i && isalnum((unsigned char)s[i - 1]))
+            continue;
+        for (size_t w = 0; w < sizeof W / sizeof *W; w++)
+        {
+            size_t L = strlen(W[w]), k = 0, b = i;
+            if (i + L > n)
+                continue;
+            while (k < L && tolower((unsigned char)s[i + k]) == W[w][k])
+                k++;
+            if (k < L)
+                continue;
+            while (b && s[b - 1] == ' ')
+                b--;
+            if (b < i && b >= 1 && s[b - 1] == '0' && (b < 2 || !isalnum((unsigned char)s[b - 2])))
+                continue;
+            if (b < i && b >= 2 && tolower((unsigned char)s[b - 1]) == 'o' && tolower((unsigned char)s[b - 2]) == 'n' &&
+                (b < 3 || !isalnum((unsigned char)s[b - 3])))
+                continue;
+            return 1;
+        }
+    }
+    return 0;
+}
+/* Command output cut to at most cap bytes (+ the markers): the start (1/3) and the end (the summary and the last
+   errors are usually there). When the part left out holds a line reporting a failure (tx_err_line), the first such
+   line is kept with up to two lines before it, in 1/4 of cap taken from the end's share: a compiler error in the
+   middle of a long build log survives the cut. Deterministic: the same text and cap give the same result. */
+static void tx_clip_cmd(SB *o, const char *s, size_t cap)
+{
+    size_t n = strlen(s), h, t, ws = 0, we = 0;
+    if (n <= cap)
+    {
+        sb_add(o, s, n);
+        return;
+    }
+    h = tx_cut(s, n, cap / 3);
+    {
+        size_t w = cap / 4, mid_end = n - (cap - h - w), i = h;
+        while (i < mid_end && i > 0 && s[i - 1] != '\n')
+            i++; /* lines that start inside the part left out */
+        while (i < mid_end)
+        {
+            const char *nl = (const char *)memchr(s + i, '\n', n - i);
+            size_t e = nl ? (size_t)(nl - s) : n;
+            if (tx_err_line(s + i, e - i))
+            {
+                size_t b = i;
+                for (int back = 0; back < 2 && b > h; back++)
+                {
+                    size_t q = b - 1;
+                    while (q > h && s[q - 1] != '\n')
+                        q--;
+                    b = q;
+                }
+                if (i - b > w / 2)
+                    b = i; /* long lines before it: the error line itself matters */
+                ws = b;
+                we = ws + tx_cut(s + ws, n - ws, w);
+                {
+                    const char *lastnl = NULL;
+                    for (const char *q = s + ws + w / 2; q < s + we; q++)
+                        if (*q == '\n')
+                            lastnl = q;
+                    if (lastnl && we < n)
+                        we = (size_t)(lastnl - s) + 1; /* end the kept part at a line end */
+                }
+                break;
+            }
+            i = e + 1;
+        }
+    }
+    t = n - (cap - h - (we > ws ? we - ws : 0));
+    while (t < n && ((unsigned char)s[t] & 0xC0) == 0x80)
+        t++;
+    sb_add(o, s, h);
+    if (we > ws && we < t)
+    {
+        if (ws > h) /* else the kept lines follow the start directly */
+            sb_printf(o, "\n[... %llu characters omitted to fit the context ...]\n", (unsigned long long)(ws - h));
+        sb_add(o, s + ws, we - ws);
+        sb_printf(o, "\n[... %llu characters omitted to fit the context ...]\n", (unsigned long long)(t - we));
+    }
+    else
+    {
+        if (we > ws && ws < t)
+            t = ws; /* the error is right before the end: one cut */
+        sb_printf(o, "\n[... %llu characters omitted to fit the context ...]\n", (unsigned long long)(t - h));
+    }
+    sb_puts(o, s + t);
+}
+
 #endif /* LLAMAC_TEXTOPS_H */

@@ -134,7 +134,7 @@ static void ctxview_fill(HWND e)
         }
         for (int a = 0; a < m->na; a++)
             if (m->att[a].kind == ATT_TEXT)
-                sb_puts(&att, m->att[a].data);
+                sb_puts(&att, m->att[a].elided ? ATT_STUB : m->att[a].data);
     }
     t_sys = count_tokens(sbs(&sys), &exact) + (G.remind[0] ? count_tokens(G.remind, &exact) : 0);
     t_agm = g_agents_txt ? count_tokens(g_agents_txt, &exact) : 0;
@@ -170,7 +170,20 @@ static void ctxview_fill(HWND e)
         sb_printf(&o, "   (%d%% of the context)", (int)((long long)total * 100 / lim));
     sb_puts(&o, "\r\nThe chat template adds a few tokens per message on top of this.\r\n");
     if (cur == g_meas_conv && g_last_prompt_n > 0)
-        sb_printf(&o, "Last request measured by the server: %d prompt + %d generated tokens.\r\n", g_last_prompt_n, g_last_pred_n);
+    {
+        sb_printf(&o, "Last request measured by the server: %d prompt + %d generated tokens", g_last_prompt_n, g_last_pred_n);
+        if (g_last_cache_n >= 0)
+            sb_printf(&o, ", %d of the prompt reused from the server's cache (%d%%)", g_last_cache_n,
+                      (int)((long long)g_last_cache_n * 100 / g_last_prompt_n));
+        sb_puts(&o, ".\r\n");
+    }
+    if (cur->cache_req > 0 && cur->cache_tot > 0)
+        sb_printf(&o, "Prompt cache in this chat since start: %lld request(s), %lld%% of %lld prompt tokens reused, %lld processed anew.\r\n"
+                      "(A low share means the start of the prompt changes between requests: compression, fitting, an edited message.)\r\n",
+                  cur->cache_req, cur->cache_hit * 100 / cur->cache_tot, cur->cache_tot, cur->cache_tot - cur->cache_hit);
+    if (lim > 0 && !G.compact_pct && pred_reserve(G.model, lim) > 0)
+        sb_printf(&o, "Longest recent reply of this model (+1/8, used for the reply reserve when larger): %d tokens.\r\n",
+                  pred_reserve(G.model, lim));
     if (big[0] >= 0)
     {
         sb_puts(&o, "\r\nLargest tool results still sent in full:\r\n");

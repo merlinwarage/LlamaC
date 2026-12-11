@@ -14,6 +14,7 @@ typedef struct
     Conv *c;
     int keep; /* first node that stays; it is re-parented under the summary */
     char *txt;
+    char *rec; /* exact record of the summarized part (loop.h loop_record), appended to the summary; NULL = none */
 } CJob;
 
 /* last attempt: after a failure the same conversation is not retried until its path grows by
@@ -42,7 +43,8 @@ static void compact_clip(SB *o, const char *s, size_t cap)
     sb_puts(o, "\n[... clipped ...]\n");
     sb_add(o, s + ts, n - ts);
 }
-static void compact_transcript(SB *o, Conv *c, const int *ids, int k, size_t cap)
+/* cap: most bytes per message and attachment; tcap: per tool result (cut first when the transcript is too long) */
+static void compact_transcript(SB *o, Conv *c, const int *ids, int k, size_t cap, size_t tcap)
 {
     for (int i = 0; i < k; i++)
     {
@@ -51,7 +53,16 @@ static void compact_transcript(SB *o, Conv *c, const int *ids, int k, size_t cap
             continue;
         sb_puts(o, m->role == ROLE_SYS ? "earlier summary" : role_name(m->role));
         sb_puts(o, ": ");
-        compact_clip(o, m->content, m->role == ROLE_TOOL && m->elided ? 400 : cap);
+        if (m->role == ROLE_SYS)
+        { /* whole (a summary is short); its exact record is left out: it is carried over word for word anyway */
+            const char *rec = strstr(m->content, LOOP_H_RECORD);
+            size_t L = rec ? (size_t)(rec - m->content) : strlen(m->content);
+            sb_add(o, m->content, tx_cut(m->content, L, 24000));
+        }
+        else if (m->role == ROLE_TOOL && m->elided == 2)
+            tool_stub(o, c, ids, i); /* the same call follows: "repeated later" (a clipped copy read as a cut-off result) */
+        else
+            compact_clip(o, m->content, m->role == ROLE_TOOL ? (m->elided ? 400 : tcap) : cap);
         sb_putc(o, '\n');
         if (m->tcalls && *m->tcalls)
         {
@@ -65,34 +76,24 @@ static void compact_transcript(SB *o, Conv *c, const int *ids, int k, size_t cap
                 sb_puts(o, "[file ");
                 sb_puts(o, m->att[a].name);
                 sb_puts(o, "]\n");
-                compact_clip(o, m->att[a].data, cap);
+                if (!m->att[a].elided)
+                    compact_clip(o, m->att[a].data, cap);
                 sb_putc(o, '\n');
             }
     }
 }
-/* Tier 1: stub the tool results that come before the latest user message. Returns the characters saved. */
-static size_t compact_elide(Conv *c)
+static size_t compact_tlen(Conv *c, const int *ids, int k, size_t cap, size_t tcap)
 {
-    int *p, n = conv_path(c, &p), lastu = -1;
-    size_t saved = 0;
-    for (int i = 0; i < n; i++)
-        if (c->n[p[i]].role == ROLE_USER)
-            lastu = i;
-    for (int i = 0; i < lastu; i++)
-    {
-        Node *m = &c->n[p[i]];
-        size_t L = strlen(m->content);
-        if (m->role == ROLE_TOOL && !m->elided && L >= 600)
-        {
-            m->elided = 1;
-            saved += L - 250;
-        }
-    }
-    free(p);
-    if (saved)
-        c->dirty = 1;
-    return saved;
+    SB t = {0};
+    size_t n;
+    compact_transcript(&t, c, ids, k, cap, tcap);
+    n = t.n;
+    free(t.p);
+    return n;
 }
+/* Tier 1: old tool results, results of calls repeated later, old knowledge passages (request.h ctx_elide).
+   Returns the characters saved. */
+static size_t compact_elide(Conv *c) { return ctx_elide(c); }
 static const char *SUMMARY_PROMPT =
     "You compress a conversation so it can continue in a fresh context. Write a summary with exactly these sections:\n"
     "## Goal\nWhat the user wants overall.\n"
@@ -300,6 +301,18 @@ static DWORD WINAPI compact_worker(LPVOID arg)
         SB m = {0};
         sb_printf(&m, "%llu\n%d\n", (unsigned long long)(size_t)j->c, j->keep);
         sb_puts(&m, sum);
+        if (j->rec)
+        { /* identifiers word for word, whatever the model kept (the model's text never contains this heading:
+             compact_transcript leaves the earlier record out) */
+            char *old = strstr(m.p, LOOP_H_RECORD);
+            if (old)
+                m.n = (size_t)(old - m.p);
+            while (m.n && (m.p[m.n - 1] == '\n' || m.p[m.n - 1] == ' '))
+                m.n--;
+            m.p[m.n] = 0;
+            sb_puts(&m, "\n\n");
+            sb_puts(&m, j->rec);
+        }
         post_msg(10, sbs(&m));
         free(m.p);
         free(sum);
@@ -311,6 +324,7 @@ static DWORD WINAPI compact_worker(LPVOID arg)
         post_msg(10, m);
     }
     free(j->txt);
+    free(j->rec);
     free(j);
     return 0;
 }
@@ -356,12 +370,36 @@ static void compact_start(Conv *c, int early)
     }
     /* keep the request well inside the server context (half the window) */
     limit = (size_t)((G.ctx_limit > 0 ? G.ctx_limit : g_nctx) * g_cpt / 2);
-    compact_transcript(&t, c, p, k, 6000);
+    compact_transcript(&t, c, p, k, 6000, 6000);
     if (t.n > limit)
-    {
+    { /* too long: tool results are cut first, as little as needed (the largest per-result size that fits), then
+         all messages; never below the old fixed 800 bytes each */
+        size_t lo, hi, best, cap = 6000;
         free(t.p);
         memset(&t, 0, sizeof t);
-        compact_transcript(&t, c, p, k, 800);
+        if (compact_tlen(c, p, k, 6000, 800) <= limit)
+            for (lo = 800, hi = 6000, best = 800; lo <= hi;)
+            {
+                size_t mid = (lo + hi) / 2;
+                if (compact_tlen(c, p, k, 6000, mid) <= limit)
+                    best = mid, lo = mid + 1;
+                else
+                    hi = mid - 1;
+            }
+        else
+        {
+            for (lo = 800, hi = 6000, best = 800; lo <= hi;)
+            {
+                size_t mid = (lo + hi) / 2;
+                if (compact_tlen(c, p, k, mid, 800) <= limit)
+                    best = mid, lo = mid + 1;
+                else
+                    hi = mid - 1;
+            }
+            cap = best;
+            best = 800;
+        }
+        compact_transcript(&t, c, p, k, cap, best);
     }
     if (t.n > limit)
     { /* many short messages: clip the whole transcript (keeps its start and its most recent part) */
@@ -376,6 +414,14 @@ static void compact_start(Conv *c, int early)
     j->c = c;
     j->keep = p[k];
     j->txt = t.p ? t.p : xstrdup("");
+    {
+        LoopState ls;
+        SB r = {0};
+        loop_scan_range(c, p, k, &ls);
+        loop_record(&ls, &r);
+        loop_free(&ls);
+        j->rec = r.p; /* NULL when nothing to record */
+    }
     free(p);
     g_compacting = 1;
     g_compact_early = early;
@@ -389,6 +435,7 @@ static void compact_start(Conv *c, int early)
     {
         g_compacting = 0;
         free(j->txt);
+        free(j->rec);
         free(j);
     }
 }
@@ -407,7 +454,7 @@ static int compact_maybe(Conv *c, int est, int threshold, int early)
         est -= tok;
         if (c == g_meas_conv && g_last_prompt_n > tok)
             g_last_prompt_n -= tok; /* keep est_tokens() in line with what the next request will send */
-        snprintf(st, sizeof st, "Context: old tool results shortened (about %d tokens saved).", tok);
+        snprintf(st, sizeof st, "Context: old or repeated tool results and old knowledge passages shortened (about %d tokens saved).", tok);
         set_status(st);
         save_all();
     }

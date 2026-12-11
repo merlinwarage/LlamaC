@@ -347,7 +347,7 @@ static int g_queue_natt;
 static Conv *g_meas_conv;
 static int g_meas_node = -1;
 /* compress once the prompt passes this. Auto leaves room for the reply (reasoning models need thousands
-   of tokens): max(15%, 4096 tokens), at most half the context. */
+   of tokens): max(15%, 4096 tokens, the recent replies of this model), at most half the context. */
 static int ctx_trigger(int lim)
 {
     int pct = G.compact_pct;
@@ -362,6 +362,8 @@ static int ctx_trigger(int lim)
     int r = lim * 15 / 100;
     if (r < 4096)
         r = 4096;
+    if (pred_reserve(G.model, lim) > r)
+        r = pred_reserve(G.model, lim); /* a reply as long as the recent ones must fit after the prompt */
     if (r > lim / 2)
         r = lim / 2;
     return lim - r;
@@ -424,6 +426,7 @@ static void start_gen_px(int parent, int cont, const char *prefill)
         return;
     }
     g_last_prompt_n = g_last_pred_n = 0; /* only this generation's timings may trigger compression */
+    g_last_cache_n = -1;
     if (!cont)
         g_toolround = 0;
     int a = node_add(cur, parent, ROLE_ASSIST);

@@ -18,6 +18,8 @@ static void att_json(SB *s, Att *a)
         sb_json(s, a->name);
         sb_puts(s, ",\"content\":");
         sb_json(s, a->data);
+        if (a->elided)
+            sb_puts(s, ",\"llamacElided\":1"); /* ignored by the WebUI */
     }
     else
     {
@@ -127,7 +129,7 @@ static void conv_json(SB *s, Conv *c)
             sb_puts(s, ",\"toolName\":");
             sb_json(s, m->tname ? m->tname : "");
             if (m->elided)
-                sb_puts(s, ",\"llamacElided\":1");
+                sb_printf(s, ",\"llamacElided\":%d", m->elided); /* 2 = the same call was repeated later */
         }
         sb_putc(s, '}');
     }
@@ -202,7 +204,7 @@ static Conv *conv_from_json(J *o, int newid)
         if ((s = j_str(j_get(e, "model"))) != NULL && *s)
             setstr(&nd->model, s);
         nd->ts = (long long)j_num(j_get(e, "timestamp"), (double)nd->ts);
-        nd->elided = j_num(j_get(e, "llamacElided"), 0) != 0;
+        nd->elided = (int)j_num(j_get(e, "llamacElided"), 0) == 2 ? 2 : j_num(j_get(e, "llamacElided"), 0) != 0;
         nd->loop = j_num(j_get(e, "llamacLoop"), 0) != 0;
         nd->mid = j_num(j_get(e, "llamacMid"), 0) != 0;
         pids[idx] = j_str(j_get(e, "parent"));
@@ -218,7 +220,10 @@ static Conv *conv_from_json(J *o, int newid)
             else if (!strcmp(t, "audioFile"))
                 att_add(nd, ATT_AUDIO, nm, j_str(j_get(x, "base64Data")), j_str(j_get(x, "mimeType")));
             else if (j_str(j_get(x, "content")))
+            {
                 att_add(nd, ATT_TEXT, nm, j_str(j_get(x, "content")), "");
+                nd->att[nd->na - 1].elided = j_num(j_get(x, "llamacElided"), 0) != 0;
+            }
         }
     }
     if (c->root < 0)

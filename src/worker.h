@@ -16,6 +16,7 @@ static int g_w_off;    /* worker: bytes of answer content received so far (for t
 #define TOK_KEEP 0.9f /* tokens at least this likely are not kept (they are never shaded) */
 
 static int g_last_prompt_n, g_last_pred_n; /* file-scope in worker.h */
+static int g_last_cache_n = -1;            /* prompt tokens reused from the server's cache (-1 = not reported) */
 static int g_w_compat;     /* the running job talks to an OpenAI-compatible API */
 static DWORD g_w_t0;       /* tick of the job's first streamed output (speed from usage, which has no timings) */
 static void post_msg(int kind, const char *text)
@@ -143,6 +144,7 @@ static void handle_line(char *ln)
         }
         g_last_prompt_n = total_prompt;
         g_last_pred_n = gn;
+        g_last_cache_n = cn;
         post_msg(2, b);
     }
     else if (g_w_compat && (t = j_get(r, "usage")) != NULL && t->t == J_OBJ)
@@ -157,6 +159,10 @@ static void handle_line(char *ln)
                 snprintf(b + n, sizeof b - (size_t)n, " @ %.1f t/s", gn / secs);
             g_last_prompt_n = pn;
             g_last_pred_n = gn;
+            { /* OpenAI style: prompt_tokens_details.cached_tokens when the API reports it */
+                J *ct = j_get(j_get(t, "prompt_tokens_details"), "cached_tokens");
+                g_last_cache_n = ct && ct->t == J_NUM ? (int)ct->num : -1;
+            }
             post_msg(2, b);
         }
     }

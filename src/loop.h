@@ -19,6 +19,7 @@
 #define LOOP_H_CMDS "## Recent commands"
 #define LOOP_H_NOTES "## Handoff notes"
 #define LOOP_H_SAVED "## Saved notes"
+#define LOOP_H_RECORD "## Exact record" /* compression summary: loop_record */
 #define LOOP_COPIED " (copied from "
 
 enum
@@ -397,11 +398,11 @@ static const char *loop_sec(const char *doc, const char *head, size_t *len)
     *len = (size_t)(e - b);
     return b;
 }
-/* the plan, files and commands of an earlier handoff note */
-static void loop_carry(LoopState *st, const Node *sys)
+/* the plan, files, commands and saved notes of an earlier handoff note or exact record (doc) */
+static void loop_carry_lists(LoopState *st, const char *doc)
 {
     size_t n;
-    const char *s = loop_sec(sys->content, LOOP_H_PLAN, &n), *e = s + n;
+    const char *s = loop_sec(doc, LOOP_H_PLAN, &n), *e = s + n;
     while (s < e)
     {
         const char *nl = memchr(s, '\n', (size_t)(e - s));
@@ -412,7 +413,7 @@ static void loop_carry(LoopState *st, const Node *sys)
                           s + 6, L - 6);
         s += L + 1;
     }
-    s = loop_sec(sys->content, LOOP_H_FILES, &n);
+    s = loop_sec(doc, LOOP_H_FILES, &n);
     e = s + n;
     while (s < e)
     {
@@ -451,7 +452,7 @@ static void loop_carry(LoopState *st, const Node *sys)
         }
         s += L + 1;
     }
-    s = loop_sec(sys->content, LOOP_H_CMDS, &n);
+    s = loop_sec(doc, LOOP_H_CMDS, &n);
     e = s + n;
     while (s < e)
     {
@@ -461,7 +462,7 @@ static void loop_carry(LoopState *st, const Node *sys)
             loop_cmd(st, s + 2, L - 2);
         s += L + 1;
     }
-    s = loop_sec(sys->content, LOOP_H_SAVED, &n);
+    s = loop_sec(doc, LOOP_H_SAVED, &n);
     e = s + n;
     while (s < e)
     { /* entries as written: "- " starts one, "  " continues it; "(...)" lines are remarks */
@@ -475,6 +476,11 @@ static void loop_carry(LoopState *st, const Node *sys)
         }
         s += L + 1;
     }
+}
+/* everything carried by an earlier handoff note: its lists and the user's messages (reasoning) */
+static void loop_carry(LoopState *st, const Node *sys)
+{
+    loop_carry_lists(st, sys->content);
     if (sys->reasoning[0])
     {
         sb_puts(&st->users, sys->reasoning);
@@ -500,32 +506,96 @@ static void loop_user(LoopState *st, const Node *m)
         else if (m->att[a].kind != ATT_TEXT)
             sb_printf(&st->users, "\n[attached %s: %s - not carried over]\n", m->att[a].kind == ATT_IMAGE ? "image" : "audio", m->att[a].name);
 }
-/* everything carried over from the current path of c: an earlier handoff note (first node), the user's messages,
-   the latest plan, files and commands from the tool calls */
-static void loop_scan(Conv *c, LoopState *st)
+/* what is carried over from the first k nodes of the path p of c: an earlier handoff note or compression summary
+   (first node), the user's messages, the latest plan, files and commands from the tool calls */
+static void loop_scan_range(Conv *c, const int *p, int k, LoopState *st)
 {
-    int *p, n = conv_path(c, &p);
     memset(st, 0, sizeof *st);
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < k; i++)
     {
         Node *m = &c->n[p[i]];
         if (m->role == ROLE_SYS && i == 0 && m->loop)
             loop_carry(st, m);
-        else if (m->role == ROLE_SYS && i == 0 && m->reasoning[0])
-        { /* a compression summary (the loop's fallback) keeps the earlier prompt(s) in `reasoning` */
-            if (!strstr(m->reasoning, "### Message "))
-                sb_printf(&st->users, "### Message %d\n", ++st->nusers);
-            else
-                for (const char *q = m->reasoning; (q = strstr(q, "### Message ")) != NULL; q++)
-                    st->nusers++;
-            sb_puts(&st->users, m->reasoning);
+        else if (m->role == ROLE_SYS && i == 0)
+        { /* a compression summary: its exact record (compact.h), and the earlier prompt(s) in `reasoning` */
+            const char *rec = strstr(m->content, LOOP_H_RECORD);
+            if (rec)
+                loop_carry_lists(st, rec);
+            if (m->reasoning[0])
+            {
+                if (!strstr(m->reasoning, "### Message "))
+                    sb_printf(&st->users, "### Message %d\n", ++st->nusers);
+                else
+                    for (const char *q = m->reasoning; (q = strstr(q, "### Message ")) != NULL; q++)
+                        st->nusers++;
+                sb_puts(&st->users, m->reasoning);
+            }
         }
         else if (m->role == ROLE_USER && !m->loop)
             loop_user(st, m);
         else if (m->role == ROLE_ASSIST && m->tcalls && *m->tcalls)
             loop_tcalls(st, m->tcalls);
     }
+}
+static void loop_scan(Conv *c, LoopState *st)
+{
+    int *p, n = conv_path(c, &p);
+    loop_scan_range(c, p, n, st);
     free(p);
+}
+/* Exact record appended to a compression summary (compact.h): the latest plan, files touched, recent commands and
+   saved notes of the summarized part, taken from the tool log, so the identifiers survive however the model
+   summarizes. Written as the handoff note's sections, so the next compression or a LlamaC Loop handoff parses them
+   back (loop_scan_range). Nothing is written when there is nothing to record. */
+static void loop_record(LoopState *st, SB *o)
+{
+    if (!st->nplan && !st->nfiles && !st->ncmds && !st->notes.n)
+        return;
+    sb_puts(o, LOOP_H_RECORD " (from the tool log, exact; not part of the summary above)\n");
+    if (st->nplan)
+    {
+        sb_puts(o, LOOP_H_PLAN " (the latest update_plan checklist)\n");
+        for (int i = 0; i < st->nplan; i++)
+            sb_printf(o, "- [%c] %s\n", st->plan[i].st, st->plan[i].text);
+    }
+    if (st->nfiles)
+    {
+        sb_puts(o, LOOP_H_FILES " (most recent last)\n");
+        for (int i = 0; i < st->nfiles; i++)
+        {
+            int first = 1;
+            sb_printf(o, "- %s: ", st->files[i].path);
+            for (int k = 0; k < 6; k++)
+                if (st->files[i].ops & (1u << k))
+                {
+                    sb_printf(o, "%s%s", first ? "" : ", ", LOOP_OPS[k]);
+                    first = 0;
+                }
+            if (st->files[i].src)
+                sb_printf(o, LOOP_COPIED "%s)", st->files[i].src);
+            sb_putc(o, '\n');
+        }
+    }
+    if (st->ncmds)
+    {
+        sb_puts(o, LOOP_H_CMDS " (oldest first)\n");
+        for (int i = 0; i < st->ncmds; i++)
+            sb_printf(o, "- %s\n", st->cmds[i]);
+    }
+    if (st->notes.n)
+    {
+        const char *ns = st->notes.p, *q;
+        size_t nl = st->notes.n;
+        sb_puts(o, LOOP_H_SAVED " (save_note, word for word, oldest first)\n");
+        while (nl > LOOP_MAX_NOTES && (q = strstr(ns + 1, "\n- ")) != NULL)
+        { /* whole entries from the start */
+            nl -= (size_t)(q + 1 - ns);
+            ns = q + 1;
+        }
+        if (ns != st->notes.p)
+            sb_puts(o, "(older notes were left out for space)\n");
+        sb_add(o, ns, nl);
+    }
 }
 /* open plan items on the path of c: -1 = no plan; *next = the first open item (or NULL) */
 static int loop_plan_open(Conv *c, char *next, size_t nn)
