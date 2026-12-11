@@ -22,6 +22,7 @@ typedef struct
     int kind;
     char *name, *data, *mime;
     int elided; /* text attachment: a stub is sent instead of the text (request.h ctx_elide); saved as "llamacElided" */
+    int elnew;  /* elided since the last request was sent (memory only, request.h elide_pending) */
 } Att;
 /* one uncertain token of an assistant answer (memory only, not saved): byte range in `content`, its probability
    and the alternatives the model considered, "token\x1Fprob\x1E..." */
@@ -44,6 +45,7 @@ typedef struct
     char *tcalls;       /* assistant: OpenAI tool_calls array as JSON text (NULL = none) */
     char *tcid, *tname; /* tool result: tool_call_id and tool name */
     int elided;         /* tool result: replaced by a short stub in requests (context saving); saved */
+    int elnew;          /* the elided value set since the last request was sent (memory only, request.h elide_pending) */
     TokInfo *tk;        /* assistant: uncertain tokens (Token confidence setting), memory only */
     int ntk, captk;
     int trunc;          /* assistant: generation stopped at max_tokens (memory only) */
@@ -52,6 +54,8 @@ typedef struct
                            user = message written by the loop (handoff request, continue, nudge), not by the user */
     int mid;            /* user: sent while the model worked, between two tool rounds (saved as "llamacMid"). The task
                            goes on: the reasoning of the turn is still sent back (request.h keep_reasoning) */
+    char *remind;       /* user: the Reminder setting as it was sent with this message (saved as "llamacRemind"); sent
+                           with it in every later request too, so the cached prompt stays the same (NULL = none) */
     int fitm;           /* tool result: what request fitting did to it last time (request.h fit_plan): 0 sent, 1 stub,
                            2 clipped to fitcap. Memory only; reused so the cached prefix stays the same */
     size_t fitcap;
@@ -115,7 +119,7 @@ static void att_add(Node *n, int kind, const char *name, const char *data, const
     a->name = xstrdup(name ? name : "file");
     a->data = xstrdup(data ? data : "");
     a->mime = xstrdup(mime ? mime : "");
-    a->elided = 0;
+    a->elided = a->elnew = 0;
 }
 static Conv *conv_new(void)
 {
@@ -144,6 +148,7 @@ static void conv_free(Conv *c)
         free(n->tcid);
         free(n->tname);
         free(n->model);
+        free(n->remind);
         for (int k = 0; k < n->ntk; k++)
             free(n->tk[k].alts);
         free(n->tk);

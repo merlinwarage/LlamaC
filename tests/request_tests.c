@@ -170,8 +170,80 @@ static void t_reminder(Cfg *g)
     CHECK(first && last && first > last);                    /* on the latest user message */
     CHECK(first && strstr(first + 1, "<reminder>") == NULL); /* only once */
     dump("reminder", b);
+    /* the next message: the earlier one keeps its reminder, so the request before it is unchanged (prompt cache) */
+    {
+        char *b2, *e1 = strstr(b, "],\"stream\"");
+        add(c, c->leaf, ROLE_USER, "Question 2");
+        b2 = build_request(c, g);
+        CHECK(valid_json(b2));
+        CHECK(e1 && !strncmp(b2, b, (size_t)(e1 - b)));                        /* same prefix */
+        CHECK(strstr(b2, "<reminder>") && strstr(strstr(b2, "<reminder>") + 1, "<reminder>")); /* twice */
+        free(b2);
+        g->remind[0] = 0; /* switched off: the stored ones are still sent, the new message gets none */
+        add(c, c->leaf, ROLE_ASSIST, "ok");
+        add(c, c->leaf, ROLE_USER, "Question 3");
+        b2 = build_request(c, g);
+        CHECK(!strncmp(b2, b, (size_t)(e1 - b)));
+        CHECK(strstr(b2, "Question 3\"") != NULL);
+        free(b2);
+    }
     free(b);
     g->remind[0] = 0;
+    conv_free(c);
+}
+/* compression summary in the chat's own context: the same messages as the last request, then the instruction */
+static void t_summary_req(Cfg *g)
+{
+    Conv *c = agent_chat(3, 2000);
+    char *main_b, *sum_b, *e;
+    int leaf;
+    strcpy(g->remind, "Be brief.");
+    strcpy(g->temp, "0.7");
+    g_tools_json = "[{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"parameters\":{}}}]";
+    g_req_lim = 0;
+    main_b = build_request(c, g); /* the last request (ends with the answer of turn 3) */
+    add(c, c->leaf, ROLE_USER, "Next question, just sent");
+    leaf = c->leaf;
+    CHECK(ctx_elide(c) > 0 && elide_pending(c, 0) > 0); /* tier 1 after the last request: stubs not sent yet */
+    sum_b = build_summary_request(c, g, "SUMMARIZE NOW", 3000, 1024);
+    CHECK(valid_json(sum_b));
+    CHECK(c->leaf == leaf); /* restored */
+    e = strstr(main_b, "],\"stream\"");
+    CHECK(e && !strncmp(sum_b, main_b, (size_t)(e - main_b))); /* the cached prompt, byte for byte */
+    {
+        const char *tail = ",{\"role\":\"user\",\"content\":\"SUMMARIZE NOW\"}]";
+        CHECK(e && !strncmp(sum_b + (e - main_b), tail, strlen(tail)));
+    }
+    CHECK(strstr(sum_b, "just sent") == NULL); /* the unanswered message is left out */
+    CHECK(strstr(sum_b, "\"tool_choice\":\"none\"") && strstr(sum_b, "\"tools\":"));
+    CHECK(strstr(sum_b, "\"temperature\":0.2") && !strstr(sum_b, "0.7"));
+    CHECK(strstr(sum_b, "\"max_tokens\":3000") && strstr(sum_b, "\"reasoning_budget_tokens\":1024"));
+    CHECK(strstr(main_b, "max_tokens") == NULL);
+    CHECK(strstr(sum_b, "Earlier result of") == NULL); /* the pending stubs are sent in full, as cached */
+    free(main_b);
+    main_b = build_request(c, g); /* the chat itself is unchanged: the next request has no instruction */
+    CHECK(strstr(main_b, "SUMMARIZE") == NULL && strstr(main_b, "just sent") != NULL);
+    CHECK(strstr(main_b, "Earlier result of") != NULL); /* the stubs stayed */
+    CHECK(elide_pending(c, 0) == 0);                     /* sent now */
+    free(main_b);
+    free(sum_b);
+    g_tools_json = NULL;
+    g->remind[0] = 0;
+    g->temp[0] = 0;
+    conv_free(c);
+}
+/* tier 1 counted without marking (compact_maybe: the summary request is built before the stubs) */
+static void t_elide_dry(void)
+{
+    Conv *c = agent_chat(3, 2000);
+    size_t a;
+    int any = 0;
+    c->dirty = 0;
+    a = ctx_elide_x(c, 0);
+    for (int i = 0; i < c->cnt; i++)
+        any |= c->n[i].elided;
+    CHECK(a > 0 && !any && !c->dirty);
+    CHECK(ctx_elide(c) == a);
     conv_free(c);
 }
 static void t_fit(Cfg *g)
@@ -830,6 +902,8 @@ int main(int argc, char **argv)
     t_fit_sticky(&g);
     t_pred(&g);
     t_fit_cmd(&g);
+    t_summary_req(&g);
+    t_elide_dry();
     t_urls();
     t_keymap();
     printf("%d checks, %d failed\n", runs, fails);

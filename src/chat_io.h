@@ -106,6 +106,11 @@ static void conv_json(SB *s, Conv *c)
             sb_puts(s, ",\"llamacLoop\":1");
         if (m->mid)
             sb_puts(s, ",\"llamacMid\":1");
+        if (m->remind && *m->remind)
+        {
+            sb_puts(s, ",\"llamacRemind\":");
+            sb_json(s, m->remind);
+        }
         if (m->na)
         {
             sb_puts(s, ",\"extra\":[");
@@ -203,6 +208,8 @@ static Conv *conv_from_json(J *o, int newid)
             setstr(&nd->tname, s);
         if ((s = j_str(j_get(e, "model"))) != NULL && *s)
             setstr(&nd->model, s);
+        if ((s = j_str(j_get(e, "llamacRemind"))) != NULL && *s)
+            setstr(&nd->remind, s);
         nd->ts = (long long)j_num(j_get(e, "timestamp"), (double)nd->ts);
         nd->elided = (int)j_num(j_get(e, "llamacElided"), 0) == 2 ? 2 : j_num(j_get(e, "llamacElided"), 0) != 0;
         nd->loop = j_num(j_get(e, "llamacLoop"), 0) != 0;

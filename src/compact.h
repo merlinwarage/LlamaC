@@ -15,6 +15,7 @@ typedef struct
     int keep; /* first node that stays; it is re-parented under the summary */
     char *txt;
     char *rec; /* exact record of the summarized part (loop.h loop_record), appended to the summary; NULL = none */
+    char *body; /* the summary request in the chat's own context (build_summary_request); NULL = transcript only */
 } CJob;
 
 /* last attempt: after a failure the same conversation is not retried until its path grows by
@@ -94,30 +95,32 @@ static size_t compact_tlen(Conv *c, const int *ids, int k, size_t cap, size_t tc
 /* Tier 1: old tool results, results of calls repeated later, old knowledge passages (request.h ctx_elide).
    Returns the characters saved. */
 static size_t compact_elide(Conv *c) { return ctx_elide(c); }
-static const char *SUMMARY_PROMPT =
-    "You compress a conversation so it can continue in a fresh context. Write a summary with exactly these sections:\n"
-    "## Goal\nWhat the user wants overall.\n"
-    "## Current state\nWhat is done, what is in progress, the latest results.\n"
-    "## Decisions and constraints\nChoices made, requirements, preferences, things to avoid.\n"
-    "## Facts and identifiers\nFile paths, names, commands, numbers, versions, error messages - exact.\n"
+#define SUMMARY_SECTIONS                                                                                \
+    "## Goal\nWhat the user wants overall.\n"                                                           \
+    "## Current state\nWhat is done, what is in progress, the latest results.\n"                       \
+    "## Decisions and constraints\nChoices made, requirements, preferences, things to avoid.\n"        \
+    "## Facts and identifiers\nFile paths, names, commands, numbers, versions, error messages - exact.\n" \
     "## Open questions and next steps\n"
+static const char *SUMMARY_PROMPT =
+    "You compress a conversation so it can continue in a fresh context. Write a summary with exactly these sections:\n" SUMMARY_SECTIONS
     "If the transcript starts with an earlier summary, merge it in and keep its facts. Dense and factual, under 600 words, "
     "bullet points, no commentary, do not invent anything.";
+/* the same summary asked for inside the chat (build_summary_request): the cached prompt is reused */
+static const char *SUMMARY_IN_CHAT =
+    "[Context compression - a message from the app, not from the user] Pause the task for this one reply and call no tools. "
+    "The conversation above is about to be compressed: its older part will be replaced by the summary you write now, and "
+    "the most recent messages stay as they are after it. Write the summary with exactly these sections:\n" SUMMARY_SECTIONS
+    "If the system message holds a summary of an even earlier part, merge it in and keep its facts. Dense and factual, "
+    "under 600 words, bullet points, no commentary, do not invent anything. Reply with the summary only.";
+static char *llm_stream(const char *body, volatile HINTERNET *hslot, volatile LONG *cancel, const char *what, char *err, size_t es);
 /* One streaming completion without tools, used for summaries (compression, summarize_file). Streaming, so closing
    the request stops generation on the server and progress can be shown. Closing *hslot cancels it; *cancel tells the
    caller it was cancelled. id_slot >= 0 pins a server slot. Returns the text, or NULL with the reason in err. */
 static char *llm_complete(const char *system, const char *user, int max_tokens, int id_slot, volatile HINTERNET *hslot,
                           volatile LONG *cancel, const char *what, char *err, size_t es)
 {
-    SB body = {0}, content = {0}, buf = {0};
-    Url u;
-    HINTERNET ses = NULL, con = NULL, req = NULL;
-    wchar_t *hd = NULL;
-    DWORD status = 0, sz = sizeof status, got, last = GetTickCount();
-    char tmp[8192], *out = NULL;
-    long ntok = 0, nreason = 0;
-    char fin[32] = "";
-    err[0] = 0;
+    SB body = {0};
+    char *out;
     sb_puts(&body, "{\"messages\":[{\"role\":\"system\",\"content\":");
     sb_json(&body, system);
     sb_puts(&body, "},{\"role\":\"user\",\"content\":");
@@ -148,10 +151,26 @@ static char *llm_complete(const char *system, const char *user, int max_tokens, 
         sb_json(&body, G.model);
     }
     sb_putc(&body, '}');
+    out = llm_stream(body.p, hslot, cancel, what, err, es);
+    free(body.p);
+    return out;
+}
+/* POST a streaming chat request (body: complete JSON), collect the answer; see llm_complete */
+static char *llm_stream(const char *body, volatile HINTERNET *hslot, volatile LONG *cancel, const char *what, char *err, size_t es)
+{
+    SB content = {0}, buf = {0};
+    Url u;
+    HINTERNET ses = NULL, con = NULL, req = NULL;
+    wchar_t *hd = NULL;
+    DWORD status = 0, sz = sizeof status, got, last = GetTickCount();
+    DWORD blen = (DWORD)strlen(body);
+    char tmp[8192], *out = NULL;
+    long ntok = 0, nreason = 0, pn = 0, cn = 0;
+    char fin[32] = "";
+    err[0] = 0;
     if (!url_parse(G.url, ep_chat(&G), &u))
     {
         snprintf(err, es, "invalid server URL");
-        free(body.p);
         return NULL;
     }
     ses = WinHttpOpen(L"llamac/1.0", http_access(cfg_compat(&G)), NULL, NULL, 0);
@@ -171,7 +190,7 @@ static char *llm_complete(const char *system, const char *user, int max_tokens, 
     if (*cancel)
         goto done;
     hd = auth_headers(G.key, 1);
-    if (!WinHttpSendRequest(req, hd, (DWORD)-1, body.p, (DWORD)body.n, (DWORD)body.n, 0) || !WinHttpReceiveResponse(req, NULL))
+    if (!WinHttpSendRequest(req, hd, (DWORD)-1, (LPVOID)body, blen, blen, 0) || !WinHttpReceiveResponse(req, NULL))
     {
         if (!*cancel)
         {
@@ -215,6 +234,12 @@ static char *llm_complete(const char *system, const char *user, int max_tokens, 
                 J *r = json_parse(ln), *ch = j_idx(j_get(r, "choices"), 0), *d = j_get(ch, "delta");
                 const char *c = j_str(j_get(d, "content")), *rc = j_str(j_get(d, "reasoning_content")), *fr = j_str(j_get(ch, "finish_reason"));
                 const char *em = j_str(j_get(j_get(r, "error"), "message"));
+                J *tm = j_get(r, "timings"); /* llama-server, with timings_per_token (the in-chat summary request) */
+                if (tm && j_get(tm, "prompt_n"))
+                {
+                    pn = (long)j_num(j_get(tm, "prompt_n"), 0);
+                    cn = (long)j_num(j_get(tm, "cache_n"), 0);
+                }
                 if (em)
                     snprintf(err, es, "%.300s", em);
                 if (c && *c)
@@ -236,7 +261,11 @@ static char *llm_complete(const char *system, const char *user, int max_tokens, 
         {
             char st[200];
             last = GetTickCount();
-            snprintf(st, sizeof st, "%s: %ld thinking + %ld answer tokens so far ...", what, nreason, ntok);
+            if (pn + cn > 0)
+                snprintf(st, sizeof st, "%s: %ld thinking + %ld answer tokens so far (prompt %ld tokens, %ld from cache) ...",
+                         what, nreason, ntok, pn + cn, cn);
+            else
+                snprintf(st, sizeof st, "%s: %ld thinking + %ld answer tokens so far ...", what, nreason, ntok);
             post_msg(9, st);
         }
     }
@@ -258,7 +287,6 @@ done:
     if (ses)
         WinHttpCloseHandle(ses);
     free(hd);
-    free(body.p);
     free(buf.p);
     if (*cancel)
     {
@@ -295,7 +323,33 @@ static DWORD WINAPI compact_worker(LPVOID arg)
 {
     CJob *j = (CJob *)arg;
     char err[400] = "";
-    char *sum = compact_summarize(j->txt, err, sizeof err);
+    char *sum = NULL;
+    if (j->body)
+    { /* in the chat's context (cached prompt); its answer may carry a tool call written as text: loop_notes_clean */
+        char *raw = llm_stream(j->body, &g_creq, &g_ccancel, "Compressing older messages", err, sizeof err);
+        if (raw)
+        {
+            SB cl = {0};
+            loop_notes_clean(&cl, loop_notes(raw));
+            if (cl.n >= 80)
+                sum = xstrdup(cl.p);
+            else
+                snprintf(err, sizeof err, "the in-chat summary was too short");
+            free(cl.p);
+            free(raw);
+        }
+        if (!sum && !g_ccancel)
+        { /* a server or template that refuses it, or no usable answer: the separate transcript request */
+            char st[520];
+            snprintf(st, sizeof st, "In-chat summary failed (%s): summarizing a transcript instead ...", err);
+            post_msg(9, st);
+            err[0] = 0;
+        }
+    }
+    if (!sum && !g_ccancel)
+        sum = compact_summarize(j->txt, err, sizeof err);
+    if (!sum && g_ccancel)
+        snprintf(err, sizeof err, "cancelled");
     if (sum)
     {
         SB m = {0};
@@ -325,6 +379,7 @@ static DWORD WINAPI compact_worker(LPVOID arg)
     }
     free(j->txt);
     free(j->rec);
+    free(j->body);
     free(j);
     return 0;
 }
@@ -339,7 +394,10 @@ static void compact_cancel(void)
     if (h)
         WinHttpCloseHandle(h);
 }
-static void compact_start(Conv *c, int early)
+/* est: tokens of the chat's next request (est_tokens), -1 = unknown. With room after it for the summary, the summary
+   is asked for in the chat's own context (build_summary_request: the server's cached prompt is reused, nothing is
+   clipped); else, with an OpenAI-compatible API, or when that request fails, from a separate transcript. */
+static void compact_start(Conv *c, int early, int est)
 {
     CJob *j;
     HANDLE h;
@@ -422,6 +480,13 @@ static void compact_start(Conv *c, int early)
         loop_free(&ls);
         j->rec = r.p; /* NULL when nothing to record */
     }
+    if (!cfg_compat(&G) && est > 0)
+    { /* room for the instruction (~300 tokens) and the summary: thinking (Summary budget) + ~900 answer tokens.
+         The request sends results stubbed since the last request in full (elide_pending): est did not count them */
+        int room = ctx_lim() - est - (int)(elide_pending(c, 0) / g_cpt) - 400, need = 1500 + (G.nothink ? 0 : G.sumbud > 0 ? G.sumbud : 2048);
+        if (room >= need)
+            j->body = build_summary_request(c, &G, SUMMARY_IN_CHAT, room < 6144 ? room : 6144, G.sumbud);
+    }
     free(p);
     g_compacting = 1;
     g_compact_early = early;
@@ -436,31 +501,37 @@ static void compact_start(Conv *c, int early)
         g_compacting = 0;
         free(j->txt);
         free(j->rec);
+        free(j->body);
         free(j);
     }
 }
 /* The context passed `threshold` tokens (est = estimated prompt size): tier 1 first; tier 2 only if the
-   estimate is still above it. Returns 1 when a summary was started. */
+   estimate is still above it. Returns 1 when a summary was started. Tier 1 is counted first and applied after the
+   summary request is built: its stubs change the prompt, and the in-chat summary must match the server's cache
+   (it also sees those results in full). */
 static int compact_maybe(Conv *c, int est, int threshold, int early)
 {
     size_t saved;
+    int tok;
     if (g_compacting || !G.autocompact)
         return 0;
-    saved = compact_elide(c);
+    saved = ctx_elide_x(c, 0);
+    tok = (int)(saved / g_cpt);
+    if (est - tok > threshold)
+        compact_start(c, early, est);
     if (saved)
     {
-        int tok = (int)(saved / g_cpt);
-        char st[200];
-        est -= tok;
+        compact_elide(c);
         if (c == g_meas_conv && g_last_prompt_n > tok)
             g_last_prompt_n -= tok; /* keep est_tokens() in line with what the next request will send */
-        snprintf(st, sizeof st, "Context: old or repeated tool results and old knowledge passages shortened (about %d tokens saved).", tok);
-        set_status(st);
+        if (!g_compacting)
+        {
+            char st[200];
+            snprintf(st, sizeof st, "Context: old or repeated tool results and old knowledge passages shortened (about %d tokens saved).", tok);
+            set_status(st);
+        }
         save_all();
     }
-    if (est <= threshold)
-        return 0;
-    compact_start(c, early);
     return g_compacting;
 }
 

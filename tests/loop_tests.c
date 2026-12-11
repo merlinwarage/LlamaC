@@ -496,6 +496,7 @@ static void t_io_elided(void)
     att_add(&c->n[u], ATT_TEXT, "knowledge: a.md, line 1", "passage", "");
     att_add(&c->n[u], ATT_TEXT, "spec.txt", "spec", "");
     c->n[u].att[0].elided = 1;
+    setstr(&c->n[u].remind, "Be brief.");
     t = call(c, u, "read_file", "{\"path\":\"a\"}");
     c->n[t].elided = 2;
     t = call(c, t, "read_file", "{\"path\":\"b\"}");
@@ -506,6 +507,7 @@ static void t_io_elided(void)
     CHECK(d && d->n[u].na == 2 && d->n[u].att[0].elided == 1 && d->n[u].att[1].elided == 0);
     CHECK(d && !strcmp(d->n[u].att[0].data, "passage")); /* the text itself is kept in the file */
     CHECK(d && d->n[3].elided == 2 && d->n[5].elided == 1);
+    CHECK(d && d->n[u].remind && !strcmp(d->n[u].remind, "Be brief.") && !d->n[3].remind); /* stored reminder */
     j_free(o);
     free(s.p);
     conv_free(c);

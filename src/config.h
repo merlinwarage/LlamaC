@@ -20,7 +20,7 @@ typedef struct
     int kb;                                  /* 1 = attach matching passages from the knowledge folder (kb_ui.h) */
     char kbdir[512];                         /* the knowledge folder (relative = exe folder) */
     int kbtop;                               /* most passages per message, 0 = 4 */
-    char remind[1024];                       /* appended to the latest user message at send time (not stored) */
+    char remind[1024];                       /* appended to the latest user message at send time, kept with it (Node.remind) */
     char verify[512];                        /* command run after a tool round that changed files */
     char rbud[24];                           /* reasoning budget override (reasoning_budget_tokens), empty = not sent */
     int toolset;                             /* 0 all, 1 chat, 2 none, 3 coding, 4 research, 5 writing (tools.h TOOLSETS) */

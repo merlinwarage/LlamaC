@@ -100,7 +100,11 @@ static void ctxview_fill(HWND e)
             continue;
         }
         if (m->role == ROLE_USER)
+        {
             sb_puts(&usr, m->content);
+            if (m->remind)
+                sb_puts(&usr, m->remind); /* the reminder stays with each message it was sent with */
+        }
         else if (m->role == ROLE_ASSIST)
         {
             sb_puts(&asst, m->content);
@@ -136,7 +140,7 @@ static void ctxview_fill(HWND e)
             if (m->att[a].kind == ATT_TEXT)
                 sb_puts(&att, m->att[a].elided ? ATT_STUB : m->att[a].data);
     }
-    t_sys = count_tokens(sbs(&sys), &exact) + (G.remind[0] ? count_tokens(G.remind, &exact) : 0);
+    t_sys = count_tokens(sbs(&sys), &exact);
     t_agm = g_agents_txt ? count_tokens(g_agents_txt, &exact) : 0;
     t_dig = dig ? count_tokens(dig, &exact) : 0;
     t_sum = count_tokens(sbs(&summ), &exact);
@@ -152,13 +156,13 @@ static void ctxview_fill(HWND e)
         sb_printf(&o, "Context size %d   |   compression starts at %d   |   reply reserve %d\r\n\r\n", lim, ctx_trigger(lim), reply_reserve(&G, lim));
     else
         sb_puts(&o, "Context size unknown (server not reachable?)\r\n\r\n");
-    cv_bar(&o, "System prompt", t_sys, total, G.remind[0] ? "incl. reminder" : "");
+    cv_bar(&o, "System prompt", t_sys, total, "");
     cv_bar(&o, "AGENTS.md", t_agm, total, G.agentsmd ? "" : "off in Settings");
     cv_bar(&o, "Memory digest", t_dig, total, "");
     cv_bar(&o, "Summary", t_sum, total, "");
     snprintf(note, sizeof note, "%d tool(s), tool set: %s", ntl, toolset_name(G.toolset));
     cv_bar(&o, "Tool definitions", t_tools, total, note);
-    cv_bar(&o, "User messages", t_usr, total, "");
+    cv_bar(&o, "User messages", t_usr, total, G.remind[0] ? "incl. reminders" : "");
     cv_bar(&o, "Assistant replies", t_asst, total, "");
     cv_bar(&o, "Tool calls", t_tcall, total, "");
     snprintf(note, sizeof note, "%d result(s), %d already shortened", ntool, nel);
@@ -265,7 +269,7 @@ static LRESULT CALLBACK CtxProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 int on = G.autocompact;
                 G.autocompact = 1; /* an explicit request works even with auto-compression off */
                 g_clast_fail = 0;
-                compact_start(cur, 0);
+                compact_start(cur, 0, est_tokens(cur));
                 G.autocompact = on;
                 if (!g_compacting)
                     set_status("Nothing to compress yet (the chat needs at least 8 messages)");

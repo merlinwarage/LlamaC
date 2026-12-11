@@ -180,8 +180,8 @@ static char *tool_call_key(const char *nm, const char *args)
    - a knowledge passage ("knowledge: ..." attachment) of a user message before the latest one -> stub (Att.elided);
      kb_attach attaches it again when a later message matches it.
    Saved with the chat, so every later request sends the same text (the server's cache) until the next compression.
-   Returns the characters saved. */
-static size_t ctx_elide(Conv *c)
+   Returns the characters saved; apply 0 = only count them (nothing is marked). */
+static size_t ctx_elide_x(Conv *c, int apply)
 {
     int *p, n = conv_path(c, &p), lastu = -1;
     size_t saved = 0;
@@ -205,14 +205,19 @@ static size_t ctx_elide(Conv *c)
         if (m->role == ROLE_TOOL && !m->elided)
         {
             size_t L = strlen(m->content);
+            int mark = 0;
             if (key[i] && L >= 400)
-                for (int j = i + 1; j < n && !m->elided; j++)
+                for (int j = i + 1; j < n && !mark; j++)
                     if (key[j] && !strcmp(key[i], key[j]))
-                        m->elided = 2;
-            if (!m->elided && i < lastu && L >= 600)
-                m->elided = 1;
-            if (m->elided)
+                        mark = 2;
+            if (!mark && i < lastu && L >= 600)
+                mark = 1;
+            if (mark)
+            {
                 saved += L - 250;
+                if (apply)
+                    m->elided = m->elnew = mark;
+            }
         }
         else if (m->role == ROLE_USER && i < lastu)
             for (int a = 0; a < m->na; a++)
@@ -221,8 +226,9 @@ static size_t ctx_elide(Conv *c)
                 size_t L = strlen(t->data);
                 if (t->kind == ATT_TEXT && !t->elided && !strncmp(t->name, "knowledge: ", 11) && L > sizeof ATT_STUB + 100)
                 {
-                    t->elided = 1;
                     saved += L - sizeof ATT_STUB;
+                    if (apply)
+                        t->elided = t->elnew = 1;
                 }
             }
     }
@@ -230,9 +236,35 @@ static size_t ctx_elide(Conv *c)
         free(key[i]);
     free(key);
     free(p);
-    if (saved)
+    if (saved && apply)
         c->dirty = 1;
     return saved;
+}
+static size_t ctx_elide(Conv *c) { return ctx_elide_x(c, 1); }
+/* Stubs set by ctx_elide since the last request was sent (elnew): the server's cache still holds those results in
+   full. op 0 = count them, -1 = take them back for a moment (elided 0), 1 = set them again. Returns their characters.
+   build_summary_request sends them in full, so its prompt is the cached one; build_request (a real send) clears elnew. */
+static size_t elide_pending(Conv *c, int op)
+{
+    size_t ch = 0;
+    for (int i = 0; i < c->cnt; i++)
+    {
+        Node *m = &c->n[i];
+        if (m->elnew)
+        {
+            ch += strlen(m->content) - (strlen(m->content) > 250 ? 250 : 0);
+            if (op)
+                m->elided = op > 0 ? m->elnew : 0;
+        }
+        for (int a = 0; a < m->na; a++)
+            if (m->att[a].elnew)
+            {
+                ch += strlen(m->att[a].data);
+                if (op)
+                    m->att[a].elided = op > 0;
+            }
+    }
+    return ch;
 }
 static char *tools_schema_build(void); /* defined in tools.h: JSON array for the "tools" request field, or NULL */
 /* AGENTS.md text for the system message, after the system prompt; NULL = none. Filled before each request by
@@ -245,6 +277,7 @@ static char *g_env_txt;
    request sends tool_choice "none" (the handoff notes: the tools stay in the prompt, so its cache stays valid) */
 static const char *g_loop_txt;
 static int g_req_notools;
+static const char *g_req_tail_user; /* build_summary_request: a user message after the chat's messages (NULL = none) */
 /* 1 = the server's chat template takes reasoning_effort and accepts "off" (Qwen4): the Think button off then sends
    reasoning_effort "off" next to enable_thinking false. llama-server fills a missing one from its defaults
    (enable_thinking true, reasoning_effort high), and that template raises "Conflicting thinking settings" when
@@ -346,6 +379,8 @@ static size_t node_chars(Node *m)
     for (int a = 0; a < m->na; a++)
         if (m->att[a].kind == ATT_TEXT)
             n += (m->att[a].elided ? sizeof ATT_STUB : strlen(m->att[a].data)) + strlen(m->att[a].name) + 20;
+    if (m->remind)
+        n += strlen(m->remind) + 26;
     return n;
 }
 /* The longest recent replies of the current model (generated tokens incl. reasoning, the last PRED_N): the reply
@@ -620,16 +655,16 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
             if (!c->n[p[i]].mid) /* a message sent between tool rounds does not start a new turn */
                 lastt = i;
         }
-    if (g->remind[0] && lastu >= 0)
-    { /* repeated at the end, where small models follow instructions best; not stored, so only the newest
-         user message carries it and the cached prefix stays valid */
-        sb_puts(&rem, "\n\n<reminder>\n");
-        sb_puts(&rem, g->remind);
-        sb_puts(&rem, "\n</reminder>");
+    if (g->remind[0] && lastu >= 0 && !c->n[p[lastu]].remind)
+    { /* at the end of the latest message, where small models follow instructions best. Stored with the message
+         (Node.remind) and sent with it from then on: dropping it from the previous message when the next one comes
+         changed the prompt there, so the server processed everything after it again */
+        c->n[p[lastu]].remind = xstrdup(g->remind);
+        c->dirty = 1;
     }
     if (g->budget && g_req_lim > 0)
     {
-        long long total = (long long)sy.n + (long long)tools_chars + (long long)rem.n, budget, rold = 0, slack;
+        long long total = (long long)sy.n + (long long)tools_chars, budget, rold = 0, slack;
         for (int i = i0; i < n; i++)
         {
             Node *m = &c->n[p[i]];
@@ -759,7 +794,12 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
         if (tc && !m->content[0])
             sb_puts(s, "null");
         else
-            put_msg_content(s, m, i == lastu && rem.n ? sbs(&rem) : NULL);
+        {
+            rem.n = 0;
+            if (m->role == ROLE_USER && m->remind && *m->remind)
+                sb_printf(&rem, "\n\n<reminder>\n%s\n</reminder>", m->remind);
+            put_msg_content(s, m, rem.n ? sbs(&rem) : NULL);
+        }
         if (keep_reasoning(g, m, i, lastt, thin))
         {
             sb_puts(s, ",\"reasoning_content\":");
@@ -770,6 +810,14 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
             sb_puts(s, ",\"tool_calls\":");
             sb_puts(s, m->tcalls);
         }
+        sb_putc(s, '}');
+    }
+    if (g_req_tail_user)
+    { /* build_summary_request: one more user message after the chat */
+        if (!first)
+            sb_putc(s, ',');
+        sb_puts(s, "{\"role\":\"user\",\"content\":");
+        sb_json(s, g_req_tail_user);
         sb_putc(s, '}');
     }
     free(p);
@@ -888,8 +936,9 @@ static void put_gen_params(SB *s, const Cfg *g)
         }
     }
 }
-/* Only parameters SET in the client are sent; all others fall back to llama-server's own values. */
-static char *build_request(Conv *c, const Cfg *g)
+/* Only parameters SET in the client are sent; all others fall back to llama-server's own values. g = the settings
+   that shape the prompt (messages, fitting), gp = the generation parameters (normally the same) */
+static char *build_request_x(Conv *c, const Cfg *g, const Cfg *gp)
 {
     SB s = {0};
     char *tl = tools_schema_build();
@@ -908,13 +957,53 @@ static char *build_request(Conv *c, const Cfg *g)
         if (g_req_notools) /* measured (b12436, Qwen3 27B): no tool call, prompt cache reused */
             sb_puts(&s, ",\"tool_choice\":\"none\"");
     }
-    else if (g->logprobs && !compat) /* llama-server rejects logprobs together with tools in streaming mode */
+    else if (gp->logprobs && !compat) /* llama-server rejects logprobs together with tools in streaming mode */
         sb_puts(&s, ",\"logprobs\":true,\"top_logprobs\":5");
     if (g->kvslot && !compat) /* the per-chat KV cache is saved from / restored into this slot */
         sb_puts(&s, ",\"id_slot\":0");
-    put_gen_params(&s, g);
+    put_gen_params(&s, gp);
     sb_putc(&s, '}');
+    if (!g_req_tail_user) /* a real request: the stubs set so far are in it (elide_pending) */
+        for (int i = 0; i < c->cnt; i++)
+        {
+            c->n[i].elnew = 0;
+            for (int a = 0; a < c->n[i].na; a++)
+                c->n[i].att[a].elnew = 0;
+        }
     return s.p;
+}
+static char *build_request(Conv *c, const Cfg *g) { return build_request_x(c, g, g); }
+
+/* Compression summary in the chat's own context (compact.h, llama-server): the chat's request as the last one was
+   sent - same system message, tools, messages, so the server's prompt cache covers all of it - followed by `instr`
+   as a user message, with tool_choice none. The summarizer sees every message in full, and only the instruction
+   and the summary are processed. User messages at the end of the path (just sent, not yet answered) are left out:
+   the cache holds the request before them, and they stay verbatim after the summary anyway. Tier-1 stubs set
+   since the last request (elide_pending) are left out the same way. Only parameters that
+   do not change the prompt differ: temperature 0.2, max_tokens, the summary's reasoning budget, no logprobs. */
+static char *build_summary_request(Conv *c, const Cfg *g, const char *instr, int max_tokens, int rbud)
+{
+    Cfg *gp = (Cfg *)malloc(sizeof *gp);
+    int leaf = c->leaf;
+    char *b;
+    *gp = *g;
+    snprintf(gp->temp, sizeof gp->temp, "0.2");
+    snprintf(gp->maxtok, sizeof gp->maxtok, "%d", max_tokens);
+    if (rbud > 0)
+        snprintf(gp->rbud, sizeof gp->rbud, "%d", rbud);
+    gp->logprobs = 0;
+    while (c->leaf >= 0 && c->n[c->leaf].role == ROLE_USER && c->n[c->leaf].parent >= 0 && c->n[c->leaf].parent != c->root)
+        c->leaf = c->n[c->leaf].parent;
+    g_req_tail_user = instr;
+    g_req_notools = 1;
+    elide_pending(c, -1); /* stubs not sent yet: the cache holds those results in full */
+    b = build_request_x(c, g, gp);
+    elide_pending(c, 1);
+    g_req_notools = 0;
+    g_req_tail_user = NULL;
+    c->leaf = leaf;
+    free(gp);
+    return b;
 }
 
 /* Request of the research sub-agent (research.h): its own messages (a JSON array), the tools it may use (NULL =

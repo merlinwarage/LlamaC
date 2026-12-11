@@ -345,8 +345,8 @@ static const SItem SLAY[] = {
     {"#", "Prompt & profiles", "A profile keeps the prompt with the reminder, tool set, sampling, thinking budget and kwargs.", NULL, 0xE8BD},
     {"sys", "System prompt", "Sent at the start of every request. Save stores it as a named profile.",
      "Sent as the system message at the start of every request. Save / Delete keep named profiles in data\\prompts.json: the prompt together with the reminder, tool set, temperature, top-k/p, min-p, reasoning budget and template kwargs."},
-    {"remind", "Reminder", "Added to the end of your latest message when it is sent; not stored, not shown.",
-     "A few words added to the end of your latest message when it is sent (not stored, not shown), e.g. 'Answer in Hungarian. Keep it short.' Small models follow instructions at the end of the context better than ones at the start. Costs a few tokens; the prompt cache stays valid."},
+    {"remind", "Reminder", "Added to the end of your message when it is sent and kept with it; not shown.",
+     "A few words added to the end of your message when it is sent, e.g. 'Answer in Hungarian. Keep it short.' Small models follow instructions at the end of the context better than ones at the start. It stays with each message it was sent with (not shown), so the server's prompt cache stays valid; a few tokens per message."},
 
     {"#", "Sampling", "Empty = the server's value (shown grey in the box).", NULL, 0xE9E9},
     {"temp", "Temperature", "Lower is focused and repeatable, higher is more varied.", "Randomness. Lower = focused and repeatable, higher = more varied. Empty = server value (shown grey in the box)."},
