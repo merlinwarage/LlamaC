@@ -1,0 +1,620 @@
+# LlamaC reference
+
+The complete description of how LlamaC works: every setting, the exact behaviour of compression, the LlamaC Loop and the tools, what is sent to the server, measurements, the project layout and the tests. For an introduction, see the [README](../README.md).
+
+## Features
+
+### Chat experience
+
+- **Streaming chat** over llama-server's OpenAI-compatible API, with live token streaming and generation speed stats. Other OpenAI-compatible APIs (OpenAI, Gemini, Claude, vLLM, LM Studio) work too, without the llama-server-only features.
+- **Smooth output.** Text appears a whole word at a time and fades in (the reasoning in the Thinking block too), and the view glides down as lines are added instead of jumping a line at a time. The fade-in and the gliding can be switched off under **Settings > Display**.
+- **Model per reply.** Each answer's header names the model that wrote it (for a llama-server model, its `.gguf` file name), so a chat that switched models shows which reply came from which. It is saved with the chat.
+- **Branching conversations.** Regenerate or edit a message and flip between alternatives (`‹ 1 / 2 ›`).
+- **Edit a reply and continue.** Correct the model's answer and let it go on from your text, as a new branch. This also continues a reply that hit the token limit.
+- **Message queue.** Press Enter while the model is working. While it is running tools, the message joins the task after the current tool round: it appears as "You (while it worked)" after the tool results, and the model reads it in its next step. Otherwise it is sent when the reply is complete. A reply that is still being written is not interrupted; **Stop** puts the queued message back in the box. The task goes on with the same reasoning (Send reasoning back counts the queued message as part of the running task), so the server's prompt cache stays valid.
+- **Reasoning support.** Collapsible "Thinking" blocks for `reasoning_content` and inline `<think>` tags. Tool results are collapsible blocks too; turning off **Show reasoning blocks** hides both.
+- **Reasoning sent back.** During tool calls the model gets its own earlier reasoning back (`reasoning_content`), so it keeps its plan from one tool round to the next. **Settings > Reasoning back**: 1 = the current turn (default), 2 = every reply (for templates that keep old reasoning, such as Qwen4; uses more context and is left out first when a request would not fit), 0 = never. llama-server only; the chat template decides what it uses.
+- **Copilot mode.** LlamaC can live in the tray: a global hotkey opens a small floating panel with the input box that shows the latest exchange. See [Copilot mode](#copilot-mode).
+- **Token confidence.** Words the model was unsure about are shaded. Click one to see the alternatives and continue from another choice.
+- **Search** across chat titles and contents.
+- **WebUI-compatible import/export** of chats as JSON.
+- **Chat list menu.** Right-click a chat (or press Shift+F10) to **Rename** it, **Copy original prompt**, select it or delete it.
+- **LlamaC Loop tasks in the list.** The sessions of one loop task are one row with a chevron and the number of sessions. Click the chevron (or double-click the row, or press Right / Left) to show or hide them as `[1] Session 1`, `[2] Session 2`, ... Clicking the row opens the latest session. When an earlier session is open and the task is closed, the row says which one. **Rename task** in its menu renames every session.
+- **Deleting chats.** Hover over a chat and click its **x**, press **Delete** in the list, or use **Delete chat** (Ctrl+Shift+D). To delete several: **Ctrl+click** chats to select them (the first Ctrl+click also selects the open chat), **Shift+click** for a range, **Ctrl+A** for all, **Ctrl+Space** for the highlighted one; then press **Delete** or the button, which now says "Delete 3 chats". **Esc** or a plain click clears the selection. Selecting or deleting a task row covers all its sessions. Deleting asks first; a chat the model is working on is kept. Deleting one session of a loop task links its neighbours, so the task stays one group.
+
+### Tools, memory, and context
+
+- **Tool calling.** Built-in file tools and MCP servers (stdio and HTTP), with a per-call approval dialog. See [Tools](#tools-file-access-and-mcp).
+- **Long-term memory.** Facts the model saves are stored locally and injected into every chat. See [Memory](#long-term-memory).
+- **Knowledge folder.** Point LlamaC at a folder of documents; passages that match your message are attached to it automatically. No embedding model, works with any model. See [Knowledge folder](#knowledge-folder).
+- **Context management for small models.** Old tool results are shortened before anything is summarized, every request is fitted into the context, and a gauge shows how full it is. See [Context compression](#context-compression) and [Getting the most from small models](#getting-the-most-from-small-models).
+- **LlamaC Loop.** Tasks far larger than the context window: near the limit the model writes handoff notes and the work continues in a new chat with an empty context. Your messages, the plan, the files touched and the recent commands are carried over exactly. See [LlamaC Loop](#llamac-loop-long-tasks-in-fresh-sessions).
+- **File checkpoints.** Files changed by tools are saved first. Going back to an earlier message can restore them.
+- **Tool and MCP switches.** The **Tools** and **MCP** buttons in the input box switch single built-in tools and whole MCP servers on or off, with the token cost of each tool shown.
+- **Guides** let you keep longer instructions in separate Markdown files and load them only when needed.
+- **Skills** in the Agent Skills format (`SKILL.md` folders) from the project and from `%USERPROFILE%\.agents\skills`: tick the ones the model may use, or type `/name` to use one once. See [Skills](#skills).
+- **AGENTS.md** from the root folder and from `%USERPROFILE%\.agents` is added to the system prompt when it exists. See [AGENTS.md](#agentsmd).
+
+### Rendering and attachments
+
+- **Rich rendering** in a native RichEdit control: Markdown (headings, lists, quotes, tables, inline code), syntax-highlighted code blocks with **Copy** and **Download** buttons in a bar at the bottom of the block (no scrolling back up after a long one). Long code lines wrap inside the block.
+- **Clickable links.** `[text](url)` links and bare `http(s)://` URLs open in your default browser. Only `http`, `https` and `mailto` links are opened.
+- **Attachments.** Images, audio (`.mp3`, `.wav`), text files and **PDF / DOCX / XLSX** (attached as their text), via the button, drag and drop onto the window, the input box or the chat view, a long paste that becomes an attachment, or **Ctrl+V of a screenshot or of files copied in Explorer**. While attachments are waiting, the **+** button lists them, so you can remove one or all before sending.
+- **Documents.** PDF, DOCX and XLSX are read as text, by the file tools and as attachments, with no other software installed.
+
+### Configuration and portability
+
+- **Profiles.** A saved prompt also keeps a reminder, a tool set, sampling values, a reasoning budget and template kwargs.
+- **Server-default aware settings.** Sampling parameters left empty are _not sent_, so llama-server's own values apply. Settings are read from `GET /props`.
+- **Full sampling control:** temperature, top-k, top-p, min-p, repeat/presence/frequency penalty, DRY, max tokens, seed, stop strings.
+- **Advanced:** Jinja `chat_template_kwargs`, `reasoning_format`, extra request JSON, and a **Jinja template viewer** (`POST /apply-template`).
+- **KV cache per chat.** With llama-server's `--slot-save-path`, switching back to a long chat restores its cache instead of processing it again.
+- **Dark and light themes** with a Windows 11 style frame (DWM).
+- **Searchable settings.** Type in the search box above the section list (`Ctrl+F`) and only the settings whose name, description or tooltip match stay on the page.
+- **Updates from GitHub.** At start LlamaC checks for a newer release in the background; **Update** downloads it, checks its SHA-256 and replaces only `llamac.exe` and `README.md`.
+- **Portable.** Data is stored in a `data\\` folder next to the exe. If that isn't writable, it falls back to `%APPDATA%\\llamac`, then `%TEMP%\\llamac`.
+
+## Quick start
+
+1. Start a llama.cpp server. Add `--jinja` if you want tools or memory, because the server needs it to parse tool calls:
+    ```bat
+    llama-server -m model.gguf --port 9931 --jinja
+    ```
+2. Run `llamac.exe`. Set the server URL, and optionally an API key, under **Settings**.
+
+To use a cloud API instead of llama-server, see the next section.
+
+## OpenAI-compatible APIs (OpenAI, Gemini, Claude)
+
+Under **Settings > Connection**, set **Server type** to **OpenAI-compatible API**. Then enter the provider's base URL, **including its version path**, and your API key. In this mode **Server URL** is a list you can also type into: it offers the addresses below, and an address you save with **OK** moves to the top. The list is the `urls=` line in `data\settings.v2.txt` (addresses separated by `|`); edit that line to remove one.
+
+**Switching between servers.** The llama-server address is kept while you use an API, so switching **Server type** back brings it back. **API keys are kept per address:** picking another address, or switching Server type, shows the key saved for that address, or an empty box if there is none. A key is never sent to an address it was not entered for. All keys are stored encrypted for your Windows account (DPAPI). To forget a key, clear the box for that address and press **OK**.
+
+| Provider                                 | Server URL                                                | API key from           |
+| ---------------------------------------- | --------------------------------------------------------- | ---------------------- |
+| OpenAI                                   | `https://api.openai.com/v1`                               | the OpenAI platform    |
+| Google Gemini                            | `https://generativelanguage.googleapis.com/v1beta/openai` | Google AI Studio       |
+| Anthropic Claude                         | `https://api.anthropic.com/v1`                            | the Claude Console     |
+| vLLM, LM Studio, llama-server and others | the server's base URL ending in `/v1`                     | as the server requires |
+
+- **Requests** go to `<URL>/chat/completions`, and the model list comes from `<URL>/models`. The key is sent as `Authorization: Bearer <key>`.
+- **Model:** pick the model in the list at the top of the main window. If the provider does not list its models, type the name in **Settings > Model**. A model you chose is kept even when it is missing from the list, so LlamaC never switches a paid API to another model by itself.
+- **Context limit:** cloud APIs do not report their context size. Set **Context limit** under Context & compression, otherwise compression and request fitting are off.
+- **Proxy:** in this mode LlamaC uses the Windows proxy settings, as a browser does. llama-server is always reached directly.
+- The status bar names the host the chat goes to, for example `Connected to api.openai.com (OpenAI-compatible API)`.
+
+**What is sent.** Only standard OpenAI Chat Completions fields, because cloud APIs reject fields they don't know:
+
+- The messages, the model, the tools and `stream_options` (for the token counts).
+- Temperature, Top P, presence and frequency penalty and Seed, when you set them.
+- Max tokens, sent as `max_completion_tokens`.
+- Extra request JSON.
+
+**What is off in this mode,** because these are llama-server features:
+
+- Top K, Min P, repeat penalty, DRY and the think budget. They stay visible in Settings but are not sent.
+- Template kwargs, Reasoning format, and **Off** in the **Think** menu. Its effort levels (low, medium, high) are sent as `reasoning_effort`; a model without reasoning may reject it (not tested against a cloud API).
+- Token confidence shading, KV cache per chat, and the **Template** viewer.
+- The context window counts tokens by an estimate, not with the server's tokenizer.
+
+**Provider notes:**
+
+- **Claude:** Anthropic describes its OpenAI-compatible endpoint as meant for testing and comparing models, not as a long-term production solution. Through it, Claude's thinking is not returned. Current Claude models reject a Temperature below 1 and any Top P, so leave both empty. **Edit reply** (continue from your text) fails on current models, because they do not accept a final assistant message.
+- **Gemini:** Google lists its OpenAI compatibility as beta. Max tokens and tool calls while streaming were not tested against it.
+- **Any provider:** if a request fails with an error about a parameter, clear that sampling field; providers differ in what each model accepts.
+
+**Your data goes to the provider.** With a cloud API, everything in the chat is sent to that company:
+
+- your messages and attachments;
+- knowledge folder passages;
+- what the file tools read, including your files' contents;
+- tool results and screenshots.
+
+Use a cloud API only for content you are allowed to share with that provider.
+
+## Settings
+
+**Connection** has the **Server type** (llama-server or OpenAI-compatible API), the server URL, the API key (stored encrypted for your Windows account) and the **Model**, which is normally picked from the list in the main window.
+
+Settings is one scrolling page of sections: **Connection**, **Prompt & profiles**, **Sampling**, **Request & template**, **Context & compression**, **Knowledge folder**, **Tools & memory**, **LlamaC Loop**, **Display**, **Copilot** and **Updates**. The list on the left highlights the section in view; click one to glide there (Up / Down / Home / End work when the list has the focus). Each setting is a card with a short description; hover the card or its control for the full explanation of what it does and what an empty value or `0` means. On/off settings are switches, and a click anywhere on the card flips them. Folder fields (root folder, KV slot folder, knowledge folder) have a **Browse...** button that opens a folder picker. Nothing is applied until **OK**.
+
+**Search**: the box above the section list (`Ctrl+F` anywhere in Settings) filters the page as you type. A setting stays when every word you type occurs in its name, description, tooltip or settings-file key, or in the name of its section (so `sampling` keeps the whole Sampling section). The list then shows only the sections that still have settings. `Enter` moves to the first setting found, `Esc` clears the search (a second `Esc` closes Settings).
+
+Sampling fields left empty are not sent, so llama-server's own values apply. The grey hint in each box shows the server value. **Reset** (at the end of Sampling) clears all sampling overrides.
+
+The **System prompt** can hold up to 4095 bytes (accented characters take 2 bytes). **Save** and **Delete** next to the name box keep named **profiles** in `data\prompts.json`. A profile stores the prompt together with the reminder, tool set, the built-in tools switched off, temperature, top-k, top-p, min-p, think budget and template kwargs. To change the prompt limit, edit the size of `sys` in `src/config.h` and rebuild. Model names of any length are supported.
+
+## Updates
+
+With **Check for updates at start** on (Settings > Updates, on by default), LlamaC asks GitHub for the latest release of [merlinwarage/LlamaC](https://github.com/merlinwarage/LlamaC/releases) in the background. Only a generic `LlamaC/<version>` user agent is sent; the request goes through the Windows proxy settings. When the release is newer, an **Update** button appears at the top of the main window and the status line says so. **Check now** asks at once and also tells you when you already have the latest version.
+
+The update dialog shows what is new and offers:
+
+- **Update now**: downloads the release's Windows zip, checks its size and the SHA-256 checksum GitHub lists for it, and takes **only `llamac.exe` and `README.md`** out of it. The running `llamac.exe` is renamed to `llamac.exe.old`, the new one put in its place, `README.md` next to it replaced, and LlamaC restarts. The new LlamaC waits until the old one has saved your chats and settings, then deletes `llamac.exe.old`. The `data` folder, your chats, settings, prompts and MCP list are never touched (the sample `data` folder in the zip is not used).
+- **Open the release page**, to download it yourself.
+- **Skip this version**: no reminder at start until a newer one comes out (**Check now** still offers it).
+
+If the program folder is write-protected (for example under `C:\Program Files`), the update stops before downloading and offers the release page; nothing is changed. If a download or check fails, nothing is changed either. The title bar says `updated from <old> to <new>` after the restart.
+
+## Copilot mode
+
+Turn on **Copilot mode** under **Settings > Copilot** to keep LlamaC in the tray and ask it something from any program.
+
+- The **hotkey** (default `Ctrl+Shift+Space`, set it under **Settings > Copilot**) or a click on the tray icon shows a small floating panel with the full input box: attachments, Think, Tools, MCP, Send/Stop and the message queue work as in the main window.
+- The panel shows only the latest exchange and grows with the answer. **New** clears it, **Copy** copies the last reply, **Open app** brings back the main window with the whole conversation, **Hide** (or `Esc`) hides it.
+- Drag the panel by its header and resize its width at the left or right edge. In the lower half of the screen it grows upwards, in the upper half downwards. Its position is remembered.
+- Turning **Copilot mode** on and pressing **OK** switches to the panel at once. After **Open app**, the **Copilot** button in the main window's header (shown only in copilot mode) brings the panel back, as the hotkey does.
+- Closing or minimizing the main window keeps LlamaC in the tray. To quit, use **Exit** in the tray icon's menu (right-click).
+- Hotkey format: modifiers `Ctrl`, `Alt`, `Shift`, `Win` plus a key (`A`-`Z`, `0`-`9`, `F1`-`F24`, `Space`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, `Pause`), for example `Win+Alt+L` or `F9`. If another program already uses it, the status line says so. Avoid `Ctrl+Alt` combinations on keyboards with AltGr.
+
+## Tools: file access and MCP
+
+Tools are sent to the model in the `tools` field of each chat request, so you don't need to mention them in the system prompt. The model decides when to call one. Every call shows an approval dialog (**Allow once**, **Always allow this tool (until restart)**, **Deny**) unless the tool is read-only or auto-approved. The exception is `screenshot`, which always asks. Up to **Max tool rounds** (default 25) calls are chained per message.
+
+Turn everything on or off with **Enable tools** in Settings. The model must support tool calling and the server must run with `--jinja`.
+
+When a call goes wrong, the model gets a reason it can act on, instead of a bare "error":
+
+- **Arguments that are not valid JSON:** the error gives the position, the cause and the text around it. Examples: "a double quote inside the string that is not escaped", "the text ends inside a string (the call was probably cut off)", "a comma before '}'". Nothing is run. Mistakes that can mean only one thing are repaired, and the call runs: a backslash that starts no JSON escape (`"\d+"` in a regex), a trailing comma, Python's `True` / `False` / `None`, and the whole object sent as a JSON string. Cut-off text, unescaped quotes and single quotes are not repaired, because what was meant is not certain.
+- **Unknown tool name:** a name written differently (`Read_File`, `functions.read_file`) runs the tool. Otherwise the error names the tool the model probably meant: `bash` -> `run_command`, `str_replace` -> `edit_file`, a misspelling or a part of the name. It also lists the tools the model can call. Nothing is run under another name, because the parameters differ.
+- **The same call again:** the third time a call with the same arguments returns exactly the same result within one task, a short note is added to the result. It says that calling again will not change anything, and suggests other arguments, another approach, or telling you what blocks it.
+- **Several calls in one reply:** the model may call several tools in one reply. Calls that only read run at the same time. **Several tool calls per reply** (Settings > Tools, off by default) also sends `parallel_tool_calls`, when the server's chat template supports it. With Qwen4 on llama-server b13145, the model already made several calls per reply without it, and the test tasks showed no difference. It needs no extra server slots (`--parallel`): llamac runs the tools, not the server.
+- **A tool call written as text:** some models now and then write the call into the answer (`<tool_call>...`) instead of making it, and the server leaves it as text. When the reply ends with such calls, they are taken as real calls and removed from the text. This needs well-formed calls of tools the request offered, with nothing after them, and not inside a code block.
+
+### Date and time
+
+`get_datetime` returns the current local date, weekday, time and UTC offset from your computer, so the model never has to guess the date. It is read-only (no approval) and available whenever **Enable tools** is on, with or without a root folder.
+
+### File tools
+
+File tools work only inside the **Root folder** (Settings). A relative root such as `.\` is taken from the folder of `llamac.exe`, however LlamaC was started. The model is told the root's full path in the system message, and it is asked to use paths relative to the root and to save new files there. A path outside the root is refused with an error that names the root, so the model can correct itself.
+
+| Tool               | Purpose                                                                                                                                 | Asks first |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `list_directory`   | List files and folders                                                                                                                  | no         |
+| `read_file`        | Read a text file, optionally a line range                                                                                               | no         |
+| `search_files`     | Find files by wildcard and search their text                                                                                            | no         |
+| `grep`             | Regular-expression search in file contents, in a folder with its subfolders or in one file                                              | no         |
+| `glob`             | Find files by path pattern (`src/**/*.h`)                                                                                               | no         |
+| `write_file`       | Create, overwrite or append to a file                                                                                                   | yes        |
+| `edit_file`        | Replace an exact piece of text (once, or all)                                                                                           | yes        |
+| `create_directory` | Create a folder and missing parents                                                                                                     | yes        |
+| `move_path`        | Move or rename a file or folder                                                                                                         | yes        |
+| `delete_file`      | Delete one file                                                                                                                         | yes        |
+| `run_command`      | Run a `cmd.exe` command, return its output                                                                                              | yes        |
+| `multi_edit`       | Several replacements in one file, all or nothing                                                                                        | yes        |
+| `copy_lines`       | Copy a line range into another file, byte for byte                                                                                      | yes        |
+| `compare_lines`    | Check that a copy is exact: a line range against a file, a block of it, or several files in order; finds a block when no range is given | no         |
+| `find_symbol`      | Where a function, class, type or macro is defined                                                                                       | no         |
+| `summarize_file`   | Summarize a long file in a separate model call                                                                                          | no         |
+| `research`         | A sub-agent investigates with read-only tools in its own context and returns a short report                                             | no         |
+
+- The tools are limited to the **Root folder** set in Settings (type it or pick it with **Browse...**). Paths are resolved to their real location, so links and junctions cannot escape the root. With no root folder there are no file tools.
+- Write, move and delete tools only exist when **Allow file write / edit tools** is ticked.
+- `run_command` only exists when **Allow shell command tool** is ticked. It starts in the root folder, but the command itself can reach anything your Windows account can. It is not sandboxed.
+- `read_file` without `offset`/`limit` returns the first 400 lines and says how many the file has.
+- `edit_file` first looks for an exact match. If there is none, it matches line by line ignoring indentation, trailing spaces and the width of inner whitespace, and re-indents the new text to the file. The result says when this happened. When nothing matches, the error shows the file's actual lines near the best guess.
+- The approval dialog of `edit_file`, `write_file` and `delete_file` shows a **diff** of what would change instead of raw JSON.
+- Before a write, edit, move or delete, the file's previous content is saved in `data\checkpoints\<chat>\`. When you use **Edit last** to go back before those tool calls, llamac asks whether to restore the files. Files over 20 MB are not saved, and the approval dialog warns that the change cannot be undone. A restore that fails (for example because the file is open in another program) keeps its saved copy, so you can try again.
+- **Working rules** (Settings, on by default): while file tools are on, a short "How to work" section follows the root folder note in the system message: read before changing, find code instead of guessing, check changes with the build or tests, keep a plan, keep going until done, end with a report of what changed and what was checked. It has lines only for the tools that are on. Turn it off if your own system prompt covers this.
+- **Verify command** (Settings): runs after every tool round that changed files, for example `build.bat` or `npm test`. Its output is added to the tool result, so the model sees build errors straight away. It runs in the root folder without asking, because it is your own command.
+- Read-only tools called together in one round run in parallel.
+- Tool results are capped at 60,000 characters, and at about 40% of the free context (shared by the calls of one round). Command output keeps its end, where errors are; other output keeps its beginning. ANSI colours, progress redraws and repeated warning lines are removed from command output.
+- **Tool set** (the **Tools** button in the input box, Settings, or per profile): which tools the model gets.
+
+    | Set        | Built-in tools                                                                                                                                                                                            |
+    | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | _All_      | every available tool                                                                                                                                                                                      |
+    | _Coding_   | `list_directory`, `read_file`, `grep`, `glob`, `find_symbol`, `edit_file`, `multi_edit`, `write_file`, `run_command`, `update_plan`, `ask_user`, `research`, guides, skills                               |
+    | _Research_ | `list_directory`, `read_file`, `search_files`, `grep`, `glob`, `find_symbol`, `summarize_file`, `research`, `get_datetime`, memory, guides, skills, `ask_user`, `update_plan`. Nothing that changes files |
+    | _Writing_  | `list_directory`, `read_file`, `search_files`, `glob`, `summarize_file`, `write_file`, `edit_file`, `get_datetime`, guides, skills, `ask_user`, `update_plan`. No shell                                   |
+    | _Chat_     | `get_datetime`, memory, guides, skills, `ask_user`                                                                                                                                                        |
+    | _None_     | none                                                                                                                                                                                                      |
+
+    MCP tools are in every set but _None_ (switch servers with the **MCP** button). While LlamaC Loop is on, every set also has `update_plan` and `save_note`, and _Coding_ has `copy_lines` and `compare_lines`. A tool unticked in the Tools list stays off in every set; after a switch, the status line names the tools of the set that are unticked. A tool also needs its setting (root folder, file writes, shell). The working rules list only the tools in the set.
+
+- `read_file`, `summarize_file` and attachments read **PDF, DOCX and XLSX** as text, using a built-in decompressor and parsers (no other software needed):
+    - **PDF:** text per page (`--- page N ---`). Handles compressed streams, object streams and ToUnicode font maps.
+    - **Word:** paragraphs, with headings as `#`, list items as `-`, and table cells separated by `|`.
+    - **Excel:** every sheet, one line per row (`12: A12 | B12 | ...`).
+
+    Not supported: scanned PDFs (no text layer; llamac says so), encrypted PDFs, and the old `.doc` / `.xls` formats.
+
+- `multi_edit` applies all its edits in memory first. If one does not match, nothing is written and the error names that edit. The approval dialog shows the diff of all edits together.
+- `find_symbol` finds definitions, not uses, in C/C++, C#, Java, JS/TS, Python, Go, Rust and similar languages. It recognises functions, methods, classes, structs, typedefs, `#define`s and `const`/`let` assignments. Declarations (C prototypes) are marked.
+- `summarize_file` sends the file, or for long files up to 12 parts followed by a merge step, to the model in separate requests. Only the summary enters the conversation. **Summary budget** caps the model's thinking. With **Keep KV cache per chat**, the chat's cache is moved to another slot, or saved and restored, around the summary.
+- `research` hands a question to a **sub-agent**: the same server and model, with its own conversation. It gets `list_directory`, `read_file`, `search_files`, `grep`, `glob`, `find_symbol`, `get_datetime`, `memory_search`, `memory_list`, `read_guide` (those that are available and ticked) and the MCP tools of the current set. It searches and reads for up to 16 tool rounds, then writes a report: the answer, `path:line` evidence with short quotes, and what it could not verify. Only the report enters the chat, headed by the list of calls the sub-agent made, so the file contents it read do not fill the chat's context. Use it for questions that need many reads ("how does X work", "what uses Y"). The status line shows its steps; **Stop** stops it. It uses the chat's sampling, Think setting and KV-cache handling (as `summarize_file` does); without **Keep KV cache per chat**, a server with one slot recomputes the chat's prompt after it, or takes it from its prompt cache if it keeps one. It exists when tools are on and a root folder is set. Example run (Qwen4-35B-A3B, this repository's `src` folder): 4-5 rounds, 7-8 calls, 60-80 s, a 4.6 KB report with correct line references.
+
+### Other built-in tools
+
+| Tool          | Purpose                                                                                                             | Asks first                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| `system_info` | Windows version, CPU, RAM, GPU, drives, locale and the developer tools found on PATH (no user or computer names)    | no                                 |
+| `ask_user`    | The model asks you a question, with up to 8 answers to click or your own text, instead of guessing                  | no (it is a question to you)       |
+| `update_plan` | The model keeps a checklist for a multi-step task. The chat shows it with ☑ done, ▶ current and ☐ pending           | no                                 |
+| `save_note`   | Only while LlamaC Loop is on: the model saves a finding, carried word for word into every later session             | no                                 |
+| `screenshot`  | The model sees the screen or one window (by title). Only for vision models; the image is downscaled to 1280 px wide | **always**, even with auto-approve |
+
+`screenshot` exists only when **Allow screenshot tool** is ticked (off by default). The screen can show anything, including personal or confidential data, so every capture asks first. The image is saved in the chat with the tool result. It is sent to the model as a user message right after the tool results, because tool results can only carry text.
+
+- **Choosing a window:** the window is chosen by text in its title (LlamaC's own window included).
+- **No match:** the model is told only that nothing matched. The titles of your other open windows are never listed to it, because they can name documents, sites or customers.
+- **Tested** with a vision model (LFM3-VL 2B): it listed the buttons of the captured window correctly. That request used about 1,400 prompt tokens.
+
+### Switching built-in tools on and off
+
+The **Tools 18/21** button in the input box (and **Built-in tools > Choose tools...** in Settings) opens a list of the built-in tools available with the current settings. Each row shows a checkbox, the tool's purpose and its approximate cost in tokens per request, and a total at the bottom. Hover the name or the shortened purpose to see the full description.
+
+- **Unticked tools** are not sent to the model. If the model still calls one, for example because it saw it earlier in the chat, the call is refused. The same goes for a tool outside the current **Tool set**: in _Research_, a `write_file` call is refused even when write tools are allowed.
+- **Saved** in the settings, and in a profile when you **Save** the profile. A coding profile can keep the file tools, while a chat profile drops them.
+- **The estimate** uses the model's measured characters per token. For a model not used yet it is rough until the first reply.
+- **Tested:** unticking `list_directory`, `read_file` and `search_files` lowered the tool definitions from 2,070 to 1,727 tokens (server tokenizer).
+
+MCP tools are switched per server with the **MCP** button. **Tool set** still applies on top: with any set but _All_, fewer built-in tools are sent, whatever is ticked, and _None_ sends no tools at all.
+
+Every built-in tool definition costs tokens in every request. In a new chat with Tool set _All_, the prompt grew by roughly 700 tokens with these tools; that figure comes from prompt sizes and includes two small test MCP servers. Use a smaller tool set (_Coding_, _Research_, _Writing_, _Chat_) or _None_ when you do not need them all.
+
+### Guides
+
+Put Markdown files in `data\guides\` (for example `coding-rules.md`). The first line of each file is its description. When guides exist, the model gets a `read_guide` tool. Only the names and descriptions are sent with each request; the model reads a guide when the task needs it. Long rules that otherwise sit in the system prompt then cost tokens only when they are used.
+
+### Skills
+
+Skills use the Agent Skills format: each skill is a folder with a `SKILL.md`. The file starts with YAML front matter that has `name` and `description`, followed by the instructions. The folder can also hold other files the instructions refer to, such as `references/api.md`. LlamaC looks in two places:
+
+- **Project:** `<file tools root folder>\.agents\skills\<name>\SKILL.md`
+- **User:** `%USERPROFILE%\.agents\skills\<name>\SKILL.md`, where tools such as `npx skills` install them
+
+If both places have a skill with the same name, the project's skill is used.
+
+The **S 3/13** button in the input box opens the **Skills** list. It works like the [Tools list](#switching-built-in-tools-on-and-off): a checkbox per skill, its description (marked _(project)_ for project skills), its token cost and a total. Hover a row to see the full description and the folder. Skills are **off until you tick them**, so new skills cost no tokens. A project you clone cannot send its skills to the model either, until you tick them.
+
+- **Ticked skills** are listed, with name and description only, in a `use_skill` tool. The model calls `use_skill` with a skill's name to load its instructions and the list of its other files, and with `file` to read one of those files. Reads stay inside the skill's folder (no `..`, no absolute paths, no links that lead out). `use_skill` is read-only and runs without asking. It is part of Tool set _Chat_, and Tool set _None_ sends no skills.
+- **Suggestions while you type:** a `/` at the start of the input opens a list of skills above the input box. Names that start with what you typed come first, then names that contain it. Ticked skills are listed first and marked with a dot. **Up/Down** choose, **Tab** or **Enter** insert `/name` and a space, **Esc** closes the list, and a click inserts too. With more than 8 matches the list says how many more there are; keep typing to narrow it.
+- **`/name` at the start of a message**, for example `/tdd add tests for the parser`, attaches that skill's `SKILL.md` to your message. This works for any skill found, ticked or not, and even with tools off. For the rest of the session `use_skill` can also read that skill's other files.
+- **Saved** in the settings, and in a profile when you **Save** the profile.
+- The list is read again when you open the Skills list, apply Settings, or send a `/name` message. Changing the selection changes the tool definitions, so the server reprocesses the prompt once.
+
+### AGENTS.md
+
+[AGENTS.md](https://agents.md) is a README for coding agents: a project's build and test commands, conventions and things to avoid. Many coding tools read it automatically. When **AGENTS.md** is on (Settings > Tools & memory; on by default), LlamaC adds these files to the system message if they exist:
+
+1. `%USERPROFILE%\.agents\AGENTS.md`: your own rules for every project.
+2. `<file tools root folder>\AGENTS.md`: the project's rules. It comes second and is marked as taking priority.
+
+- Both are read again before every request, so an edit applies to the next message. The text sent changes only when a file changes, so the server's prompt cache stays valid.
+- Each file is cut at 20,000 characters. Its tokens are spent in every request: click the context gauge to see the **AGENTS.md** line.
+- Only the root folder's AGENTS.md is read. Files in subfolders are not read.
+
+### MCP servers
+
+Click **Edit servers...** (Settings > Tools & memory > MCP servers) to open the built-in `mcp.json` editor (JSON is validated on save). Click **Reload** to connect, and the result appears in the status bar. Both transports are implemented with no third-party code.
+
+```json
+{
+    "mcpServers": {
+        "files": {
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\MCP"],
+            "env": {},
+            "autoApprove": ["read_file"],
+            "timeout": 60
+        },
+        "remote": {
+            "url": "http://127.0.0.1:3000/mcp",
+            "headers": { "Authorization": "Bearer TOKEN" }
+        },
+        "off": { "command": "x", "disabled": true }
+    }
+}
+```
+
+| Key           | Meaning                                                                   |
+| ------------- | ------------------------------------------------------------------------- |
+| `command`     | Start a stdio server (`.cmd` launchers such as `npx` are run through cmd) |
+| `args`, `env` | Arguments, and extra environment variables                                |
+| `cwd`         | Working directory for the child process                                   |
+| `url`         | Use the Streamable HTTP transport (JSON and SSE replies)                  |
+| `headers`     | Extra HTTP headers, for example authorization                             |
+| `autoApprove` | `true`, or a list of tool names that run without asking                   |
+| `timeout`     | Seconds per request (default 60)                                          |
+| `disabled`    | Skip this server                                                          |
+
+MCP tools appear to the model as `servername__toolname`.
+
+**Switching servers on and off:** the **MCP 2/3** button in the input box lists the servers in `mcp.json` with a check mark (and their tool count, or the error if one failed to start). Clicking a server stops it - its process ends and its tools are no longer sent - or starts it again; the menu stays open so several can be switched. The choice is kept in llamac's settings across restarts, `mcp.json` is not changed. Servers with `"disabled": true` in `mcp.json` are shown greyed. The menu also has **Reload all servers** and **Edit mcp.json**. Servers cannot be switched while a reply is being generated. Stdio servers run inside a Windows job object, so the whole process tree is killed when llamac closes.
+
+## Long-term memory
+
+llamac keeps a small local memory so the model remembers you across chats.
+
+- Facts are stored in `memory.json` in the data folder (up to 500; the oldest unpinned entry is dropped when full).
+- A digest is added to the system message of every request: pinned facts first, then the facts most relevant to the chat's first message (BM25 keyword ranking), then the newest. It is chosen once per chat, so the server's prompt cache stays valid. The model does not need to call a tool to recall them.
+- Tools: `memory_save` (also updates duplicates), `memory_search`, `memory_list`, `memory_delete`. Save, search and list run without asking, and delete asks first.
+- Toggle it with **Long-term memory** in Settings. You can review or edit `memory.json` in any editor.
+
+## Knowledge folder
+
+Set a folder under **Settings > Knowledge folder** (**Use the knowledge folder** is on by default). When you send a message, llamac searches the folder's documents for passages that match it and attaches the best ones to the message, shown as `knowledge: file, line` under it. No embedding model or second server is needed, so it works with any model, also one without tool support.
+
+- **What is read:** PDF, DOCX and XLSX (as text, like attachments) and any other non-binary file, in all subfolders. Hidden files, folders starting with a dot, `node_modules`, Office lock files (`~$...`), files over 50 MB and files beyond the first 20,000 are skipped.
+- **Indexing** runs in the background: at start, after **OK** in Settings, and at most once a minute when you send (files added since then count from the next message on). The extracted text is cached in `data\kb\`, so only new and changed files are read again. The status bar shows the progress and the result.
+- **Matching** is by words, with no model: both sides are lower-cased and Latin accents removed, and words are compared by their three-letter pieces, so other word forms (Hungarian suffixes), missing accents and small typos still match. A passage is attached only when it contains enough of the message's words that occur in the folder, including at least one that is not common there; question words that are in no document ("how many", "hány") do not count against it. Common English and Hungarian words are ignored. Nothing is attached when nothing matches well.
+- **Follow-ups:** a short message that refers back ("what if that fails?", "és ha nem megy?": up to 12 words, one of them a word such as _it, that, this, then, and, ez, az, akkor, és, még_) and finds nothing by itself is searched again together with your previous message. Passages already attached earlier in the conversation are not attached again.
+- **Passages per message** (default 4, at most 12): each is about 1200 characters, roughly 300 tokens, cut at paragraphs and headings; the heading above a passage is included.
+- Passages are stored with the message, so a regenerate sends the same text and the server's prompt cache stays valid. Messages starting with `/` (skills) are not searched.
+- The search scans the cached text on every send: about 8 ms per MB of text, and memory about the size of the text.
+- It matches words, not meaning: "vacation" does not find a document that only says "annual leave".
+
+## Context compression
+
+With **Auto-compress when context is low** ticked, llamac keeps long chats within the server's context window.
+
+- **When:** before each request, llamac estimates the prompt size: the last measured token count, plus anything added since (such as a large tool result) at the model's measured characters per token. Compression starts when the estimate passes the threshold. It is also checked after every reply.
+- **Threshold:** **Compress at %** of the context. `0` = auto, which keeps `max(15%, 4096 tokens)` free for the reply, or more when the model's recent replies (thinking included) were longer: the longest of the last 8 plus 1/8, at most a third of the context. Values are limited to 30-95%.
+- **Context size:** the server's `n_ctx` from `/props`, or **Context limit** if you set one (for example to compress earlier than the server requires). With an OpenAI-compatible API there is no `/props`, so set **Context limit**.
+- **Step 1, instant:** in requests, these are replaced by a one-line stub, and no model call is needed:
+    - tool results from before your latest message ("Earlier result of read_file(...) removed to save context: 412 lines ... call the tool again if you still need it");
+    - a result of a read-only built-in tool (`read_file`, `grep`, `list_directory`, ...) whose same call, with the same arguments, was made again later, also within the current task ("... the same call was made again later, its newer result follows below"). MCP tools are not included;
+    - knowledge passages of earlier messages. A passage is attached again when a later message matches it.
+
+    The chat keeps the full text, and the view marks those results as shortened. In agent work this step is often enough.
+- **Step 2, summary:** only if step 1 did not free enough, the model summarizes the oldest ~70% of the messages. With llama-server, and when the context has room for it, the summary is asked for inside the chat: the same request as the last one plus one message asking for the summary, with tools disabled for that reply. The server reuses its cached prompt, so only that message and the summary are processed (measured: 8418 of 10503 prompt tokens from cache), and the model sees every message and tool result in full. Otherwise, or if that request fails, a transcript of those messages is sent in a separate request. The summary uses fixed sections (goal, current state, decisions and constraints, facts and identifiers, open questions) and merges an earlier summary. It replaces those messages at the top of the chat ("Summary of earlier messages") and is added to the system message of later requests. The original messages stay available: the previous branch (`‹`) on the summary shows them. The chat's first prompt is kept with the summary and sent to the model along with it. It is not shown in the chat, but **Copy original prompt** in the chat list menu still copies it.
+- **Exact record:** llamac appends to each summary, word for word from the tool log, the latest `update_plan` checklist, the files touched (read, written, edited, moved), the last 8 commands and saved notes of the summarized part. File names and commands therefore survive however the model summarizes. The next summary carries the record on.
+- **Long transcripts:** when the messages to summarize exceed half the context, tool results are cut first, only as far as needed, then the other messages. The summary is still one request.
+- **Summary reasoning budget:** reasoning models think before they write the summary. **Summary budget** (default 1024 tokens) caps that thinking with llama-server's `reasoning_budget_tokens`, which recent llama-server builds support. Without a cap, a 27B Qwen3 model needed about 3 minutes for an 8k-token transcript. The status bar shows the progress while the summary streams.
+- **Early, while idle:** with **Prepare compression early** ticked, the work starts after a reply once the context is above 85% of the threshold, while you read. A message you send that still fits cancels it.
+- **Waiting:** a message sent, or a tool round started, while a needed compression runs waits for it, so the request is built from the compressed chat. **Stop** cancels the wait and the compression, and closing the request stops the server generating.
+- **If it fails,** the status bar shows the reason (server unreachable, timeout, HTTP error, empty reply). The same chat is not retried until it has grown by a few more messages.
+- **Fitting:** with **Fit requests into the context** ticked, a request that would still not fit is adjusted when it is sent, without changing the chat. In order, llamac:
+    1. shortens old tool results;
+    2. shortens the current turn's tool results except the newest two;
+    3. clips what is still too large (keeping its beginning and end; for command output the end and the first error line in the middle);
+    4. as a last resort, leaves out whole early turns.
+
+    A single huge tool result therefore no longer causes a server error. To keep the server's prompt cache valid, the next request reuses these decisions while it is near the limit. A shortened result is sent in full again only when there is room for it plus 10% of the budget. Clip sizes are rounded to steps of 2048 characters.
+
+- **What is in the context:** click the gauge right of the status bar. It shows token counts from the server's tokenizer for the system prompt, memory, summary, tool definitions, messages, tool results and attachments, the largest tool results, and the model's statistics. It also shows how much of the last prompt, and of this chat's prompts since start, the server reused from its cache. A low share means the start of the prompt keeps changing. It has buttons to shorten old tool results or compress now.
+
+## LlamaC Loop: long tasks in fresh sessions
+
+**LlamaC Loop** (Settings > LlamaC Loop) is for agent tasks far larger than the context window, for example a refactoring that reads and edits hundreds of files with a 32k-64k model. Compression keeps one chat going by summarizing it again and again, so details drift. The loop instead starts each stretch of work in a new chat with an empty context, and carries over the parts that must not drift unchanged.
+
+- **When:** before a generation, when the prompt passes **Handoff at %** of the context (default 70) and the session has done at least two tool rounds. A message you just sent is answered first; the handoff comes after its tool rounds.
+- **Handoff notes:** a message from the loop asks the model, in the same context, for handoff notes with fixed sections (status, what is already used, findings, decisions, next steps). The server's prompt cache stays valid, so only the notes are generated. The remaining 30% is room for them. The request asks for no tool call (`tool_choice: none`; the tools stay in the prompt, so the cache still applies), and tool calls in that reply are not run.
+- **How the model is told:** while the loop is on, a short note in the system message gives the context size and about how many lines to read at once (context / 80), and explains that only the notes, your messages, the checklist and the file list reach the next session, so the model should save each result right after the reading it needs, and keep an `update_plan` checklist.
+- **Reading is capped, saving is checked:** while the loop is on, one `read_file` call returns at most that many lines. When a lot has been read since the last save (a write, `copy_lines`, `save_note`, ...), the tool result ends with a reminder to save first. Past about 1.6 times that amount, reading tools (`read_file`, `grep`, `search_files`, `find_symbol`, `summarize_file` and MCP tools) answer "save first" instead of running, until the model saves something; a save in the same tool round counts. Models in the tests ignored the advice in the system message and the reminder, so the gate is what makes them save.
+- **Research and other tasks without files:** `save_note` is what such a task saves instead of a file; it counts as progress. It exists only while the loop is on, and also in the Chat tool set (with `update_plan`).
+- **Splitting and moving code:** `copy_lines` copies a line range from one file to another byte for byte, so the model does not have to read and retype the code. It is a write tool: it needs **Allow file write / edit tools** and asks first unless auto-approve is on.
+- **Checking a copy:** `compare_lines` compares a source line range with the copy - one file, a block of it, or all parts of a split in order - and answers IDENTICAL, or lists each missing, extra, changed or moved line with its file and line number. Without a source range it finds where a file came from ("the copy is exactly source lines 1159-1174"). One call replaces dozens of small verifying reads: in a split test, verifying took 6 of 11 sessions, and the defects it found (a duplicated line that kept the game from starting, a missing `</body>`) are what `compare_lines` reports in one call of about 50 ms. The file list carried to the next session records the copied ranges (`js/a.js: written (copied from game.html lines 283-320)`), so the next session knows what to compare.
+- **New session:** a new chat named "_task_ - part _N_" starts with one note in the system message and a "continue" message. The model is told to check the real state of the files first. The new chat links to the previous session, and the previous one ends with a link to the next.
+- **Carried over exactly** (from the chat and the tool log, not from the model's handoff notes):
+    - your messages, verbatim, including text attachments (knowledge passages are left out: they are found again by search). Above 12,000 characters, the first message and the latest ones are kept;
+    - the latest `update_plan` checklist, with its done / in progress / pending marks;
+    - the files read, written, edited, moved or deleted (the last 60), with the line ranges copied into them by `copy_lines`;
+    - the last 8 commands run with `run_command`.
+    - the notes the model saved with `save_note` (findings, sources, conclusions), oldest first. Above about 12% of the context the oldest are left out and the model is asked to condense them (`save_note` with `replace`).
+- **Keeping it going:** when the model stops without a tool call while its checklist still has open items, the loop tells it to continue with the next one. After 3 such stops in a row without a tool call, the loop stops and waits for you. Without a checklist, a reply without tool calls ends the task as usual. A session that fills its context by reading and saves nothing (no file changed, no note saved, no plan item done) makes the next session start with a warning to read smaller parts; after two such sessions in a row the loop stops.
+- **Limits:** **Max sessions** (default 20) caps the chats one task may use; then the loop stops. **Max tool rounds** counts per session: reaching it starts the next session. **Stop** ends the loop at any time.
+- **Fallbacks:** if the handoff request fails or the notes come back empty, the chat goes on in place with the normal compression, and the loop tries the handoff again after 3 more tool rounds. If the system prompt, tool definitions and note alone are over the mark, the status bar says so and the chat goes on without a handoff.
+- **Needs:** tools on (Tool set not None) and a known context size (the server's `n_ctx`, or **Context limit** with an OpenAI-compatible API). The KV cache of a finished session is not saved (KV cache per chat).
+- **Cost and data:** with a cloud API, every session sends the task again, and the whole conversation goes to the provider as usual.
+
+## Getting the most from small models
+
+Small (9B-35B) models lose track of instructions in long contexts, choose wrong tools when they have many, and often get whitespace wrong when editing. These settings address that:
+
+- **Tool set** that fits the task: _Coding_ (11-14 built-in tools instead of about 25), _Research_ or _Writing_, and _Chat_ or _None_ for conversations that need no files. With every built-in tool on, the tool definitions take about 2k tokens per request. The **Tools** button switches the set; its **Choose tools ...** shows the cost of each tool and switches single tools off.
+- **`research`** keeps long investigations out of the chat's context: the model gets a short report instead of every file it would have read.
+- **Reminder** (in a profile): a line such as "Answer in Hungarian. Keep it short." is appended to your message when it is sent. It is not shown. It stays with each message it was sent with, so the start of the prompt does not change when you send the next one and the prompt cache stays valid; this costs a few tokens per message.
+- **Guides** instead of a long system prompt (see [Guides](#guides)).
+- The **Think** button (input box) opens a menu, and its badge shows the choice:
+    - **Off** sends `enable_thinking: false`. For models whose template also takes `reasoning_effort` and accepts `off` (Qwen4), it sends `reasoning_effort: "off"` as well: llama-server fills in a missing setting with its default, and the template rejects two that disagree.
+    - **On** sends nothing: the model's default effort.
+    - **Effort** levels. The levels are the ones llama-server's `/props` lists for the chat template (`reasoning_effort_levels`; Qwen4: low, high, xhigh), otherwise low, medium and high. When the template takes `reasoning_effort`, the level goes into the template kwargs together with `enable_thinking: true`. When it does not (for example Qwen3), the level becomes a thinking budget (`reasoning_budget_tokens`: low 1,024, medium 4,096, high 16,384 tokens), unless **Think budget** is set in Settings. With an OpenAI-compatible API, the level is sent as `reasoning_effort` (low, medium, high). A level the current model does not offer is not sent; the tooltip says so.
+- **Think budget** (sampling) and **Summary budget** limit reasoning tokens (`reasoning_budget_tokens`, recent llama-server builds).
+- **Profiles:** **Save** next to the prompt name stores the prompt with the reminder, tool set, temperature, top-k, top-p, min-p, think budget and kwargs. Picking the profile sets them all. This fits per-model recommended sampling values.
+- **Edit reply:** correct the one wrong step of an answer and let the model continue from there (llama-server continues a final assistant message), instead of regenerating everything.
+- **Token confidence** (Display): needs requests without tools (Tool set _None_), because llama-server does not stream token probabilities together with tools. Words below 50% are shaded, and strongly below 20%. Clicking one lists the alternatives and their probabilities. Picking one keeps the answer up to that word and continues from the alternative, as a new branch.
+- **Per-model statistics** (`data\model_stats.json`, shown in the context window): replies cut at max tokens, invalid and repaired tool arguments, unknown tool names, tools outside the set, repeated calls, calls recovered from the reply text, `edit_file` misses and whitespace-tolerant matches. The measured characters per token make the context estimates and the fitting accurate for each model.
+
+### KV cache per chat
+
+With **Keep KV cache per chat**, llamac saves the server's KV cache (slot 0) under the chat's id when you switch to another chat, and restores it when you come back. A long chat then does not have to be processed again. Measured with a 27B Qwen model: going back to a 7.3k-token chat took 0.6 s to restore and 3.6 s to answer, instead of about 10 s of prompt processing. This needs `llama-server --slot-save-path <folder>`, and requests are then pinned to slot 0. Only chats saved before are restored (their ids are listed in `data\kvslots.txt`).
+
+The saved files are large: with that model 0.5-1 GB per chat, even for a short chat. llama-server has no API to delete them. When llama-server runs on the same PC, set **KV slot folder** to its `--slot-save-path`: a full path, or one relative to the folder of `llamac.exe` such as `llama-server\slot-save`. The **...** button opens a folder picker, and quotes from Explorer's "Copy as path" are removed. llamac then checks that a chat's file exists before restoring it, deletes the file together with the chat, and deletes the oldest files when they use more than **KV folder limit** (default 10 GB). Only files named `llamac-*.bin` are deleted.
+
+Recent llama-server builds also keep a prompt cache in RAM across chats. While a chat is still in that cache it is reused even without this option. The saved files help when a chat has dropped out of it, and after a server restart.
+
+## Build
+
+Requirements: Visual Studio 2022 (MSVC) on x64 Windows; the VS 2019 Build Tools work too. No third-party libraries.
+
+Open **x64 Native Tools Command Prompt for VS 2022** (or the 2019 Build Tools' x64 prompt) and run `build.bat`.
+
+Link libraries are pulled in through `#pragma comment`. `build.bat` compiles the app icon (`res\llamac.rc`) with `rc.exe` and embeds the application manifest (`/MANIFEST:EMBED`), which enables Common Controls v6. Without the manifest, tooltips, grey hint text and themed controls do not appear. If you build by hand, keep those steps:
+
+```bat
+rc /fo res\llamac.res res\llamac.rc
+cl /O2 /W3 /utf-8 llamac.c res\llamac.res /link /MANIFEST:EMBED "/MANIFESTUAC:level='asInvoker' uiAccess='false'"
+```
+
+The icon is drawn by `res\make_icon.py` (Python standard library only). Change its colours or shapes and run `python res\make_icon.py` to write a new `res\llamac.ico`; `--preview <folder>` also writes PNG previews.
+
+The version string is `LLAMAC_VERSION` at the top of `llamac.c`.
+
+### File tools fail with "Win32 error 5"
+
+If write_file reports `Win32 error 5` and the diagnostic shows `integrity=0x1000`,
+llamac is running at Low integrity, usually because the exe or its folder has a Low
+mandatory label (some sandboxing tools leave one behind). Check with
+`icacls llamac.exe` and look for `Mandatory Label\Low Mandatory Level`, then
+relabel the folder from an elevated prompt:
+
+    icacls "<project folder>" /setintegritylevel "(OI)(CI)M" /T /C
+
+Then rebuild.
+
+## Keyboard shortcuts
+
+| Shortcut                      | Action                                                                                                          |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `Ctrl+Shift+N`                | New chat                                                                                                        |
+| `Ctrl+Shift+D`                | Delete chat (the selected chats, when some are selected)                                                        |
+| `Ctrl+click`, `Shift+click`   | In the chat list: select several chats (`Ctrl+A` all, `Esc` none)                                               |
+| `Delete`                      | In the chat list: delete the selected chats, else the highlighted one                                           |
+| `Ctrl+K`                      | Search chats                                                                                                    |
+| `Ctrl+B`                      | Toggle sidebar                                                                                                  |
+| `Enter` while the model works | Queue the message: added after the current tool round, else sent after the reply (Stop puts it back in the box) |
+| `Ctrl+V`                      | Paste text, a screenshot (attached as PNG) or files copied in Explorer                                          |
+| `Shift+F10`                   | Menu for the selected chat in the list (right-click works too)                                                  |
+| `Ctrl+Shift+Space` (default)  | Copilot mode: show / hide the floating panel (set under Settings)                                               |
+| `Esc` in the copilot panel    | Hide the panel                                                                                                  |
+| `Ctrl+F` in Settings          | Search settings (`Enter`: first match, `Esc`: clear the search)                                                 |
+
+## Project layout
+
+The project is a unity build: `llamac.c` includes the modules in `src/` in dependency order, so everything compiles as one translation unit. **Order matters**: a function must be defined before it is used, otherwise MSVC assumes an `int` return type and reports redefinition errors.
+
+```text
+llamac.c            entry point, includes all modules
+build.bat
+res/
+  llamac.ico        app icon (written by make_icon.py)
+  llamac.rc         resource script that embeds the icon
+  make_icon.py      draws the icon (Python standard library only)
+src/
+  util.h            string builder, allocation helpers
+  json.h            tiny JSON DOM parser
+  config.h          settings struct, field table, serialisation
+  chat_tree.h       conversation tree, attachments
+  regex.h           linear-time regex and glob matcher (grep, glob, find_symbol)
+  textops.h         text helpers: edits, diff, log folding, BM25, symbol patterns
+  inflate.h         DEFLATE decoder for ZIP and PDF streams
+  docs.h            text from PDF, DOCX and XLSX
+  kb.h              knowledge folder: chunking, trigram search, follow-up detection
+  tools_core.h      JSON dump, streamed tool_calls accumulator, UTF-8 sanitiser, tool-call repair and diagnostics
+  request.h         request body and /apply-template builders
+  chat_io.h         WebUI-compatible import/export
+  win_base.h        Windows includes, control IDs, global state
+  win_util.h        UTF-8/16, file I/O, base64
+  theme.h           colours, DWM frame, owner-drawn controls
+  richtext.h        RichEdit output primitives, scroll keeping, smooth follow (glide)
+  highlight.h       syntax highlighter
+  codeblocks.h      code blocks, Copy/Download links (footer bar)
+  markdown.h        Markdown renderer
+  render.h          thinking and tool-result blocks, streaming (word reveal, fade), render_all
+  storage.h         data directory, persistence
+  conv_list.h       sidebar list and search, loop task groups, row drawing
+  attachments.h     attachment loading, the + button's attachment menu
+  http.h            WinHTTP helpers
+  worker.h          streaming worker thread
+  text_window.h     read-only text window
+  actions.h         send, regenerate, edit, delete, branch
+  tools.h           tool registry, approval dialog, executor, runner thread
+  memory.h          long-term memory store, tools, system-prompt digest
+  mcp.h             MCP client core, mcp.json loading, built-in editor
+  mcp_stdio.h       MCP over stdio (pipes, job object)
+  mcp_http.h        MCP over Streamable HTTP (WinHTTP, SSE)
+  tools_fs.h        sandboxed file tools, multi_edit, find_symbol, summarize_file
+  tools_extra.h     system_info, update_plan, ask_user, screenshot
+  research.h        research tool: read-only sub-agent with its own context
+  tools_dlg.h       Built-in tools dialog (shared check-list window)
+  skills.h          Agent Skills: discovery, use_skill tool, Skills dialog, /name
+  kb_ui.h           knowledge folder: indexing thread, text cache, passages attached on send
+  settings_ui.h     settings dialog, its search, and profiles
+  copilot.h         copilot mode: tray icon, global hotkey, floating panel
+  update.h          app update: check at start, download, swap llamac.exe, restart
+  conv_ui.h         chat list mouse and keys, selecting several chats, deleting, list menu
+  evalrun.h         --run test mode for the task runner (developer builds only)
+  main_window.h     window procedure, layout, context gauge, WinMain
+  compact.h         chat compression (tool-result stubs, streaming summary)
+  loop.h            LlamaC Loop, portable: handoff note, plan / files / commands from the tool log
+  update_core.h     app update, portable: version compare, release JSON, SHA-256, zip checks
+  loop_ui.h         LlamaC Loop: handoff trigger, new session, plan nudges
+  ctxview.h         "What is in the context" window
+  checkpoint.h      file checkpoints for rewinding a chat
+  modelstats.h      per-model statistics and characters-per-token calibration
+tests/
+  textops_tests.c   whitespace-tolerant edit, log folding, diff, BM25, compare_lines
+  request_tests.c   request building: stubs, reminder, fitting, logprobs, prefill, tool images, OpenAI-compatible mode
+  docs_tests.c      inflate, PDF / DOCX / XLSX text (fixtures from make_doc_fixtures.py)
+  skills_tests.c    SKILL.md front matter
+  kb_tests.c        knowledge folder: folding, chunking, search, follow-ups (optional timing run over files)
+  loop_tests.c      LlamaC Loop: what is carried over, plan, note round trip, copied ranges, chat file fields
+  update_tests.c    app update: versions, release JSON, SHA-256, CRC-32, zip and program checks
+  toolcall_tests.c  tool calls: JSON error position, argument repair, name suggestions, calls in text, repeated calls
+  eval/             fixed tasks run through the real app (run_eval.py, see "Measuring changes")
+  make_doc_fixtures.py  writes the test documents (Python standard library only)
+```
+
+The portable modules (`util`, `json`, `config`, `chat_tree`, `regex`, `textops`, `inflate`, `docs`, `kb`, `tools_core`, `request`, `chat_io`, `loop`, `update_core`) use no Windows APIs. The tests build with `cl /nologo /W3 /utf-8 tests\textops_tests.c` (likewise `request_tests.c`, `docs_tests.c`, `skills_tests.c`, `kb_tests.c`, `loop_tests.c`, `update_tests.c` and `toolcall_tests.c`) and need no Windows UI. `kb_tests.exe file...` also times a search over the given files. `docs_tests` needs `python tests\make_doc_fixtures.py <folder>` first. It also checks `<folder>\browser.pdf` if present, a page printed with `msedge --headless --print-to-pdf`.
+
+For developers: building with `/DLLAMAC_TOOLTEST` adds `llamac.exe --tool <name> <args.json> <out.txt>`. It runs one built-in tool with the saved settings, without approval dialogs, and writes the result to a file. Release builds do not contain it.
+
+### Measuring changes
+
+The same build adds `llamac.exe --run <prompt.txt> <out.json> [seconds]`: with the window hidden, it sends the prompt in a new chat, waits until the task is finished (no reply streaming, no tool round, no compression a send waits for), writes what happened as JSON, and exits. That JSON lists the tool calls with their results, the requests, the prompt and cached tokens, the errors and the final answer. The whole normal path runs: request building, fitting, compression, LlamaC Loop and tool rounds. `ask_user` is answered "not available".
+
+`tests\eval\run_eval.py` uses it to run fixed tasks against your server and check the results:
+
+```bat
+cl /nologo /O2 /W3 /utf-8 /DLLAMAC_TOOLTEST llamac.c res\llamac.res /Fe<folder>\llamac.exe /link /MANIFEST:EMBED
+python tests\eval\run_eval.py --exe <folder>\llamac.exe --url http://127.0.0.1:8080 --label base
+python tests\eval\run_eval.py --exe <folder>\llamac.exe --label ptc --set ptc=1 --repeat 3
+python tests\eval\run_eval.py --report %TEMP%\llamac-eval
+```
+
+Each run gets its own folder (under `%TEMP%\llamac-eval` unless `--out` is given): a copy of the exe, its own `data\` with settings written by the runner, and a copy of the task's files as the root folder. None of your own settings, chats or memory are used. A task is a folder in `tests\eval\tasks` holding `task.json` (the prompt, plus optional settings and a timeout), `files\` and `check.py`. The checks run the program the model changed, then compare its output with the expected output. The report lists for each task: passed runs, time, requests, tool calls, tool errors, and how often each of the safeguards below was used (repaired arguments, unknown tool names, tools outside the set, repeated calls, calls recovered from text, `edit_file` misses), plus the share of prompt tokens taken from the server's cache. Run each configuration several times (`--repeat`): a single run of a sampled model says little.
+
+**Caution:** the tasks let the model run commands without asking (auto-approve, as in the settings the runner writes), and the checks run the code the model wrote. Both run under your Windows account, without a sandbox, in the run folder. Use the runner only with your own server and these tasks.
+
+## How it talks to the server
+
+| Endpoint                                | Purpose                                                                                                                           |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/chat/completions`             | Streaming chat (`stream: true`, `timings_per_token: true`, `return_progress: true`), the compression summary and `summarize_file` |
+| `GET /v1/models`                        | The model list                                                                                                                    |
+| `GET /props`                            | Server default sampling values, context size, vision support and slot count                                                       |
+| `POST /apply-template`                  | Renders the chat template without running inference                                                                               |
+| `POST /tokenize`                        | Token counts in the context window                                                                                                |
+| `POST /slots/0?action=save` / `restore` | KV cache per chat (optional, needs `--slot-save-path`)                                                                            |
+
+Only parameters you set in the client are included in the request. When tools are enabled, the request also carries the `tools` array, and tool results are sent back as `tool` messages.
+
+With **Server type** set to **OpenAI-compatible API**, the URL is the API base including its version path, and only two endpoints are used:
+
+| Endpoint                      | Purpose                                                                                                                  |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `POST <URL>/chat/completions` | Streaming chat (`stream: true`, `stream_options: {"include_usage": true}`), the compression summary and `summarize_file` |
+| `GET <URL>/models`            | The model list (optional: a model typed in Settings is used when it fails)                                               |
+
+Token counts come from the `usage` chunk at the end of the stream, instead of llama-server's per-token timings.
+
+## Security notes
+
+- Tool calls are executed with your Windows account's permissions. Keep approval prompts on for write tools and for MCP servers you do not fully trust.
+- MCP servers are programs you start. Only add servers you trust.
+- `Auto-approve ALL tool calls` skips every prompt, including writes, deletes and shell commands. Combined with the shell tool, the model can run any command without asking.
+- A project's AGENTS.md comes with the repository and goes into the system prompt when that folder is the root folder. Read it first, or switch **Load AGENTS.md** off, for repositories you do not trust.
+- Skills are instructions written by someone else. A project's `.agents\skills` comes with the repository, so read a skill before you tick it. Skills are never offered to the model unless you tick them or type `/name`.
+- Links in model output are only opened when you click them, and only `http`, `https` and `mailto` links.
+- `screenshot` is off by default and asks before every capture, even with auto-approve. The image is kept in the chat file.
+- The **Verify command** runs without asking after file changes, because you typed it yourself. Choose it with care.
+- With a **KV slot folder** set, llamac deletes files in that folder, but only ones named `llamac-*.bin`.
+- File checkpoints (`data\checkpoints\`) keep earlier versions of changed files. Delete a chat to remove its checkpoints.
+- With a **knowledge folder**, passages of its documents are sent to the server with your messages and saved in the chat files, and their extracted text is cached in `data\kb\`. Choose a folder whose contents may go to that server.
+- The update check contacts `api.github.com` at every start unless **Check for updates at start** is off. An update is checked against the SHA-256 that GitHub lists for the file, over HTTPS; the exe is not code-signed, so this trusts GitHub and the repository owner.
+- With **Server type** set to a cloud API, everything in a chat leaves your computer: messages, attachments, knowledge passages, file contents read by tools, tool results and screenshots. The API key is stored encrypted with Windows DPAPI for your account, but it is shown in plain text in the Settings dialog.
+
+## Limitations
+
+- Windows only (Win32, WinHTTP, RichEdit, DWM).
+- Tools need a model with tool-calling support and `llama-server --jinja`.
+- MCP support covers tools only (no resources, prompts or sampling), and server-initiated requests other than `ping` are declined.
+- PDF, DOCX and XLSX are read as text only: no OCR for scanned PDFs, no images, no layout beyond lines, paragraphs, table cells and rows. Encrypted PDFs and the old `.doc` / `.xls` formats are not supported.
+- Token confidence works only in requests without tools (a llama-server restriction).
+- Attachments are limited to 100 MB per file.
+- Markdown rendering is a lightweight subset, not a full CommonMark implementation. Code fences follow CommonMark: backticks or tildes, closed only by the same character at least as often, with nothing after it. Their indentation is not checked.
+- The knowledge folder matches words, not meaning, and recognises a follow-up only by words such as _it_ or _that_; a follow-up without one ("Part-timers?") is searched on its own.
+- OpenAI-compatible APIs get only the standard Chat Completions fields; llama-server features (token shading, KV cache per chat, Template viewer, Think off, extra samplers) are off there. Anthropic's native Messages API is not supported, only its OpenAI-compatible endpoint, which does not return Claude's thinking.
