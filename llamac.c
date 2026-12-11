@@ -2,7 +2,7 @@
  * llamac.c - native Win32 / pure C client for llama-server (llama.cpp WebUI clone)
  * Build (x64 Native Tools Command Prompt for VS 2022):   build.bat   (or: cl /O2 /W3 /utf-8 llamac.c)
  */
-#define LLAMAC_VERSION L"4.4.0"
+#define LLAMAC_VERSION L"4.5.0"
 #define _CRT_SECURE_NO_WARNINGS
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,7 +26,7 @@
 #include "src/tools_core.h" /* only needs SB and J, used by request.h and worker.h */
 #include "src/request.h"
 #include "src/chat_io.h"
-#include "src/loop.h" /* portable: LlamaC Loop handoff note; loop_ui.h is the UI side */
+#include "src/loop.h"        /* portable: LlamaC Loop handoff note; loop_ui.h is the UI side */
 #include "src/update_core.h" /* portable: version compare, release JSON, SHA-256, zip checks */
 #include "src/win_base.h"
 #include "src/win_util.h"
