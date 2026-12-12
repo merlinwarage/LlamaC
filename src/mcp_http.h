@@ -27,7 +27,7 @@ static int mcp_http_open(McpSrv *s, J *cfg, char *err, size_t es)
         snprintf(err, es, "missing url");
         return 0;
     }
-    if (!url_parse(url, "/", &s->u))
+    if (!url_parse_exact(url, &s->u))
     {
         snprintf(err, es, "invalid url");
         return 0;
@@ -92,6 +92,7 @@ static char *mcp_http_exchange(McpSrv *s, long id, const char *msg, int timeout_
     SB hd = {0}, body = {0};
     wchar_t *whd = NULL;
     DWORD status = 0, sz = sizeof status, got;
+    BOOL rd = TRUE; /* the last WinHttpReadData: FALSE = the connection broke (or Stop closed it) */
     char tmp[8192];
     char *result = NULL;
     wchar_t buf[512], ct[128];
@@ -163,9 +164,9 @@ static char *mcp_http_exchange(McpSrv *s, long id, const char *msg, int timeout_
     }
     bl = sizeof ct;
     if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_HEADER_NAME_BY_INDEX, ct, &bl, WINHTTP_NO_HEADER_INDEX))
-        sse = wcsstr(ct, L"text/event-stream") != NULL;
+        sse = wcsstr(_wcslwr(ct), L"text/event-stream") != NULL; /* media types are case-insensitive */
 
-    while (WinHttpReadData(req, tmp, sizeof tmp, &got) && got)
+    while ((rd = WinHttpReadData(req, tmp, sizeof tmp, &got)) != FALSE && got)
     {
         if (body.n < 32u * 1024 * 1024)
             sb_add(&body, tmp, got);
@@ -174,6 +175,17 @@ static char *mcp_http_exchange(McpSrv *s, long id, const char *msg, int timeout_
             snprintf(err, es, "cancelled");
             goto done;
         }
+    }
+    if (cancel && g_stop)
+    { /* Stop closed the request while a read was waiting: the loop above ended with a failed read */
+        snprintf(err, es, "cancelled");
+        goto done;
+    }
+    if (!rd && !sse)
+    { /* a cut JSON body; an event stream may end abruptly after the answer, so it is searched as far as it came */
+        DWORD e = GetLastError();
+        snprintf(err, es, "connection lost while reading the reply: %s (error %lu)", *winhttp_err(e) ? winhttp_err(e) : "network error", (unsigned long)e);
+        goto done;
     }
     if (status >= 400)
     {
@@ -192,7 +204,7 @@ static char *mcp_http_exchange(McpSrv *s, long id, const char *msg, int timeout_
     }
     result = sse ? mcp_sse_find(sbs(&body), id) : mcp_match_response(sbs(&body), id);
     if (!result)
-        snprintf(err, es, "no matching JSON-RPC response in the reply");
+        snprintf(err, es, rd ? "no matching JSON-RPC response in the reply" : "connection lost before the answer arrived");
 done:
     free(whd);
     free(hd.p);

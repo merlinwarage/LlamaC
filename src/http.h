@@ -9,13 +9,8 @@ typedef struct
     INTERNET_PORT port;
     int secure;
 } Url;
-static int url_parse(const char *base, const char *ep, Url *u)
+static int url_crack(const char *full, Url *u)
 {
-    char full[700];
-    size_t bl = strlen(base);
-    while (bl && base[bl - 1] == '/')
-        bl--;
-    snprintf(full, sizeof full, "%s%.*s%s", strstr(base, "://") ? "" : "http://", (int)bl, base, ep);
     wchar_t *w = w_from(full);
     URL_COMPONENTS uc;
     memset(&uc, 0, sizeof uc);
@@ -30,6 +25,27 @@ static int url_parse(const char *base, const char *ep, Url *u)
         return 0;
     u->port = uc.nPort;
     u->secure = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    return 1;
+}
+/* base (the server URL in the settings, trailing '/' dropped) + endpoint path */
+static int url_parse(const char *base, const char *ep, Url *u)
+{
+    char full[700];
+    size_t bl = strlen(base);
+    while (bl && base[bl - 1] == '/')
+        bl--;
+    snprintf(full, sizeof full, "%s%.*s%s", strstr(base, "://") ? "" : "http://", (int)bl, base, ep);
+    return url_crack(full, u);
+}
+/* a URL used exactly as written (MCP over HTTP): "/mcp" and "/mcp/" can be different routes, and the path holds
+   the query, so "?token=abc" must stay last (url_parse(url, "/") sent "/mcp/" and "?token=abc/"). Empty path = "/". */
+static int url_parse_exact(const char *url, Url *u)
+{
+    char full[700];
+    if (snprintf(full, sizeof full, "%s%s", strstr(url, "://") ? "" : "http://", url) >= (int)sizeof full || !url_crack(full, u))
+        return 0;
+    if (!u->path[0])
+        wcscpy(u->path, L"/");
     return 1;
 }
 /* llama-server is reached directly (usually this PC or the LAN). An OpenAI-compatible API is usually a cloud
@@ -105,10 +121,16 @@ static char *http_req_cfg(const char *url, const char *key, int compat, const wc
         DWORD st = 0, sz = sizeof st, got;
         char tmp[4096];
         WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &st, &sz, NULL);
-        while (WinHttpReadData(req, tmp, sizeof tmp, &got) && got)
+        BOOL rd;
+        while ((rd = WinHttpReadData(req, tmp, sizeof tmp, &got)) != FALSE && got)
             sb_add(&out, tmp, got);
-        ok = (st == 200);
-        if (!ok && err)
+        ok = (st == 200 && rd);
+        if (st == 200 && !rd && err)
+        { /* the connection broke inside the body: a cut /models or /props must not read as an empty answer */
+            DWORD e = GetLastError();
+            snprintf(err, es, "the connection was lost while reading the answer: %s (error %lu)", *winhttp_err(e) ? winhttp_err(e) : "network error", (unsigned long)e);
+        }
+        else if (!ok && err)
         { /* llama-server / OpenAI style: {"error":{"message":"..."}} */
             J *r = out.p ? json_parse(out.p) : NULL;
             const char *m = j_str(j_get(j_get(r, "error"), "message"));
@@ -144,9 +166,34 @@ static char *http_req_cfg(const char *url, const char *key, int compat, const wc
     return out.p;
 }
 /* the server in the settings (UI thread) */
+/* the server URL, API key and server type, copied together. Settings OK fills a copy of the settings and swaps it into
+   G under this lock (settings_ui.h), so a request starting on the worker, a tool thread or the summary thread never
+   sees a half-written URL, an uncleaned key, or the key of one host with the URL of another. Only the UI thread writes G. */
+static SRWLOCK g_conn_lk = SRWLOCK_INIT;
+typedef struct
+{
+    char url[sizeof G.url];
+    char key[sizeof G.key];
+    int compat;
+} Conn;
+static void conn_get(Conn *c)
+{
+    AcquireSRWLockShared(&g_conn_lk);
+    memcpy(c->url, G.url, sizeof c->url);
+    memcpy(c->key, G.key, sizeof c->key);
+    c->compat = cfg_compat(&G);
+    ReleaseSRWLockShared(&g_conn_lk);
+}
+static void conn_wipe(Conn *c) { SecureZeroMemory(c->key, sizeof c->key); }
+static const char *conn_ep_chat(const Conn *c) { return c->compat ? "/chat/completions" : "/v1/chat/completions"; }
 static char *http_req_x(const wchar_t *method, const char *ep, const char *body, DWORD recv_ms, char *err, size_t es)
 {
-    return http_req_cfg(G.url, G.key, cfg_compat(&G), method, ep, body, recv_ms, err, es);
+    Conn c;
+    char *r;
+    conn_get(&c);
+    r = http_req_cfg(c.url, c.key, c.compat, method, ep, body, recv_ms, err, es);
+    conn_wipe(&c);
+    return r;
 }
 static char *http_req_t(const wchar_t *method, const char *ep, const char *body, DWORD recv_ms)
 {

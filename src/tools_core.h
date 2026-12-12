@@ -388,6 +388,17 @@ static int tcj_str(TcJs *c)
     c->p++;
     return 1;
 }
+/* the text strtod took is a JSON-style number: starts with '-' or a digit, only digits, sign, point and exponent.
+   strtod also reads "NaN", "Infinity" and hex "0x1F", which no JSON parser here accepts. */
+static int tc_numtext(const char *b, const char *e)
+{
+    if (e <= b || !(*b == '-' || (*b >= '0' && *b <= '9')))
+        return 0;
+    for (const char *q = b; q < e; q++)
+        if (!((*q >= '0' && *q <= '9') || *q == '-' || *q == '+' || *q == '.' || *q == 'e' || *q == 'E'))
+            return 0;
+    return 1;
+}
 static int tcj_val(TcJs *c, int depth)
 {
     tcj_ws(c);
@@ -493,7 +504,7 @@ static int tcj_val(TcJs *c, int depth)
     {
         char *e;
         (void)strtod(c->p, &e);
-        if (e == c->p)
+        if (e == c->p || !tc_numtext(c->p, e))
         {
             c->why = "not a JSON value (expected a string in double quotes, a number, true, false, null, an object or a list)";
             return 0;
@@ -576,7 +587,7 @@ static char *tc_args_fix(const char *s)
                 continue;
             }
         }
-        else if ((p == s || !isalnum((unsigned char)p[-1])) && (!strncmp(p, "True", 4) || !strncmp(p, "None", 4) || !strncmp(p, "False", 5)))
+        else if ((p == s || (!isalnum((unsigned char)p[-1]) && p[-1] != '_')) && (!strncmp(p, "True", 4) || !strncmp(p, "None", 4) || !strncmp(p, "False", 5)))
         {
             int L = *p == 'F' ? 5 : 4;
             if (!isalnum((unsigned char)p[L]) && p[L] != '_')
@@ -1064,6 +1075,8 @@ static int tcsc_coerce1(J *v, const char *ty)
         if (!*s)
             return 0;
         d = strtod(s, &e);
+        if (!tc_numtext(s, e))
+            return 0; /* "NaN", "inf", "0x10": strtod reads them, JSON has no such numbers */
         while (*e == ' ')
             e++;
         if (*e || (!strcmp(ty, "integer") && d != (double)(long long)d))

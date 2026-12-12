@@ -163,7 +163,7 @@ static char *fs_env_text(void)
     if (!any)
         return NULL;
     r = u_from(rfull);
-    sb_puts(&o, "# File access\nYour file tools work only inside this root folder: "); /* not sb_printf: 512-byte limit */
+    sb_puts(&o, "# File access\nYour file tools work only inside this root folder: ");
     sb_puts(&o, r);
     sb_puts(&o, "\n- Give paths relative to it: notes.txt means ");
     sb_puts(&o, r);
@@ -218,6 +218,8 @@ static char *fs_rel(const wchar_t *full)
 
 static void fs_mkdirs(wchar_t *d)
 {
+    if (wcslen(d) <= 3)
+        return; /* "C:" or "C:\\": the drive itself (the loop would start past the end) */
     for (wchar_t *p = d + 3; *p; p++)
         if (*p == L'\\')
         {
@@ -339,6 +341,8 @@ static char *fs_read(J *a)
     const char *st = t, *en;
     for (const char *q = t; *q; q++)
         total += *q == '\n';
+    if (*t && t[strlen(t) - 1] == '\n')
+        total--; /* the break ends the last line, it does not start another: "of 11" for 10 lines, offset 11 gave "(empty file)" */
     if (off > total)
     { /* an empty result made a model retry offsets past the end again and again (LlamaC Loop test) */
         char m[160];
@@ -424,6 +428,15 @@ typedef struct
     wchar_t root[MAX_PATH];
 } FsSearch;
 
+/* folders no search looks into (search_files, grep, glob, find_symbol alike) */
+static int fs_skipdir(const wchar_t *n)
+{
+    static const wchar_t *skip[] = {L".git", L".hg", L".svn", L"node_modules", L".vs", L"__pycache__"};
+    for (size_t i = 0; i < sizeof skip / sizeof skip[0]; i++)
+        if (!_wcsicmp(n, skip[i]))
+            return 1;
+    return 0;
+}
 static void fs_walk(FsSearch *S, const wchar_t *dir, int depth)
 {
     wchar_t pat[MAX_PATH + 4];
@@ -447,7 +460,7 @@ static void fs_walk(FsSearch *S, const wchar_t *dir, int depth)
             continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         {
-            if (!_wcsicmp(fd.cFileName, L".git") || !_wcsicmp(fd.cFileName, L"node_modules"))
+            if (fs_skipdir(fd.cFileName))
                 continue;
             fs_walk(S, full, depth + 1);
             continue;
@@ -833,14 +846,6 @@ static char *fs_mkdir(J *a)
 
 /* ---------- recursive file walker, grep, glob ---------- */
 typedef int (*FsFileCb)(const wchar_t *full, const WIN32_FIND_DATAW *fd, void *ctx);
-static int fs_skipdir(const wchar_t *n)
-{
-    static const wchar_t *skip[] = {L".git", L".hg", L".svn", L"node_modules", L".vs", L"__pycache__"};
-    for (size_t i = 0; i < sizeof skip / sizeof skip[0]; i++)
-        if (!_wcsicmp(n, skip[i]))
-            return 1;
-    return 0;
-}
 /* calls cb for every regular file below dir; returns 0 when cb asked to stop or the file budget ran out */
 static int fs_each(const wchar_t *dir, int depth, FsFileCb cb, void *ctx, int *budget)
 {
@@ -1838,6 +1843,8 @@ static char *fs_copy(J *a)
         i0 = 3; /* the BOM stays out of the copy */
     for (q = i0; q < len; q++)
         total += b[q] == '\n';
+    if (len > i0 && b[len - 1] == '\n')
+        total--; /* a final break ends the last line (as compare_lines counts) */
     if (s > total)
     {
         char t[160];

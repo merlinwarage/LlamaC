@@ -358,9 +358,24 @@ static void t_fences(void)
     }
 }
 
+/* regex.h glob_match: the glob tool and include filters (paths relative to the root, '/' separated) */
+static void t_glob(void)
+{
+    CHECK(glob_match("*.c", "src/a.c") && !glob_match("*.c", "src/a.h")); /* no '/': the name only */
+    CHECK(glob_match("src/*.c", "src/a.c") && !glob_match("src/*.c", "src/x/a.c"));
+    CHECK(glob_match("src/**/*.c", "src/a.c") && glob_match("src/**/*.c", "src/x/y/a.c"));
+    CHECK(glob_match("**/*.c", "a.c") && glob_match("**/*.c", "x/a.c"));
+    /* "**" at the end: everything below (matched nothing before 2026-12-12) */
+    CHECK(glob_match("**", "a.c") && glob_match("**", "x/y/a.c"));
+    CHECK(glob_match("src/**", "src/a.c") && glob_match("src/**", "src/x/a.c") && !glob_match("src/**", "lib/a.c"));
+    CHECK(glob_match("src/**/", "src/a.c") && !glob_match("src/**", "srcx/a.c"));
+    CHECK(glob_match("SRC/A.C", "src/a.c") && glob_match("?.c", "a.c") && !glob_match("?.c", "ab.c"));
+    CHECK(!glob_match("*a*a*a*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")); /* budget, no hang */
+}
 int main(void)
 {
     t_fences();
+    t_glob();
     t_clip_cmd();
     t_has_words();
     t_compare();

@@ -318,7 +318,8 @@ static char *mem_t_search(J *a)
         char tmp[400];
         strncpy(tmp, q, sizeof tmp - 1);
         tmp[sizeof tmp - 1] = 0;
-        for (char *w = strtok(tmp, " ,.;:!?\t\n"); w && nw < 16; w = strtok(NULL, " ,.;:!?\t\n"))
+        char *ctx = NULL; /* strtok_s: memory_search runs on parallel tool threads */
+        for (char *w = strtok_s(tmp, " ,.;:!?\t\n", &ctx); w && nw < 16; w = strtok_s(NULL, " ,.;:!?\t\n", &ctx))
             if (strlen(w) > 2)
             {
                 strncpy(words[nw], w, 47);

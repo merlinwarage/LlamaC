@@ -1586,64 +1586,77 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         else if (LOWORD(w) == IDOK)
         {
-            int cp_was = G.copilot;
+            int cp_was = G.copilot, lmax0 = G.loop_max;
             char root0[sizeof G.fsroot];
             char conn0[1100]; /* server type, URL, key and model before: a change asks the server again */
             snprintf(conn0, sizeof conn0, "%d|%s|%s|%s", G.provider, G.url, G.key, G.model);
             snprintf(root0, sizeof root0, "%s", G.fsroot);
             key_follow_shown(); /* a URL changed without leaving its box (Enter): the key box must match it */
+            Cfg *n = (Cfg *)malloc(sizeof *n); /* the new settings are made in a copy and swapped in at once under
+                                                 g_conn_lk: requests on other threads read URL / key with conn_get */
+            if (!n)
+                break;
+            *n = G;
             for (int i = 0; i < NFIELDS; i++)
             {
                 const Field *f = &FIELDS[i];
                 if (!f->label || !setCtl[i]) /* not in the layout: keep the stored value */
                     continue;
                 if (f->kind == 3)
-                    *(int *)((char *)&G + f->off) = (SendMessageW(setCtl[i], BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    *(int *)((char *)n + f->off) = (SendMessageW(setCtl[i], BM_GETCHECK, 0, 0) == BST_CHECKED);
                 else if (!strcmp(f->key, "toolset"))
-                    G.toolset = ts_combo_get(setCtl[i]);
+                    n->toolset = ts_combo_get(setCtl[i]);
                 else if (!strcmp(f->key, "provider"))
                 {
                     int s = (int)SendMessageW(setCtl[i], CB_GETCURSEL, 0, 0);
-                    G.provider = s == 1 ? 1 : 0;
+                    n->provider = s == 1 ? 1 : 0;
                 }
                 else
                 {
                     char *t = get_text(setCtl[i]);
                     if (!strcmp(f->key, "sys"))
                         strip_cr(t);
-                    if (f->kind <= 1) /* the edit box holds the real text; \\ and \n escaping is only for the file */
-                        snprintf((char *)&G + f->off, f->size, "%s", t);
+                    if (f->kind <= 1) /* the edit box holds the real text; \\ and \n escaping is only for the file. Cut
+                                         at a character boundary: 4095 accented or CJK characters exceed the bytes */
+                        snprintf((char *)n + f->off, f->size, "%.*s", (int)tx_cut(t, strlen(t), f->size - 1), t);
                     else
-                        field_set(&G, f, t);
+                        field_set(n, f, t);
                     free(t);
                 }
             }
             {
                 char *nm = sysp_combo_name();
-                snprintf(G.sysname, sizeof G.sysname, "%s", nm);
+                snprintf(n->sysname, sizeof n->sysname, "%s", nm);
                 free(nm);
             }
-            path_clean(G.fsroot);
-            path_clean(G.kvdir);
-            path_clean(G.kbdir);
-            path_clean(G.url); /* pasted with blanks or quotes around it */
-            path_clean(G.model);
-            int keycut = key_clean(G.key); /* invisible characters copied with a key made every request fail */
-            if (G.provider == 1)
-                url_list_add(G.urls, sizeof G.urls, G.url); /* offered first next time */
+            path_clean(n->fsroot);
+            path_clean(n->kvdir);
+            path_clean(n->kbdir);
+            path_clean(n->url); /* pasted with blanks or quotes around it */
+            path_clean(n->model);
+            int keycut = key_clean(n->key); /* invisible characters copied with a key made every request fail */
+            if (n->provider == 1)
+                url_list_add(n->urls, sizeof n->urls, n->url); /* offered first next time */
             if (hUrlEdit)
             { /* the llama-server URL, also while an API is used */
                 char *t = get_text(hUrlEdit);
                 path_clean(t);
-                snprintf(G.llurl, sizeof G.llurl, "%s", t);
+                snprintf(n->llurl, sizeof n->llurl, "%s", t);
                 free(t);
             }
-            memcpy(G.keys, s_keys, sizeof G.keys);
-            keymap_set(G.keys, sizeof G.keys, G.url, G.key); /* the key of the URL in use (empty: removed) */
+            memcpy(n->keys, s_keys, sizeof n->keys);
+            keymap_set(n->keys, sizeof n->keys, n->url, n->key); /* the key of the URL in use (empty: removed) */
             SecureZeroMemory(s_keys, sizeof s_keys);
-            snprintf(G.tooloff, sizeof G.tooloff, "%s", s_tooloff);
-            snprintf(G.skillon, sizeof G.skillon, "%s", s_skillon);
+            snprintf(n->tooloff, sizeof n->tooloff, "%s", s_tooloff);
+            snprintf(n->skillon, sizeof n->skillon, "%s", s_skillon);
+            AcquireSRWLockExclusive(&g_conn_lk);
+            G = *n;
+            ReleaseSRWLockExclusive(&g_conn_lk);
+            SecureZeroMemory(n, sizeof *n);
+            free(n);
             cfg_save();
+            if (G.loop_max > lmax0 && g_loop_fail_left < 0)
+                g_loop_fail_conv = NULL; /* stopped at Max sessions: a higher limit lets the loop go on in that chat */
             tools_apply_settings();
             kb_settings_apply(); /* knowledge folder: index it now, or drop the index when it was switched off */
             if (strcmp(root0, G.fsroot) && g_mcp_started && !g_mcp_reload)

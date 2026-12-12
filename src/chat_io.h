@@ -111,6 +111,11 @@ static void conv_json(SB *s, Conv *c)
             sb_puts(s, ",\"llamacLoop\":1");
         if (m->mid)
             sb_puts(s, ",\"llamacMid\":1");
+        if (m->xnotes && *m->xnotes)
+        {
+            sb_puts(s, ",\"llamacLoopNotes\":");
+            sb_json(s, m->xnotes);
+        }
         if (m->remind && *m->remind)
         {
             sb_puts(s, ",\"llamacRemind\":");
@@ -158,6 +163,26 @@ static int role_from(const char *r)
     if (!strcmp(r, "tool"))
         return ROLE_TOOL;
     return ROLE_USER;
+}
+/* Import gives chats new ids: LlamaC Loop links between the imported chats follow them (old[i] = v[i]'s id in the
+   file); a link to a chat that was not imported is dropped - it would tie the copy to the original task's sessions. */
+static void conv_relink(Conv **v, const char **old, int n)
+{
+    for (int i = 0; i < n; i++)
+    {
+        char *l[2] = {v[i]->loop_prev, v[i]->loop_next};
+        for (int k = 0; k < 2; k++)
+        {
+            int f = -1;
+            for (int j = 0; l[k][0] && j < n && f < 0; j++)
+                if (old[j] && !strcmp(l[k], old[j]))
+                    f = j;
+            if (f >= 0)
+                snprintf(l[k], sizeof v[i]->loop_prev, "%s", v[f]->id);
+            else
+                l[k][0] = 0;
+        }
+    }
 }
 static Conv *conv_from_json(J *o, int newid)
 {
@@ -217,6 +242,8 @@ static Conv *conv_from_json(J *o, int newid)
             setstr(&nd->model, s);
         if ((s = j_str(j_get(e, "llamacRemind"))) != NULL && *s)
             setstr(&nd->remind, s);
+        if ((s = j_str(j_get(e, "llamacLoopNotes"))) != NULL && *s)
+            setstr(&nd->xnotes, s);
         nd->ts = (long long)j_num(j_get(e, "timestamp"), (double)nd->ts);
         nd->elided = (int)j_num(j_get(e, "llamacElided"), 0) == 2 ? 2 : j_num(j_get(e, "llamacElided"), 0) != 0;
         nd->loop = j_num(j_get(e, "llamacLoop"), 0) != 0;

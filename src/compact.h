@@ -167,13 +167,16 @@ static char *llm_stream(const char *body, volatile HINTERNET *hslot, volatile LO
     char tmp[8192], *out = NULL;
     long ntok = 0, nreason = 0, pn = 0, cn = 0;
     char fin[32] = "";
+    Conn cc; /* one copy of server, key and type for the whole request (Settings may change meanwhile) */
     err[0] = 0;
-    if (!url_parse(G.url, ep_chat(&G), &u))
+    conn_get(&cc);
+    if (!url_parse(cc.url, conn_ep_chat(&cc), &u))
     {
         snprintf(err, es, "invalid server URL");
+        conn_wipe(&cc);
         return NULL;
     }
-    ses = WinHttpOpen(L"llamac/1.0", http_access(cfg_compat(&G)), NULL, NULL, 0);
+    ses = WinHttpOpen(L"llamac/1.0", http_access(cc.compat), NULL, NULL, 0);
     if (ses)
     {
         WinHttpSetTimeouts(ses, 5000, 5000, 30000, 900000); /* a slow model can think for minutes before the first summary token */
@@ -183,13 +186,13 @@ static char *llm_stream(const char *body, volatile HINTERNET *hslot, volatile LO
         req = WinHttpOpenRequest(con, L"POST", u.path, NULL, NULL, NULL, u.secure ? WINHTTP_FLAG_SECURE : 0);
     if (!req)
     {
-        snprintf(err, es, "cannot connect to %s", G.url);
+        snprintf(err, es, "cannot connect to %s", cc.url);
         goto done;
     }
     InterlockedExchangePointer((PVOID volatile *)hslot, req);
     if (*cancel)
         goto done;
-    hd = auth_headers(G.key, 1);
+    hd = auth_headers(cc.key, 1);
     if (!WinHttpSendRequest(req, hd, (DWORD)-1, (LPVOID)body, blen, blen, 0) || !WinHttpReceiveResponse(req, NULL))
     {
         if (!*cancel)
@@ -198,7 +201,7 @@ static char *llm_stream(const char *body, volatile HINTERNET *hslot, volatile LO
             if (e == ERROR_WINHTTP_TIMEOUT)
                 snprintf(err, es, "no reply in time (timeout)");
             else
-                snprintf(err, es, "cannot connect to %s: %s (error %lu)", G.url, *winhttp_err(e) ? winhttp_err(e) : "network error", (unsigned long)e);
+                snprintf(err, es, "cannot connect to %s: %s (error %lu)", cc.url, *winhttp_err(e) ? winhttp_err(e) : "network error", (unsigned long)e);
         }
         goto done;
     }
@@ -286,6 +289,7 @@ done:
         WinHttpCloseHandle(con);
     if (ses)
         WinHttpCloseHandle(ses);
+    conn_wipe(&cc);
     free(hd);
     free(buf.p);
     if (*cancel)

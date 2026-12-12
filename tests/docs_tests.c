@@ -82,6 +82,15 @@ static char *doc(const char *name)
 }
 #define HAS(t, s) ((t) && strstr((t), (s)) != NULL)
 
+/* xml_text: numeric entities. "&#0;" must not put a NUL into the text (every reader would stop there) */
+static void t_entities(void)
+{
+    SB o = {0};
+    const char *x = "a&#0;b&#x0;c&#65;&#x42;&#xD800;&#1114112;&amp;d";
+    xml_text(&o, x, strlen(x));
+    CHECK(o.n == strlen(sbs(&o)) && !strcmp(sbs(&o), "abcAB&d"));
+    free(o.p);
+}
 int main(int argc, char **argv)
 {
     char *t;
@@ -92,6 +101,7 @@ int main(int argc, char **argv)
     }
     g_dir = argv[1];
     verbose = argc > 2;
+    t_entities();
     t_zlib("text9");
     t_zlib("text1");
     t_zlib("stored");

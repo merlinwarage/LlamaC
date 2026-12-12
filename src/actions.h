@@ -3,6 +3,28 @@
 #define LLAMAC_ACTIONS_H
 
 static void sys_extra_refresh(void); /* skills.h: root folder note + AGENTS.md for the system message, before each request */
+/* LlamaC Loop: the full saved notes of the chat being generated (its handoff node's xnotes), for read_note on the tool
+   threads; set on the UI thread before each request */
+static SRWLOCK g_loop_arch_lk = SRWLOCK_INIT;
+static char *g_loop_arch;
+static void loop_arch_set(Conv *c)
+{
+    int *p, n = conv_path(c, &p);
+    const char *x = (n > 0 && c->n[p[0]].role == ROLE_SYS && c->n[p[0]].loop) ? c->n[p[0]].xnotes : NULL;
+    AcquireSRWLockExclusive(&g_loop_arch_lk);
+    if (!x || !*x)
+    {
+        free(g_loop_arch);
+        g_loop_arch = NULL;
+    }
+    else if (!g_loop_arch || strcmp(g_loop_arch, x))
+    {
+        free(g_loop_arch);
+        g_loop_arch = xstrdup(x);
+    }
+    ReleaseSRWLockExclusive(&g_loop_arch_lk);
+    free(p);
+}
 
 /* ---------- working animation (main timer 6) ----------
    While the model works (generating, tools, compression) the status line shows the Thinking header's animation: a
@@ -616,6 +638,7 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     g_req_lim = lim;
     g_cpt = ms_cpt();
     sys_extra_refresh();
+    loop_arch_set(cur);
     g_req_notools = g_loop_phase == 1; /* LlamaC Loop handoff notes: tool_choice "none" */
     j->body = build_request(cur, &G);
     g_req_notools = 0;
@@ -658,6 +681,14 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     HANDLE h = CreateThread(NULL, 0, worker, j, 0, NULL);
     if (h)
         CloseHandle(h);
+    else
+    { /* the worker's own failure path: error, then done (removes the empty reply, ends busy) */
+        post_msg(3, "Could not start the request thread (out of memory?)");
+        post_msg(4, "");
+        free(j->body);
+        SecureZeroMemory(j->key, sizeof j->key);
+        free(j);
+    }
 }
 static void start_gen_ex(int parent, int cont) { start_gen_px(parent, cont, NULL); }
 static void start_gen(int parent) { start_gen_ex(parent, 0); }
@@ -905,6 +936,7 @@ static void act_nav(int dir)
     }
     set_status("No branches yet (edit a message or regenerate to create one)");
 }
+static void clip_put(const char *utf8, const char *okmsg);
 static void act_copy(void)
 {
     if (!cur)
@@ -912,21 +944,7 @@ static void act_copy(void)
     for (int i = cur->leaf; i >= 0 && cur->n[i].role != ROLE_ROOT; i = cur->n[i].parent)
         if (cur->n[i].role == ROLE_ASSIST)
         {
-            wchar_t *w = w_from(cur->n[i].content);
-            size_t sz = (wcslen(w) + 1) * 2;
-            HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sz);
-            if (g && OpenClipboard(hMain))
-            {
-                memcpy(GlobalLock(g), w, sz);
-                GlobalUnlock(g);
-                EmptyClipboard();
-                SetClipboardData(CF_UNICODETEXT, g);
-                CloseClipboard();
-                set_status("Copied last response");
-            }
-            else if (g)
-                GlobalFree(g);
-            free(w);
+            clip_put(cur->n[i].content ? cur->n[i].content : "", "Copied last response"); /* CRLF line breaks, like every other copy */
             return;
         }
 }
@@ -1289,32 +1307,35 @@ static void act_import(void)
         return;
     }
     J *r = json_parse((char *)b);
-    int added = 0;
+    int added = 0, n = 0;
     if (r)
-    {
-        if (r->t == J_ARR)
+    { /* all chats first: their Loop links are remapped to the new ids before they join the list */
+        int cnt = 0;
+        for (J *e = r->t == J_ARR ? r->child : r; e; e = r->t == J_ARR ? e->next : NULL)
+            cnt++;
+        Conv **v = (Conv **)calloc((size_t)cnt + 1, sizeof(Conv *));
+        const char **old = (const char **)calloc((size_t)cnt + 1, sizeof(char *));
+        for (J *e = r->t == J_ARR ? r->child : r; v && old && e; e = r->t == J_ARR ? e->next : NULL)
         {
-            for (J *e = r->child; e; e = e->next)
-            {
-                Conv *c = conv_from_json(e, 1);
-                if (c)
-                {
-                    convs_add(c);
-                    cur = c;
-                    added++;
-                }
-            }
-        }
-        else
-        {
-            Conv *c = conv_from_json(r, 1);
+            Conv *c = conv_from_json(e, 1);
             if (c)
             {
-                convs_add(c);
-                cur = c;
+                old[n] = j_str(j_get(j_get(e, "conv"), "id"));
+                v[n++] = c;
+            }
+        }
+        if (v && old)
+        {
+            conv_relink(v, old, n);
+            for (int i = 0; i < n; i++)
+            {
+                convs_add(v[i]);
+                cur = v[i];
                 added++;
             }
         }
+        free(v);
+        free((void *)old);
     }
     j_free(r);
     free(b);

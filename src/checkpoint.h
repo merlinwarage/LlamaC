@@ -204,7 +204,7 @@ static int cp_restore(const char *conv_id, char **ids, int nids, int *done)
             par[MAX_PATH - 1] = 0;
             {
                 wchar_t *sl = wcsrchr(par, L'\\');
-                if (sl)
+                if (sl && sl > par + 2) /* a file in a drive root ("C:\\a.txt") has no folders to create */
                 {
                     *sl = 0;
                     for (wchar_t *q = par + 3; *q; q++) /* create missing parents */

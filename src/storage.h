@@ -221,6 +221,9 @@ static void load_fail_show(void)
     free(w);
     free(m.p);
     free(d);
+    free(g_load_fail.p);
+    memset(&g_load_fail, 0, sizeof g_load_fail);
+    g_load_nfail = 0;
 }
 static int save_one(Conv *c)
 {
@@ -343,8 +346,8 @@ static void load_all(void)
     if (migrate_key)
         cfg_save();
 
-    chats_dir(pat);
-    wcscat(pat, L"\\*.json");
+    _snwprintf(pat, MAX_PATH, L"%ls\\chats\\*.json", dataDir); /* bounded: a long data folder could overrun with wcscat */
+    pat[MAX_PATH - 1] = 0;
     {
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW(pat, &fd);

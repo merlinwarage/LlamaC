@@ -67,12 +67,22 @@ static const char *LOOP_HANDOFF =
     "call any tools now. Write "
     "handoff notes for your successor with exactly these sections:\n"
     "## Status\nWhat is finished and what is in progress - exactly where you stopped, including half-done edits.\n"
+    "## Next steps\nThe very next action first, concretely (file, function, command).\n"
+    "## Decisions\nOne line each, the rule with its reason: \"do not X because Y\", \"use only X because Y\"; approaches that "
+    "failed with how they failed. Keep the earlier sessions' decisions that still hold.\n"
     "## Already used\nWhat the finished work contains that later steps must stay consistent with or must not repeat: names, "
     "values, choices, interfaces (list them all, briefly).\n"
-    "## Findings\nFacts learned that are not obvious from the files: causes, how things work, results of builds and tests, exact error messages.\n"
-    "## Decisions\nChoices made and why; approaches that failed and must not be repeated.\n"
-    "## Next steps\nThe very next action first, concretely (file, function, command).\n"
-    "Be exact with paths, names and numbers. Dense bullet points, at most %d words. Do not repeat the user's request.";
+    "## Findings\nFacts learned that are not obvious from the files: causes, how things work, results of builds and tests, exact error messages. "
+    "Tag each: [VERIFIED: how - command, test or what you saw], [UNCHECKED] or [HYPOTHESIS]. Never state a guess as a fact; "
+    "keep a tag from the previous notes unless you checked it this session.\n"
+    "Be exact with paths, names and numbers; keep every not, only, before, unless and because. Dense bullet points, at most "
+    "%d words. Do not repeat the user's request, nor what your saved notes, the checklist, the files touched or the commands "
+    "already say: refer to a saved note in a few words instead.";
+/* tags and rule+reason (2026-12-12): the model-written sections are rewritten every session, so a guess could become a
+   fact ("might be a race" -> "race") and a rule could lose the reason that keeps it from being broken later.
+   Order: the short, most used sections first - an over-long reply is cut at the end (LOOP_MAX_NOTES; never seen in a
+   13-session chat, the word limit keeps it well under). No repeats of the carried sections: they come word for word
+   anyway, a paraphrase only costs tokens and can drift from them. */
 /* measured: "re-read the files you will change" made every session start with a 400-line read of the source file, and
    a model that then read on had no room left to write - sessions saved nothing. Hence: check cheaply. */
 static const char *LOOP_CONTINUE =
@@ -118,15 +128,13 @@ static void loop_free(LoopState *st)
     free(st->notes.p);
     memset(st, 0, sizeof *st);
 }
-/* one save_note entry (replace = the model condensed all earlier notes into this one) */
-static void loop_note(LoopState *st, const char *t, int replace)
+/* one save_note entry. Notes are only ever appended: there was a replace=true ("condense all earlier notes into this
+   one"), dropped 2026-12-12 - older notes are shown by their first line only, so a model condensing them wiped text it
+   had not seen, and the archive (xnotes) with it. The headline view bounds the size instead. An old call with
+   replace in a chat is read as a plain note. */
+static void loop_note(LoopState *st, const char *t)
 {
     const char *s = t;
-    if (replace)
-    {
-        st->notes.n = 0;
-        st->nnotes = 0;
-    }
     while (*s == ' ' || *s == '\r' || *s == '\n' || *s == '\t')
         s++;
     if (!*s)
@@ -151,6 +159,76 @@ static void loop_note(LoopState *st, const char *t, int replace)
         st->notes.n--;
     sb_putc(&st->notes, '\n');
     st->nnotes++;
+}
+/* saved notes in the format above: the number of entries, and entry k (1-based) with its "- " and indents */
+static int loop_note_count(const char *a)
+{
+    int n = 0;
+    for (const char *s = a; s && *s;)
+    {
+        n += s[0] == '-' && s[1] == ' ';
+        s = strchr(s, '\n');
+        if (s)
+            s++;
+    }
+    return n;
+}
+static int loop_note_span(const char *a, int k, const char **b, size_t *len)
+{
+    int i = 0;
+    for (const char *s = a; s && *s;)
+    {
+        if (s[0] == '-' && s[1] == ' ')
+        {
+            const char *e = s;
+            for (;;)
+            { /* the entry ends before the next line that is not indented */
+                e = strchr(e, '\n');
+                if (!e)
+                {
+                    e = s + strlen(s);
+                    break;
+                }
+                e++;
+                if (!(e[0] == ' ' && e[1] == ' '))
+                    break;
+            }
+            if (++i == k)
+            {
+                *b = s;
+                *len = (size_t)(e - s);
+                return 1;
+            }
+            s = e;
+            continue;
+        }
+        s = strchr(s, '\n');
+        if (s)
+            s++;
+    }
+    return 0;
+}
+/* entry k as the model wrote it (without "- " and the indents); NULL = no such entry */
+static char *loop_note_text(const char *a, int k)
+{
+    const char *b;
+    size_t n;
+    SB o = {0};
+    if (!loop_note_span(a, k, &b, &n))
+        return NULL;
+    for (size_t i = 2; i < n; i++)
+    {
+        if (b[i] == '\n' && i + 2 < n && b[i + 1] == ' ' && b[i + 2] == ' ')
+        {
+            sb_putc(&o, '\n');
+            i += 2;
+            continue;
+        }
+        if (b[i] == '\n' && i + 1 == n)
+            break;
+        sb_putc(&o, b[i]);
+    }
+    return o.p ? o.p : xstrdup("");
 }
 /* one line, at most `cap` bytes (UTF-8 safe), control characters as spaces */
 static char *loop_line(const char *s, size_t n, size_t cap)
@@ -320,9 +398,8 @@ static void loop_call(LoopState *st, const char *name, J *args)
     if (!strcmp(name, "save_note"))
     {
         const char *t = j_str(j_get(args, "text"));
-        J *r = j_get(args, "replace");
         if (t)
-            loop_note(st, t, r && (r->t == J_BOOL || r->t == J_NUM) && r->num != 0);
+            loop_note(st, t);
     }
     else if (!strcmp(name, "copy_lines"))
     {
@@ -398,8 +475,8 @@ static const char *loop_sec(const char *doc, const char *head, size_t *len)
     *len = (size_t)(e - b);
     return b;
 }
-/* the plan, files, commands and saved notes of an earlier handoff note or exact record (doc) */
-static void loop_carry_lists(LoopState *st, const char *doc)
+/* the plan, files, commands and (saved != 0) saved notes of an earlier handoff note or exact record (doc) */
+static void loop_carry_lists(LoopState *st, const char *doc, int saved)
 {
     size_t n;
     const char *s = loop_sec(doc, LOOP_H_PLAN, &n), *e = s + n;
@@ -463,7 +540,7 @@ static void loop_carry_lists(LoopState *st, const char *doc)
         s += L + 1;
     }
     s = loop_sec(doc, LOOP_H_SAVED, &n);
-    e = s + n;
+    e = saved ? s + n : s;
     while (s < e)
     { /* entries as written: "- " starts one, "  " continues it; "(...)" lines are remarks */
         const char *nl = memchr(s, '\n', (size_t)(e - s));
@@ -480,7 +557,13 @@ static void loop_carry_lists(LoopState *st, const char *doc)
 /* everything carried by an earlier handoff note: its lists and the user's messages (reasoning) */
 static void loop_carry(LoopState *st, const Node *sys)
 {
-    loop_carry_lists(st, sys->content);
+    int full = sys->xnotes && *sys->xnotes; /* the full saved notes: the note shows older ones by their first line */
+    loop_carry_lists(st, sys->content, !full);
+    if (full)
+    {
+        sb_puts(&st->notes, sys->xnotes);
+        st->nnotes = loop_note_count(sys->xnotes);
+    }
     if (sys->reasoning[0])
     {
         sb_puts(&st->users, sys->reasoning);
@@ -520,7 +603,7 @@ static void loop_scan_range(Conv *c, const int *p, int k, LoopState *st)
         { /* a compression summary: its exact record (compact.h), and the earlier prompt(s) in `reasoning` */
             const char *rec = strstr(m->content, LOOP_H_RECORD);
             if (rec)
-                loop_carry_lists(st, rec);
+                loop_carry_lists(st, rec, 1);
             if (m->reasoning[0])
             {
                 if (!strstr(m->reasoning, "### Message "))
@@ -669,7 +752,8 @@ static size_t loop_unsaved_bytes(Conv *c)
             break;
         if (m->role == ROLE_TOOL)
         {
-            run += strlen(m->content);
+            if (!m->tname || strcmp(m->tname, "read_note")) /* a saved note read back is saved already */
+                run += strlen(m->content);
             continue;
         }
         if (m->role == ROLE_ASSIST && m->tcalls && *m->tcalls)
@@ -780,8 +864,11 @@ static void loop_clip(SB *o, const char *s, size_t cap)
     sb_puts(o, s + t);
 }
 /* the handoff note of session `part` (content of the new ROLE_SYS node) and the user's messages (its reasoning).
-   notes_cap: most bytes of saved notes (the oldest go first above it; the model is told to condense them) */
-static void loop_doc(LoopState *st, const char *notes, int part, SB *doc, SB *users, size_t notes_cap)
+   full_cap: bytes of saved notes shown in full, newest first (the newest always); older notes are shown by their
+   first line and a number, and read_note returns their full text (the caller keeps all of them in Node.xnotes).
+   Measured 2026-12-12 on a user's 13-session task: saved notes grew from 6.8 to 23.5 KB (two thirds of a 36 KB
+   note, under 10% repeated), and the sessions' tool rounds fell from 26-29 to 16-23. */
+static void loop_doc(LoopState *st, const char *notes, int part, SB *doc, SB *users, size_t full_cap)
 {
     size_t L;
     sb_printf(doc, "# LlamaC Loop - session %d\nThis is a long task that runs in several sessions; each session starts with an "
@@ -819,24 +906,51 @@ static void loop_doc(LoopState *st, const char *notes, int part, SB *doc, SB *us
             sb_printf(doc, "- %s\n", st->cmds[i]);
     }
     {
-        const char *ns = sbs(&st->notes);
-        size_t nl = st->notes.n;
-        int dropped = 0;
+        const char *ns = sbs(&st->notes), *b;
+        int nn = loop_note_count(ns), full = nn + 1, hfrom = 1;
+        size_t len, used = 0, hsum = 0;
         sb_puts(doc, "\n" LOOP_H_SAVED " (save_note, word for word, oldest first)\n");
-        while (nl > notes_cap)
-        { /* drop whole entries from the start */
-            const char *q = strstr(ns + 1, "\n- ");
-            if (!q)
-                break;
-            nl -= (size_t)(q + 1 - ns);
-            ns = q + 1;
-            dropped++;
-        }
-        if (dropped)
-            sb_printf(doc, "(%d older notes were left out for space: condense the rest with save_note replace=true)\n", dropped);
-        if (!nl)
+        if (!nn)
             sb_puts(doc, "(none)\n");
-        sb_add(doc, ns, nl);
+        for (int k = nn; k >= 1 && loop_note_span(ns, k, &b, &len); k--)
+        { /* in full: the newest, then older ones while they fit */
+            if (k < nn && used + len > full_cap)
+                break;
+            used += len;
+            full = k;
+        }
+        if (full > 1)
+        { /* the older ones by their first line; when those lines are many, the oldest by number only */
+            for (int k = full - 1; k >= 1 && loop_note_span(ns, k, &b, &len); k--)
+            {
+                hsum += 180;
+                if (hsum > full_cap / 2 + 360)
+                {
+                    hfrom = k + 1;
+                    break;
+                }
+            }
+            sb_puts(doc, "(Older notes are shown by their first line only: read_note with a note's number gives its full text.)\n");
+            if (hfrom > 1)
+                sb_printf(doc, "- [1-%d] older notes: read_note with their numbers\n", hfrom - 1);
+            for (int k = hfrom; k < full && loop_note_span(ns, k, &b, &len); k++)
+            {
+                const char *t = b + 2, *e = memchr(t, '\n', len - 2);
+                size_t L = e ? (size_t)(e - t) : len - 2, c = tx_cut(t, L, 140);
+                sb_printf(doc, "- [%d] ", k);
+                sb_add(doc, t, c);
+                if (c < L || (e && (size_t)(e - b) + 1 < len))
+                    sb_printf(doc, " ... (%u bytes: read_note %d)", (unsigned)len, k);
+                sb_putc(doc, '\n');
+            }
+        }
+        for (int k = full; k <= nn && loop_note_span(ns, k, &b, &len); k++)
+        {
+            sb_printf(doc, "- [%d] ", k);
+            sb_add(doc, b + 2, len - 2);
+            if (len < 3 || b[len - 1] != '\n')
+                sb_putc(doc, '\n');
+        }
     }
     sb_printf(doc, "\n" LOOP_H_NOTES " from session %d\n", part - 1);
     {

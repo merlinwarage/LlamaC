@@ -745,7 +745,8 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
             if (turn_start(&c->n[p[i]])) /* a message sent between tool rounds or by the Loop: the turn goes on */
                 lastt = i;
         }
-    if (g->remind[0] && lastu >= 0 && !c->n[p[lastu]].remind)
+    if (g->remind[0] && lastu >= 0 && !c->n[p[lastu]].remind && !g_req_tail_user) /* not in the summary request: it
+                                                                                  repeats the last request as sent */
     { /* at the end of the latest message, where small models follow instructions best. Stored with the message
          (Node.remind) and sent with it from then on: dropping it from the previous message when the next one comes
          changed the prompt there, so the server processed everything after it again */
@@ -922,19 +923,68 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
    to leave the tools out: a smaller request, so fitting released its stubs and clips). Nothing lasting changes:
    fitting's remembered decisions (Node.fitm / fitcap, Conv.fit_thin) and the request counters are put back, so the
    next real request is fitted as if the button had not been pressed and the server's cached prefix still matches. */
+/* what building a request changes in the chat and the request counters: the fitting plan (Node.fitm / fitcap,
+   Conv.fit_thin), the counters g_req_fit_* / g_req_chars / g_req_media, and a reminder stamped on the latest user
+   message. A request that is not the next real one (the Template preview, the in-chat summary) puts them back:
+   otherwise the next real request starts from a plan made for another prompt and an older message keeps a reminder
+   it was never sent with - both change the prompt the server has cached. */
+typedef struct
+{
+    int thin, fe, fc, fd, dirty, cnt;
+    size_t rc, rm;
+    int *fm;
+    size_t *fcap;
+    unsigned char *norem;
+} ReqKeep;
+static void req_keep(Conv *c, ReqKeep *k)
+{
+    k->thin = c->fit_thin;
+    k->fe = g_req_fit_elided;
+    k->fc = g_req_fit_clipped;
+    k->fd = g_req_fit_dropped;
+    k->rc = g_req_chars;
+    k->rm = g_req_media;
+    k->dirty = c->dirty;
+    k->cnt = c->cnt;
+    k->fm = (int *)malloc(((size_t)c->cnt + 1) * sizeof(int));
+    k->fcap = (size_t *)malloc(((size_t)c->cnt + 1) * sizeof(size_t));
+    k->norem = (unsigned char *)malloc((size_t)c->cnt + 1);
+    for (int i = 0; k->fm && k->fcap && k->norem && i < c->cnt; i++)
+    {
+        k->fm[i] = c->n[i].fitm;
+        k->fcap[i] = c->n[i].fitcap;
+        k->norem[i] = c->n[i].remind == NULL;
+    }
+}
+static void req_unkeep(Conv *c, ReqKeep *k)
+{
+    for (int i = 0; k->fm && k->fcap && k->norem && i < k->cnt && i < c->cnt; i++)
+    {
+        c->n[i].fitm = k->fm[i];
+        c->n[i].fitcap = k->fcap[i];
+        if (k->norem[i] && c->n[i].remind)
+        {
+            free(c->n[i].remind);
+            c->n[i].remind = NULL;
+        }
+    }
+    free(k->fm);
+    free(k->fcap);
+    free(k->norem);
+    c->fit_thin = k->thin;
+    c->dirty = k->dirty;
+    g_req_fit_elided = k->fe;
+    g_req_fit_clipped = k->fc;
+    g_req_fit_dropped = k->fd;
+    g_req_chars = k->rc;
+    g_req_media = k->rm;
+}
 static char *build_template_body(Conv *c, const Cfg *g)
 {
     SB s = {0};
     char *tl = tools_schema_build();
-    int thin = c->fit_thin, fe = g_req_fit_elided, fc = g_req_fit_clipped, fd = g_req_fit_dropped;
-    size_t rc = g_req_chars, rm = g_req_media;
-    int *fm = (int *)malloc(((size_t)c->cnt + 1) * sizeof(int));
-    size_t *fcap = (size_t *)malloc(((size_t)c->cnt + 1) * sizeof(size_t));
-    for (int i = 0; fm && fcap && i < c->cnt; i++)
-    {
-        fm[i] = c->n[i].fitm;
-        fcap[i] = c->n[i].fitcap;
-    }
+    ReqKeep k;
+    req_keep(c, &k);
     sb_putc(&s, '{');
     build_messages(&s, c, g, tl ? strlen(tl) : 0);
     if (tl)
@@ -944,19 +994,7 @@ static char *build_template_body(Conv *c, const Cfg *g)
         free(tl);
     }
     sb_putc(&s, '}');
-    for (int i = 0; fm && fcap && i < c->cnt; i++)
-    {
-        c->n[i].fitm = fm[i];
-        c->n[i].fitcap = fcap[i];
-    }
-    free(fm);
-    free(fcap);
-    c->fit_thin = thin;
-    g_req_fit_elided = fe;
-    g_req_fit_clipped = fc;
-    g_req_fit_dropped = fd;
-    g_req_chars = rc;
-    g_req_media = rm;
+    req_unkeep(c, &k);
     return s.p;
 }
 /* model, sampling overrides, reasoning format, thinking / effort, stop strings and the custom JSON: the part of a
@@ -1032,12 +1070,17 @@ static void put_gen_params(SB *s, const Cfg *g)
     }
     if (g->stop[0])
     {
-        char tmp[256];
-        strcpy(tmp, g->stop);
+        char tmp[sizeof g->stop];
         int any = 0;
+        snprintf(tmp, sizeof tmp, "%s", g->stop);
         sb_puts(s, ",\"stop\":[");
-        for (char *t = strtok(tmp, "|"); t; t = strtok(NULL, "|"))
-        {
+        for (char *t = tmp, *e; t; t = e)
+        { /* not strtok: the research sub-agent builds its request on a tool thread */
+            e = strchr(t, '|');
+            if (e)
+                *e++ = 0;
+            if (!*t)
+                continue;
             if (any)
                 sb_putc(s, ',');
             sb_json(s, t);
@@ -1122,13 +1165,20 @@ static char *build_summary_request(Conv *c, const Cfg *g, const char *instr, int
     snprintf(gp->maxtok, sizeof gp->maxtok, "%d", max_tokens);
     if (rbud > 0)
         snprintf(gp->rbud, sizeof gp->rbud, "%d", rbud);
+    else
+        gp->rbud[0] = 0; /* 0 = no limit, as the transcript summary (compact.h): not the main chat's budget */
     gp->logprobs = 0;
     while (c->leaf >= 0 && c->n[c->leaf].role == ROLE_USER && c->n[c->leaf].parent >= 0 && c->n[c->leaf].parent != c->root)
         c->leaf = c->n[c->leaf].parent;
     g_req_tail_user = instr;
     g_req_notools = 1;
     elide_pending(c, -1); /* stubs not sent yet: the cache holds those results in full */
-    b = build_request_x(c, g, gp);
+    {
+        ReqKeep k;
+        req_keep(c, &k);
+        b = build_request_x(c, g, gp);
+        req_unkeep(c, &k);
+    }
     elide_pending(c, 1);
     g_req_notools = 0;
     g_req_tail_user = NULL;

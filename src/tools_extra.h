@@ -165,13 +165,49 @@ static char *plan_call(J *a)
 static char *note_call(J *a)
 {
     const char *t = j_str(j_get(a, "text"));
-    J *r = j_get(a, "replace");
     char m[200];
     if (!t || !*t)
         return xstrdup("Error: 'text' is required");
-    snprintf(m, sizeof m, "%s (%llu characters). It is carried word for word into every later session of this task.",
-             r && r->num != 0 ? "All earlier notes replaced by this one" : "Note saved", (unsigned long long)strlen(t));
+    snprintf(m, sizeof m, "Note saved (%llu characters). It is carried word for word into every later session of this task.",
+             (unsigned long long)strlen(t));
     return xstrdup(m);
+}
+
+/* ---------- read_note (LlamaC Loop only): the full text of saved notes of earlier sessions ----------
+   The handoff note shows older saved notes by their first line (loop.h loop_doc); their full text is in the session's
+   handoff node (Node.xnotes), published for the tool threads as g_loop_arch (actions.h loop_arch_set). */
+static char *read_note_call(J *a)
+{
+    J *nv = j_get(a, "n");
+    int ks[16], nk = 0, tot;
+    SB o = {0};
+    if (nv && nv->t == J_ARR)
+    {
+        for (J *x = nv->child; x && nk < 16; x = x->next)
+            ks[nk++] = x->t == J_STR && x->str ? atoi(x->str) : (int)j_num(x, 0);
+    }
+    else if (nv)
+        ks[nk++] = nv->t == J_STR && nv->str ? atoi(nv->str) : (int)j_num(nv, 0);
+    if (!nk)
+        return xstrdup("Error: 'n' is required: the numbers of the notes, as in \"- [3]\" in the Saved notes section");
+    AcquireSRWLockShared(&g_loop_arch_lk);
+    tot = g_loop_arch ? loop_note_count(g_loop_arch) : 0;
+    for (int i = 0; i < nk; i++)
+    {
+        char *t = ks[i] >= 1 && ks[i] <= tot ? loop_note_text(g_loop_arch, ks[i]) : NULL;
+        if (o.n)
+            sb_puts(&o, "\n\n");
+        if (t)
+            sb_printf(&o, "Note %d:\n%s", ks[i], t);
+        else if (!tot)
+            sb_printf(&o, "Note %d: there are no saved notes from earlier sessions.", ks[i]);
+        else
+            sb_printf(&o, "Note %d: not one of the notes from earlier sessions (1-%d). A note saved in this session is in your own "
+                          "save_note call above.", ks[i], tot);
+        free(t);
+    }
+    ReleaseSRWLockShared(&g_loop_arch_lk);
+    return o.p;
 }
 
 /* ---------- ask_user: a question with optional choices, answered in a dialog ----------
@@ -385,8 +421,14 @@ static void extra_register(void)
     if (G.loop)
         tool_add("save_note", "Save a finding, result, source or conclusion for the later sessions of this long task: it is carried into every later "
                               "session word for word (this conversation is not). Save each result as soon as you have it - what you have only read is "
-                              "lost when the context fills up. replace=true replaces all earlier notes with this one (to condense them when they grow long).",
-                 "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"replace\":{\"type\":\"boolean\"}},\"required\":[\"text\"]}", 0, 0, "save_note", 1, 0);
+                              "lost when the context fills up. Also save rules that must hold and approaches that failed, each with its reason. Make the "
+                              "first line the finding or rule itself, short and with its file or source - not a heading like \"Findings\": later "
+                              "sessions may see only that line and fetch the rest with read_note.",
+                 "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}", 0, 0, "save_note", 1, 0);
+    if (G.loop)
+        tool_add("read_note", "The full text of saved notes from earlier sessions of this long task. The Saved notes section of the "
+                              "handoff note shows older notes by their first line only (\"- [3] ...\"): give their numbers.",
+                 "{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"},\"description\":\"note numbers, e.g. [3] or [1, 4]\"}},\"required\":[\"n\"]}", 0, 0, "read_note", 1, 0);
     if (G.shot)
         tool_add("screenshot", "Take a screenshot of the screen or of one window (by title) to see it. Asks the user every time.",
                  "{\"type\":\"object\",\"properties\":{\"window\":{\"type\":\"string\",\"description\":\"Part of the window title; empty = the whole primary screen\"},\"max_width\":{\"type\":\"integer\",\"description\":\"Default 1280\"}}}", 0, 0, "screenshot", 0, 0);

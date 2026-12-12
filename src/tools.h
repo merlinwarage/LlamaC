@@ -24,7 +24,8 @@ static char *skill_call(J *args);                                /* skills.h */
 static void skills_register(void);                               /* skills.h */
 static char *sysinfo_call(void);                                 /* tools_extra.h */
 static char *plan_call(J *a);
-static char *note_call(J *a); /* tools_extra.h: save_note (LlamaC Loop) */
+static char *note_call(J *a);      /* tools_extra.h: save_note (LlamaC Loop) */
+static char *read_note_call(J *a); /* tools_extra.h: read_note (LlamaC Loop) */
 static char *ask_call(J *a);
 static char *shot_call(J *a);
 static void extra_register(void);
@@ -194,7 +195,7 @@ static int toolset_allows(int set, const Tool *t) /* the tool set alone, ignorin
         return 1;
     if (!strcmp(n, "mcp_tools") || !strcmp(n, "mcp_call")) /* MCP servers loaded on demand: in every set, like MCP tools */
         return 1;
-    if (G.loop && (!strcmp(n, "update_plan") || !strcmp(n, "save_note"))) /* LlamaC Loop: checklist + notes */
+    if (G.loop && (!strcmp(n, "update_plan") || !strcmp(n, "save_note") || !strcmp(n, "read_note"))) /* LlamaC Loop: checklist + notes */
         return 1;
     if (G.loop && set == 3 && (!strcmp(n, "copy_lines") || !strcmp(n, "compare_lines"))) /* the loop's long file tasks */
         return 1;
@@ -616,6 +617,8 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
         res = plan_call(a);
     else if (t.kind == 0 && !strcmp(t.rname, "save_note"))
         res = note_call(a);
+    else if (t.kind == 0 && !strcmp(t.rname, "read_note"))
+        res = read_note_call(a);
     else if (t.kind == 0 && !strcmp(t.rname, "ask_user"))
         res = ask_call(a);
     else if (t.kind == 0 && !strcmp(t.rname, "screenshot"))
@@ -655,6 +658,8 @@ static int tool_text_calls(Node *n)
     if (!k)
         return 0;
     arr = json_parse(calls);
+    if (!arr || arr->t != J_ARR || !arr->child)
+        ok = 0;
     tl_enter();
     for (J *c = arr ? arr->child : NULL; c; c = c->next)
     {
@@ -676,13 +681,24 @@ static int tool_text_calls(Node *n)
     ms_note(MS_TEXTCALL);
     return k;
 }
+/* the registered name a call's name resolves to, as tool_execute runs it ("Write_File", "functions.edit_file" ->
+   edit_file); else the name as sent. The runner's checks (read-only batch, verify after a change, result cap) must
+   use it: with the raw name a rescued write_file call was run but not verified. */
+static void tool_canon(const char *name, char *out, size_t n)
+{
+    int i;
+    tl_enter();
+    i = tool_index_locked(name);
+    snprintf(out, n, "%s", i >= 0 ? g_tools[i].name : name);
+    tl_leave();
+}
 static int tool_is_ro(const char *name)
 {
-    int ro = 0;
+    int ro = 0, i;
     tl_enter();
-    for (int i = 0; i < g_ntools; i++)
-        if (!strcmp(g_tools[i].name, name))
-            ro = g_tools[i].kind == 0 && g_tools[i].ro;
+    i = tool_index_locked(name);
+    if (i >= 0)
+        ro = g_tools[i].kind == 0 && g_tools[i].ro;
     tl_leave();
     return ro;
 }
@@ -736,15 +752,16 @@ static DWORD WINAPI tool_runner(LPVOID arg)
 {
     TRun *r = (TRun *)arg;
     J *arr = json_parse(r->calls);
-    int n = 0, allro = 1, lastw = -1;
+    int n = 0, allro = 1, lastw = -1, vdone = -1;
     const char **ids, **nms, **ars;
-    char **res;
+    char **res, (*cn)[128];
     for (J *c = arr ? arr->child : NULL; c; c = c->next)
         n++;
     ids = (const char **)calloc((size_t)n + 1, sizeof(char *));
     nms = (const char **)calloc((size_t)n + 1, sizeof(char *));
     ars = (const char **)calloc((size_t)n + 1, sizeof(char *));
     res = (char **)calloc((size_t)n + 1, sizeof(char *));
+    cn = (char(*)[128])calloc((size_t)n + 1, 128);
     {
         int i = 0;
         for (J *c = arr ? arr->child : NULL; c; c = c->next, i++)
@@ -756,7 +773,8 @@ static DWORD WINAPI tool_runner(LPVOID arg)
                 nms[i] = "";
             if (!ars[i])
                 ars[i] = "{}";
-            if (!tool_is_ro(nms[i]) || !strcmp(nms[i], "summarize_file") || !strcmp(nms[i], "research"))
+            tool_canon(nms[i], cn[i], 128);
+            if (!tool_is_ro(cn[i]) || !strcmp(cn[i], "summarize_file") || !strcmp(cn[i], "research"))
                 allro = 0; /* summarize_file and research are read-only but use the shared g_req handle (and the KV slot) */
         }
     }
@@ -797,7 +815,7 @@ static DWORD WINAPI tool_runner(LPVOID arg)
             snprintf(g_cp_tcid, sizeof g_cp_tcid, "%s", ids[i] ? ids[i] : "");
             res[i] = tool_execute(nms[i], ars[i]);
             g_cp_tcid[0] = 0;
-            if (tool_changes_files(nms[i]) && strncmp(res[i], "Error", 5) && strncmp(res[i], "The user denied", 15))
+            if (tool_changes_files(cn[i]) && strncmp(res[i], "Error", 5) && strncmp(res[i], "The user denied", 15))
                 lastw = i;
         }
         g_cp_conv[0] = 0;
@@ -809,27 +827,23 @@ static DWORD WINAPI tool_runner(LPVOID arg)
         snprintf(st, sizeof st, "Verifying: %.250s ...", G.verify);
         post_msg(9, st);
         out = fs_run_cmd(G.verify, NULL, 300, 0);
-        sb_puts(&m, res[lastw]);
-        sb_puts(&m, "\n\n[Automatic check after this change - ");
-        sb_puts(&m, G.verify);
-        sb_puts(&m, "]\n");
-        {
-            size_t L = strlen(out);
-            if (L > 6000)
-            { /* errors are at the end */
-                size_t h = tx_cut(out, L, 1500), t = L - 4500;
-                while (t < L && ((unsigned char)out[t] & 0xC0) == 0x80)
-                    t++;
-                sb_add(&m, out, h);
-                sb_puts(&m, "\n[...]\n");
-                sb_puts(&m, out + t);
-            }
-            else
-                sb_puts(&m, out);
+        { /* capped here, not by the loop below: that one keeps a file tool's BEGINNING and cut the check's errors
+             (at the end) when the free context was small. The change's own result gets at most half the cap; the
+             check keeps its end and first failure line (as run_command), up to 6000 and at least 1500 characters,
+             so a tight context may go over the cap by that much. */
+            char *w = tool_cap(res[lastw], r->cap / 2, cn[lastw]);
+            size_t room;
+            sb_puts(&m, w);
+            free(w);
+            sb_puts(&m, "\n\n[Automatic check after this change - ");
+            sb_puts(&m, G.verify);
+            sb_puts(&m, "]\n");
+            room = r->cap > m.n + 1500 ? r->cap - m.n : 1500;
+            tx_clip_cmd(&m, out, room > 6000 ? 6000 : room);
         }
         free(out);
-        free(res[lastw]);
         res[lastw] = m.p;
+        vdone = lastw;
     }
     for (int i = 0; i < n; i++)
     {
@@ -844,7 +858,8 @@ static DWORD WINAPI tool_runner(LPVOID arg)
             free(res[i]);
             res[i] = tx;
         }
-        res[i] = tool_cap(res[i], r->cap, nms[i]);
+        if (i != vdone)
+            res[i] = tool_cap(res[i], r->cap, cn[i]);
         utf8_sanitize(res[i]);
         sb_puts(&m, ids[i] ? ids[i] : "");
         sb_putc(&m, '\n');
@@ -865,6 +880,7 @@ static DWORD WINAPI tool_runner(LPVOID arg)
     free((void *)nms);
     free((void *)ars);
     free(res);
+    free(cn);
     j_free(arr);
     free(r->calls);
     free(r);

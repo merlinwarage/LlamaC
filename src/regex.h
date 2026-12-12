@@ -553,6 +553,9 @@ static int glob_at(const char *p, const char *s, const char *base, long *budget)
             p += 2;
             if (*p == '/')
                 p++;
+            if (!*p)
+                return 1; /* "**" or "src/**" at the end: everything below matches (the loop below only tries
+                             positions after a '/', and the end of a name is never one) */
             for (;; s++)
             {
                 if ((s == base || s[-1] == '/') && glob_at(p, s, base, budget))

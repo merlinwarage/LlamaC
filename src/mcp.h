@@ -1182,7 +1182,11 @@ static void mcp_start_async(void)
     if (h)
         CloseHandle(h);
     else
+    { /* the server list was never cleared: show it again */
+        InterlockedExchange(&g_mcp_reload, 0);
         g_booting = 0;
+        set_status("MCP: could not start the loader thread");
+    }
 }
 /* Settings button: create a template mcp.json when missing and open it in Notepad */
 /* ---------- built-in mcp.json editor ---------- */
@@ -1227,7 +1231,7 @@ static int mcp_ed_save(HWND h)
         return 0;
     }
     free(o);
-    set_status("mcp.json saved - press Reload MCP in Settings to apply");
+    set_status("mcp.json saved - choose Reload all servers in the MCP menu to apply");
     return 1;
 }
 

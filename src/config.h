@@ -313,7 +313,7 @@ static void keymap_set(char *map, size_t cap, const char *url, const char *key)
 {
     SB o = {0};
     size_t ul = strlen(url);
-    if (!ul || strpbrk(url, "\t\n") || strpbrk(key, "\t\n"))
+    if (!ul || strpbrk(url, "\t\r\n") || strpbrk(key, "\t\r\n"))
         return;
     if (*key && ul + 1 + strlen(key) + 2 <= cap)
     {

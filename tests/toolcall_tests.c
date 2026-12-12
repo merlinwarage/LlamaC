@@ -49,6 +49,11 @@ static void t_json_err(void)
     CHECK(tc_json_err("{\"a\": \"line\nbreak\"}", &why) == -1); /* raw newline: json.h accepts it */
     CHECK(tc_json_err("{\"a\": 1,}", &why) == 8 && strstr(why, "trailing comma"));
     CHECK(tc_json_err("[1, 2,]", &why) == 6 && strstr(why, "trailing comma"));
+    /* strtod reads these, JSON has no such numbers: the error must point at them, not call the text valid */
+    CHECK(tc_json_err("{\"t\": NaN}", &why) == 6 && strstr(why, "not a JSON value"));
+    CHECK(tc_json_err("{\"t\": Infinity}", &why) == 6);
+    CHECK(tc_json_err("[0x1F]", &why) >= 0);
+    CHECK(tc_json_err("[-1.5e3, 0, 12]", &why) == -1);
     CHECK(tc_json_err("{\"text\": \"say \"hi\" now\"}", &why) == 15 && strstr(why, "not escaped"));
     CHECK(tc_json_err("{\"path\": \"a.c\", \"content\": \"abc", &why) == 31 && strstr(why, "cut off"));
     CHECK(tc_json_err("{\"path\": \"a.c\"", &why) == 14 && strstr(why, "missing '}'"));
@@ -292,6 +297,9 @@ static void t_schema(void)
     CHECK(sc_run(S, "{\"url\":\"a\",\"n\":\"4.5\"}", o, sizeof o, &fx) == 1 && strstr(o, "\"n\" must be integer, not a string"));
     CHECK(sc_run(S, "{\"url\":\"a\",\"n\":4.5}", o, sizeof o, &fx) == 1 && strstr(o, "\"n\" must be integer, not a number"));
     CHECK(sc_run(S, "{\"url\":\"a\",\"on\":\"yes\"}", o, sizeof o, &fx) == 1);
+    CHECK(sc_run(S, "{\"url\":\"a\",\"x\":\"inf\"}", o, sizeof o, &fx) == 1); /* would be sent as null */
+    CHECK(sc_run(S, "{\"url\":\"a\",\"x\":\"NaN\"}", o, sizeof o, &fx) == 1);
+    CHECK(sc_run(S, "{\"url\":\"a\",\"n\":\"0x10\"}", o, sizeof o, &fx) == 1);
     CHECK(sc_run(S, "{\"url\":\"a\",\"tags\":\"a,b\"}", o, sizeof o, &fx) == 1 && strstr(o, "must be array, not a string"));
     CHECK(sc_run(S, "{\"url\":\"a\",\"mode\":\"medium\"}", o, sizeof o, &fx) == 1 && strstr(o, "one of: \"fast\", \"slow\""));
     CHECK(sc_run(S, "{\"url\":\"a\",\"may\":5}", o, sizeof o, &fx) == 0 && fx == 1); /* string or null: 5 -> "5" */

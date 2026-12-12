@@ -177,7 +177,8 @@ static void handle_line(char *ln)
 /* KV cache per chat (llama-server --slot-save-path): save slot 0 under one chat's name, load another's.
    Only chats saved before are restored (the UI keeps that list), so the server is not asked for missing files.
    A failed action is reported; the prompt is then simply processed as usual. Returns 1 on success. */
-static int slot_action(const char *action, const char *conv_id)
+/* c: the server to use (the worker passes its job's copy); NULL = the current settings (tool threads) */
+static int slot_action_c(const Conn *c, const char *action, const char *conv_id)
 {
     char ep[80], body[120], err[300], st[400];
     char *r;
@@ -191,7 +192,8 @@ static int slot_action(const char *action, const char *conv_id)
         body[L + 1] = 0;
     }
     strcat(body, ".bin\"}");
-    r = http_req_x(L"POST", ep, body, 180000, err, sizeof err);
+    r = c ? http_req_cfg(c->url, c->key, c->compat, L"POST", ep, body, 180000, err, sizeof err)
+          : http_req_x(L"POST", ep, body, 180000, err, sizeof err);
     ok = r != NULL;
     if (r)
     {
@@ -212,6 +214,7 @@ static int slot_action(const char *action, const char *conv_id)
     }
     return ok;
 }
+static int slot_action(const char *action, const char *conv_id) { return slot_action_c(NULL, action, conv_id); }
 static void stop_gen(void)
 {
     g_stop = 1;
@@ -235,17 +238,24 @@ static DWORD WINAPI worker(LPVOID arg)
     g_w_compat = j->compat;
     g_w_t0 = 0;
     g_w_cut = 0;
-    if (j->save_id[0])
     {
-        post_msg(9, "Saving the KV cache of the previous chat ...");
-        if (slot_action("save", j->save_id))
-            post_msg(14, j->save_id); /* the UI remembers that this chat can be restored */
-    }
-    if (j->restore_id[0] && !g_stop)
-    {
-        post_msg(9, "Restoring this chat's KV cache ...");
-        if (!slot_action("restore", j->restore_id))
-            post_msg(15, j->restore_id); /* file gone (e.g. deleted by hand): stop asking for it */
+        Conn jc; /* the job's own copy of the server: the settings may change while it runs */
+        snprintf(jc.url, sizeof jc.url, "%s", j->url);
+        snprintf(jc.key, sizeof jc.key, "%s", j->key);
+        jc.compat = j->compat;
+        if (j->save_id[0] && !j->compat)
+        {
+            post_msg(9, "Saving the KV cache of the previous chat ...");
+            if (slot_action_c(&jc, "save", j->save_id))
+                post_msg(14, j->save_id); /* the UI remembers that this chat can be restored */
+        }
+        if (j->restore_id[0] && !j->compat && !g_stop)
+        {
+            post_msg(9, "Restoring this chat's KV cache ...");
+            if (!slot_action_c(&jc, "restore", j->restore_id))
+                post_msg(15, j->restore_id); /* file gone (e.g. deleted by hand): stop asking for it */
+        }
+        conn_wipe(&jc);
     }
     if (!url_parse(j->url, j->compat ? "/chat/completions" : "/v1/chat/completions", &u))
     {
@@ -337,6 +347,7 @@ done:
     free(hd);
     free(buf.p);
     free(j->body);
+    SecureZeroMemory(j->key, sizeof j->key);
     free(j);
     {
         /* never run tool calls with cut-off arguments: Stop, a lost connection or a server error drop them all, a reply

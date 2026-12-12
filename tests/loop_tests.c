@@ -256,7 +256,7 @@ static void t_limits(void)
         loop_free(&st);
     }
 }
-/* save_note: kept word for word across two handoffs, a "## " line inside cannot end the section, replace condenses,
+/* save_note: kept word for word across two handoffs, a "## " line inside cannot end the section, an old replace keeps them,
    the cap drops the oldest; copy_lines counts as a save and fills the file ledger; reading since the last save */
 static void t_notes(void)
 {
@@ -264,7 +264,7 @@ static void t_notes(void)
     LoopState st;
     SB doc = {0}, us = {0};
     int k = add(c, c->root, ROLE_USER, "Research X.");
-    char *carry = NULL, *carry_us = NULL;
+    char *carry = NULL, *carry_us = NULL, *carry_x = NULL;
     CHECK(loop_unsaved_bytes(c) == 0);
     k = call(c, k, "read_file", "{\"path\":\"a.txt\"}");
     setstr(&c->n[k].content, "0123456789");
@@ -282,32 +282,66 @@ static void t_notes(void)
     CHECK(st.nfiles == 3 && !strcmp(st.files[2].path, "js/a.js") && st.files[2].ops == LF_WRITE && st.files[1].ops == LF_READ);
     CHECK(st.saves == 2);
     loop_doc(&st, "notes of session 1, long enough", 2, &doc, &us, 100000);
+    carry_x = xstrdup(sbs(&st.notes)); /* loop_new_session keeps every note in full in the handoff node */
     loop_free(&st);
-    CHECK(strstr(doc.p, LOOP_H_SAVED " (save_note, word for word, oldest first)\n- Finding 1: X uses Y.\n  ## not a heading\n") != NULL);
+    CHECK(strstr(doc.p, LOOP_H_SAVED " (save_note, word for word, oldest first)\n- [1] Finding 1: X uses Y.\n  ## not a heading\n") != NULL);
     carry = doc.p;
     carry_us = us.p;
     /* session 2: the note comes back, a second one is added */
     c2 = conv_new();
     k = add(c2, c2->root, ROLE_SYS, carry);
     setstr(&c2->n[k].reasoning, carry_us);
+    setstr(&c2->n[k].xnotes, carry_x);
     c2->n[k].loop = 1;
     k = add(c2, k, ROLE_USER, "continue");
     c2->n[k].loop = 1;
     k = call(c2, k, "save_note", "{\"text\":\"Finding 2\"}");
     loop_scan(c2, &st);
     CHECK(st.nnotes == 2 && strstr(sbs(&st.notes), "  source: a.txt\n- Finding 2\n") != NULL);
+    CHECK(!strncmp(sbs(&st.notes), carry_x, strlen(carry_x)) && !strstr(sbs(&st.notes), "[1]")); /* from xnotes, not the shown note */
     memset(&doc, 0, sizeof doc);
     memset(&us, 0, sizeof us);
-    loop_doc(&st, "notes of session 2, long enough", 3, &doc, &us, 20); /* tiny cap: the oldest goes */
+    loop_doc(&st, "notes of session 2, long enough", 3, &doc, &us, 20); /* tiny cap: the older one by its first line */
+    CHECK(loop_note_count(sbs(&st.notes)) == 2);
+    {
+        char *t1 = loop_note_text(sbs(&st.notes), 1), *t2 = loop_note_text(sbs(&st.notes), 2);
+        CHECK(t1 && !strcmp(t1, "Finding 1: X uses Y.\n## not a heading\nsource: a.txt")); /* read_note's text: as written */
+        CHECK(t2 && !strcmp(t2, "Finding 2"));
+        CHECK(!loop_note_text(sbs(&st.notes), 3) && !loop_note_text(sbs(&st.notes), 0));
+        free(t1);
+        free(t2);
+    }
     loop_free(&st);
-    CHECK(strstr(doc.p, "(1 older notes were left out") != NULL);
-    CHECK(strstr(doc.p, "Finding 1") == NULL && strstr(doc.p, "- Finding 2\n") != NULL);
+    CHECK(strstr(doc.p, "(Older notes are shown by their first line only: read_note") != NULL);
+    CHECK(strstr(doc.p, "- [1] Finding 1: X uses Y. ... (") != NULL && strstr(doc.p, "read_note 1)\n") != NULL);
+    CHECK(strstr(doc.p, "## not a heading") == NULL && strstr(doc.p, "- [2] Finding 2\n") != NULL);
     free(doc.p);
     free(us.p);
-    /* replace condenses everything into one note */
+    { /* many old notes: the oldest by number only; a short one-line note is shown whole, without "read_note" */
+        LoopState m;
+        memset(&m, 0, sizeof m);
+        for (int i = 1; i <= 40; i++)
+        {
+            char t[400];
+            snprintf(t, sizeof t, "%s %d\n%0300d", i == 39 ? "short" : "Note number", i, i);
+            loop_note(&m, i == 39 ? "short 39" : t);
+        }
+        memset(&doc, 0, sizeof doc);
+        memset(&us, 0, sizeof us);
+        loop_doc(&m, "notes of session 9, long enough", 10, &doc, &us, 2000);
+        CHECK(strstr(doc.p, "- [1-") != NULL && strstr(doc.p, "older notes: read_note with their numbers\n") != NULL);
+        CHECK(strstr(doc.p, "- [39] short 39\n") != NULL && strstr(doc.p, "- [40] Note number 40\n  000") != NULL);
+        CHECK(strstr(doc.p, "- [1] ") == NULL && strstr(doc.p, "Note number 1\n") == NULL);
+        CHECK(doc.n < 2000 + 2000 / 2 + 1500); /* full part + headlines + the fixed sections */
+        loop_free(&m);
+        free(doc.p);
+        free(us.p);
+    }
+    /* an old replace=true call is a plain note: nothing earlier is dropped */
     k = call(c2, k, "save_note", "{\"text\":\"All findings: 1 and 2\",\"replace\":true}");
     loop_scan(c2, &st);
-    CHECK(st.nnotes == 1 && !strcmp(sbs(&st.notes), "- All findings: 1 and 2\n"));
+    CHECK(st.nnotes == 3 && strstr(sbs(&st.notes), "Finding 1: X uses Y.") != NULL &&
+          strstr(sbs(&st.notes), "- Finding 2\n- All findings: 1 and 2\n") != NULL);
     loop_free(&st);
     /* a session that only reads: no progress */
     c3 = conv_new();
@@ -317,6 +351,7 @@ static void t_notes(void)
     CHECK(loop_progress(c3) == 0);
     free(carry);
     free(carry_us);
+    free(carry_x);
     conv_free(c);
     conv_free(c2);
     conv_free(c3);
@@ -410,6 +445,7 @@ static void t_io(void)
     J *o;
     int k = add(c, c->root, ROLE_SYS, "note");
     c->n[k].loop = 1;
+    setstr(&c->n[k].xnotes, "- a\n  b\n- c\n"); /* every saved note in full (read_note), never sent */
     k = add(c, k, ROLE_USER, "go");
     c->n[k].mid = 1; /* a message sent between tool rounds (not a loop flag, but the same file format) */
     c->loop_part = 3;
@@ -423,6 +459,7 @@ static void t_io(void)
     CHECK(d && d->loop_part == 3 && !strcmp(d->loop_prev, "p-1") && !strcmp(d->loop_next, "n-1") && d->loop_stall == 1);
     CHECK(d && d->digest && !strcmp(d->digest, "## Long-term memory\n- fact\n"));
     CHECK(d && d->n[1].loop == 1 && d->n[2].loop == 0);
+    CHECK(d && d->n[1].xnotes && !strcmp(d->n[1].xnotes, "- a\n  b\n- c\n") && !d->n[2].xnotes);
     CHECK(d && d->n[2].mid == 1 && d->n[1].mid == 0);
     j_free(o);
     free(s.p);
@@ -529,6 +566,27 @@ static void t_cfg(void)
     cfg_parse(&g, buf);
     CHECK(g.loop_pct == 90 && g.loop_max == 50);
 }
+/* import: Loop links between imported chats follow their new ids, links to chats not imported are dropped */
+static void t_relink(void)
+{
+    Conv *a = conv_new(), *b = conv_new(), *c = conv_new();
+    Conv *v[3] = {a, b, c};
+    const char *old[3] = {"old-a", "old-b", "old-c"};
+    strcpy(a->id, "new-a");
+    strcpy(b->id, "new-b");
+    strcpy(c->id, "new-c");
+    strcpy(a->loop_prev, "elsewhere"); /* the original task's earlier session, not imported */
+    strcpy(a->loop_next, "old-b");
+    strcpy(b->loop_prev, "old-a");
+    strcpy(b->loop_next, "old-x"); /* the original's next session, not imported */
+    conv_relink(v, old, 3);
+    CHECK(!a->loop_prev[0] && !strcmp(a->loop_next, "new-b"));
+    CHECK(!strcmp(b->loop_prev, "new-a") && !b->loop_next[0]);
+    CHECK(!c->loop_prev[0] && !c->loop_next[0]);
+    conv_free(a);
+    conv_free(b);
+    conv_free(c);
+}
 int main(void)
 {
     t_scan();
@@ -542,6 +600,7 @@ int main(void)
     t_record();
     t_io_elided();
     t_cfg();
+    t_relink();
     printf("%d checks, %d failed\n", runs, fails);
     return fails != 0;
 }

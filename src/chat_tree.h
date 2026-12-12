@@ -54,6 +54,9 @@ typedef struct
                            user = message written by the loop (handoff request, continue, nudge), not by the user */
     int mid;            /* user: sent while the model worked, between two tool rounds (saved as "llamacMid"). The task
                            goes on: the reasoning of the turn is still sent back (request.h keep_reasoning) */
+    char *xnotes;       /* LlamaC Loop system node: every saved note in full ("- first\n  more\n", loop.h). The note
+                           shows older ones by their first line; read_note returns the rest. Saved as
+                           "llamacLoopNotes", never sent */
     char *remind;       /* user: the Reminder setting as it was sent with this message (saved as "llamacRemind"); sent
                            with it in every later request too, so the cached prompt stays the same (NULL = none) */
     int fitm;           /* tool result: what request fitting did to it last time (request.h fit_plan): 0 sent, 1 stub,
@@ -160,6 +163,7 @@ static void conv_free(Conv *c)
         free(n->tname);
         free(n->model);
         free(n->remind);
+        free(n->xnotes);
         for (int k = 0; k < n->ntk; k++)
             free(n->tk[k].alts);
         free(n->tk);

@@ -90,7 +90,8 @@ static void xml_text(SB *o, const char *s, size_t n)
             else if (s[i + 1] == '#')
             {
                 unsigned cp = (unsigned)(s[i + 2] == 'x' ? strtoul(s + i + 3, NULL, 16) : strtoul(s + i + 2, NULL, 10));
-                put_utf8(o, cp);
+                if (cp && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF))
+                    put_utf8(o, cp); /* "&#0;" would cut the text there; surrogates and > U+10FFFF are not characters */
             }
             else
             {

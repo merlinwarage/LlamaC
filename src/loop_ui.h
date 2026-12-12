@@ -103,14 +103,16 @@ static void loop_new_session(Conv *old, const char *notes)
 {
     LoopState st;
     SB doc = {0}, us = {0};
+    char *xnotes;
     int part = loop_part(old) + 1, s, u;
     char title[300], msg[1200], stx[200];
     Conv *c;
     loop_scan(old, &st);
-    { /* saved notes: at most ~12% of the context (about 0.4 bytes per token of context) */
-        size_t ncap = (size_t)ctx_lim() * 2 / 5;
-        loop_doc(&st, notes, part, &doc, &us, ncap < 2000 ? 2000 : ncap);
+    { /* saved notes in full: ~0.1 bytes per token of context (~3%); older ones by their first line + read_note */
+        size_t fcap = (size_t)ctx_lim() / 10;
+        loop_doc(&st, notes, part, &doc, &us, fcap < 2000 ? 2000 : fcap);
     }
+    xnotes = st.notes.n ? xstrdup(sbs(&st.notes)) : NULL;
     loop_free(&st);
     c = conv_new();
     loop_title(old->name, part, title, sizeof title);
@@ -125,6 +127,7 @@ static void loop_new_session(Conv *old, const char *notes)
     s = node_add(c, c->root, ROLE_SYS);
     setstr(&c->n[s].content, sbs(&doc));
     setstr(&c->n[s].reasoning, sbs(&us));
+    c->n[s].xnotes = xnotes; /* every saved note in full, for read_note and the next handoff */
     c->n[s].loop = 1;
     u = node_add(c, s, ROLE_USER);
     c->loop_stall = loop_progress(old) ? 0 : old->loop_stall + 1;

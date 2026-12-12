@@ -23,11 +23,11 @@ static int rs_keep(const Tool *t)
 /* what the sub-agent may run: what it was sent, and the tools of MCP servers loaded on demand by their full name */
 static int rs_allowed(const char *name)
 {
-    int ok = 0;
+    int ok = 0, i;
     tl_enter();
-    for (int i = 0; i < g_ntools; i++)
-        if (!strcmp(g_tools[i].name, name))
-            ok = rs_keep(&g_tools[i]) || (g_tools[i].kind == 1 && toolset_allows(G.toolset, &g_tools[i]));
+    i = tool_index_locked(name); /* "Read_File", "functions.grep": resolved as tool_execute_x runs them */
+    if (i >= 0)
+        ok = rs_keep(&g_tools[i]) || (g_tools[i].kind == 1 && toolset_allows(G.toolset, &g_tools[i]));
     tl_leave();
     return ok;
 }
@@ -56,13 +56,16 @@ static int rs_stream(const char *body, RsOut *o, const char *what, char *err, si
     DWORD status = 0, sz = sizeof status, got, last = GetTickCount();
     char tmp[8192];
     int ok = 0;
+    Conn cc; /* one copy of server, key and type for the whole request (Settings may change meanwhile) */
     err[0] = 0;
-    if (!url_parse(G.url, ep_chat(&G), &u))
+    conn_get(&cc);
+    if (!url_parse(cc.url, conn_ep_chat(&cc), &u))
     {
         snprintf(err, es, "invalid server URL");
+        conn_wipe(&cc);
         return 0;
     }
-    ses = WinHttpOpen(L"llamac/1.0", http_access(cfg_compat(&G)), NULL, NULL, 0);
+    ses = WinHttpOpen(L"llamac/1.0", http_access(cc.compat), NULL, NULL, 0);
     if (ses)
     {
         WinHttpSetTimeouts(ses, 5000, 5000, 30000, 900000); /* a long prompt and long thinking before the first token */
@@ -72,13 +75,13 @@ static int rs_stream(const char *body, RsOut *o, const char *what, char *err, si
         req = WinHttpOpenRequest(con, L"POST", u.path, NULL, NULL, NULL, u.secure ? WINHTTP_FLAG_SECURE : 0);
     if (!req)
     {
-        snprintf(err, es, "cannot connect to %s", G.url);
+        snprintf(err, es, "cannot connect to %s", cc.url);
         goto done;
     }
     InterlockedExchangePointer((PVOID volatile *)&g_req, req);
     if (g_stop)
         goto done;
-    hd = auth_headers(G.key, 1);
+    hd = auth_headers(cc.key, 1);
     if (!WinHttpSendRequest(req, hd, (DWORD)-1, (LPVOID)body, (DWORD)strlen(body), (DWORD)strlen(body), 0) || !WinHttpReceiveResponse(req, NULL))
     {
         if (!g_stop)
@@ -167,6 +170,7 @@ done:
         WinHttpCloseHandle(con);
     if (ses)
         WinHttpCloseHandle(ses);
+    conn_wipe(&cc);
     free(hd);
     free(buf.p);
     if (g_stop && !err[0])
@@ -294,13 +298,7 @@ static char *research_call(J *a)
             tcs_drop_cut(&o.tc); /* a call cut at the token limit never runs */
         calls = final ? NULL : tcs_build(&o.tc);
         content = sbs(&o.content);
-        {
-            const char *e = strstr(content, "</think>"); /* reasoning_format none: inline thinking */
-            if (e)
-                content = e + 8;
-            while (*content && isspace((unsigned char)*content))
-                content++;
-        }
+        content = loop_notes(content); /* reasoning_format none: inline thinking, up to the LAST </think> */
         if (!calls)
         {
             if (*content)

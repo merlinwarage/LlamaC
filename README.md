@@ -7,7 +7,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 ![Language: C](https://img.shields.io/badge/language-C-blue)
 ![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen)
-![Version](https://img.shields.io/badge/version-4.3.0-lightgrey)
+![Version](https://img.shields.io/badge/version-5.0.0-lightgrey)
 
 <p align="center">
   <img src="docs/main.png" alt="LlamaC chat window" width="49%"> <img src="docs/settings.png" alt="LlamaC settings" width="49%"> <img src="docs/tools.png" alt="LlamaC tools list" width="49%"> <img src="docs/skills.png" alt="LlamaC skills list" width="49%">

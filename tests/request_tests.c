@@ -233,6 +233,49 @@ static void t_summary_req(Cfg *g)
     g->temp[0] = 0;
     conv_free(c);
 }
+/* the summary build leaves the chat as it was: no fitting plan made for its prompt, no reminder stamped on an older
+   message that was sent without one, and Summary budget 0 sends no budget (not the main chat's) */
+static void t_summary_keep(Cfg *g)
+{
+    Conv *c = agent_chat(10, 9000);
+    char *main_b, *sum_b, *e;
+    int fitted = 0, stamped = 0;
+    main_b = build_request(c, g); /* the last request: no budget, no reminder */
+    add(c, c->leaf, ROLE_USER, "Next question, just sent");
+    strcpy(g->remind, "Be brief.");
+    strcpy(g->rbud, "8192");
+    g->budget = 1;
+    g_cpt = 3.0;
+    g_req_lim = 16384; /* 90k chars cannot fit: a real request would make a fitting plan */
+    c->dirty = 0;
+    sum_b = build_summary_request(c, g, "SUMMARIZE NOW", 3000, 0);
+    CHECK(valid_json(sum_b));
+    for (int i = 0; i < c->cnt; i++)
+    {
+        fitted |= c->n[i].fitm != 0 || c->n[i].fitcap != 0;
+        stamped |= c->n[i].remind != NULL;
+    }
+    CHECK(!fitted && !stamped && !c->fit_thin && !c->dirty);
+    CHECK(strstr(sum_b, "reasoning_budget_tokens") == NULL);
+    CHECK(strstr(sum_b, "Be brief.") == NULL);
+    e = strstr(main_b, "],\"stream\"");
+    free(main_b);
+    main_b = build_request(c, g); /* the real next request does both */
+    for (int i = 0; i < c->cnt; i++)
+    {
+        fitted |= c->n[i].fitm != 0;
+        stamped |= c->n[i].remind != NULL;
+    }
+    CHECK(fitted && stamped && strstr(main_b, "\"reasoning_budget_tokens\":8192"));
+    (void)e;
+    free(main_b);
+    free(sum_b);
+    g->remind[0] = 0;
+    g->rbud[0] = 0;
+    g->budget = 0;
+    g_req_lim = 0;
+    conv_free(c);
+}
 /* tier 1 counted without marking (compact_maybe: the summary request is built before the stubs) */
 static void t_elide_dry(void)
 {
@@ -1175,6 +1218,7 @@ int main(int argc, char **argv)
     t_pred(&g);
     t_fit_cmd(&g);
     t_summary_req(&g);
+    t_summary_keep(&g);
     t_elide_dry();
     t_urls();
     t_keymap();
