@@ -74,6 +74,22 @@ def run_one(args, task, rep, overrides):
     with open(os.path.join(rdir, "data", "settings.v2.txt"), "w", encoding="utf-8", newline="\n") as f:
         for k, v in s.items():
             f.write(f"{k}={esc(v)}\n")
+    if task.get("mcp"):
+        # the run's own mcp.json; placeholders in strings: {python} {evaldir} {task} {rundir} {ws}
+        sub = {"{python}": sys.executable, "{evaldir}": HERE, "{task}": tdir, "{rundir}": rdir, "{ws}": ws}
+
+        def fill(v):
+            if isinstance(v, str):
+                for k, r in sub.items():
+                    v = v.replace(k, r.replace("\\", "/"))
+                return v
+            if isinstance(v, list):
+                return [fill(x) for x in v]
+            if isinstance(v, dict):
+                return {k: fill(x) for k, x in v.items()}
+            return v
+        with open(os.path.join(rdir, "data", "mcp.json"), "w", encoding="utf-8", newline="\n") as f:
+            json.dump({"mcpServers": fill(task["mcp"])}, f, indent=2)
     with open(os.path.join(rdir, "prompt.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write(task["prompt"])
     tmo = int(task.get("timeout", args.timeout))

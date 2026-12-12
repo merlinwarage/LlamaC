@@ -29,6 +29,12 @@ typedef struct McpSrv
     int going_on;       /* while busy: 1 starting, 0 stopping */
     int ok, ntools;
     char err[200];
+    /* loaded on demand (mcp_lazy_refresh): size of its tool definitions as sent, mcp.json "onDemand" (-1 not set,
+       0 false, 1 true), the first line of its initialize "instructions" (for the catalog), the current decision */
+    size_t defbytes;
+    int force;
+    char info[160];
+    volatile LONG lazy;
 } McpSrv;
 static McpSrv *g_srv[MCP_MAX_SRV];
 static volatile int g_nsrv;
@@ -127,9 +133,16 @@ static int mcp_handshake(McpSrv *s, int idx, char *err, size_t es, int *ntools)
         return 0;
     }
     {
-        const char *pv = j_str(j_get(j_get(r, "result"), "protocolVersion"));
+        const char *pv = j_str(j_get(j_get(r, "result"), "protocolVersion")), *in = j_str(j_get(j_get(r, "result"), "instructions"));
         if (pv)
             strncpy(s->proto, pv, sizeof s->proto - 1);
+        s->info[0] = 0;
+        if (in)
+        { /* first line, for the on-demand catalog (one line per server) */
+            size_t n = strcspn(in, "\r\n");
+            n = tx_cut(in, n, 150);
+            snprintf(s->info, sizeof s->info, "%.*s", (int)n, in);
+        }
     }
     j_free(r);
     mcp_notify(s, "notifications/initialized");
@@ -179,6 +192,7 @@ static int mcp_handshake(McpSrv *s, int idx, char *err, size_t es, int *ntools)
             sb_puts(&dsc, "] ");
             sb_puts(&dsc, ds ? ds : "");
             tool_add(full, sbs(&dsc), sj.p ? sbs(&sj) : NULL, 1, idx, nm, 0, mcp_autoapproved(s, nm));
+            s->defbytes += strlen(full) + dsc.n + (sj.p ? sj.n : 34) + 60; /* as tools_schema_filter writes it */
             free(sj.p);
             free(dsc.p);
             (*ntools)++;
@@ -287,6 +301,461 @@ static char *mcp_call_tool(int srv, const char *rname, J *args)
     return out.p ? out.p : xstrdup("(no output)");
 }
 
+/* ---------- MCP servers loaded on demand (setting mcplazy; tools_core.h mcp_lazy_plan) ----------
+   Their tools stay registered (approval, model stats and a direct call by full name work as before) but are not sent:
+   tool_in_set leaves them out and two built-in tools stand for them. mcp_tools returns the definitions the model
+   asks for; mcp_call checks the arguments against the real schema, asks for approval like a direct call and runs it.
+   The tools array changes only when the servers, their sizes, the setting or the context size change: adding the
+   definitions to the tools array mid-chat would make the server process the whole prompt again. */
+#define MCP_TOOLS_OUT_MAX 24000 /* mcp_tools without a selection: larger answers list names and summaries instead */
+static int mcp_srv_lazy(int srv)
+{
+    McpSrv *s = (!g_mcp_reload && srv >= 0 && srv < g_nsrv) ? g_srv[srv] : NULL;
+    return s && s->lazy;
+}
+static const char *mcp_srv_label(int srv, const char *fallback)
+{
+    McpSrv *s = (!g_mcp_reload && srv >= 0 && srv < g_nsrv) ? g_srv[srv] : NULL;
+    return s ? s->name : fallback;
+}
+/* the server the model named: exact, case ignored, or as sanitised in tool names; no name = the only on-demand one */
+static int mcp_srv_pick(const char *name)
+{
+    int n = g_mcp_reload ? 0 : g_nsrv, one = -1, k = 0;
+    char a[80], b[80];
+    if (!name || !*name)
+    {
+        for (int i = 0; i < n; i++)
+            if (g_srv[i] && g_srv[i]->lazy)
+            {
+                one = i;
+                k++;
+            }
+        return k == 1 ? one : -1;
+    }
+    for (int i = 0; i < n; i++)
+        if (g_srv[i] && !strcmp(g_srv[i]->name, name))
+            return i;
+    for (int i = 0; i < n; i++)
+        if (g_srv[i] && !_stricmp(g_srv[i]->name, name))
+            return i;
+    mcp_sanitize_name(a, sizeof a, name);
+    for (int i = 0; i < n; i++)
+    {
+        if (!g_srv[i])
+            continue;
+        mcp_sanitize_name(b, sizeof b, g_srv[i]->name);
+        if (!_stricmp(a, b))
+            return i;
+    }
+    return -1;
+}
+static void mcp_lazy_names(SB *o, const char *pre)
+{
+    int n = g_mcp_reload ? 0 : g_nsrv, k = 0;
+    for (int i = 0; i < n; i++)
+        if (g_srv[i] && g_srv[i]->lazy)
+        {
+            sb_puts(o, k++ ? ", " : pre);
+            sb_puts(o, g_srv[i]->name);
+        }
+}
+/* decides which servers load on demand and keeps mcp_tools / mcp_call registered to match (re-registered only when
+   their text changes, so the tool order and the cached prompt prefix stay). Called before every tools array. */
+static void mcp_lazy_refresh(void)
+{
+    size_t bytes[MCP_MAX_SRV];
+    int force[MCP_MAX_SRV], lazy[MCP_MAX_SRV], n = g_mcp_reload ? 0 : g_nsrv, any = 0, lim = ctx_lim(), same = 0;
+    SB d = {0}, en = {0}, s1 = {0}, s2 = {0};
+    for (int i = 0; i < n; i++)
+    {
+        McpSrv *s = g_srv[i];
+        bytes[i] = (G.mcplazy && G.tools_on && G.toolset != 2 && s && s->ok && !s->off && !s->busy) ? s->defbytes : 0;
+        force[i] = s ? s->force : -1;
+    }
+    /* budget: about 10% of the context in tokens, at ~3.5 bytes per token of tool definitions (measured 2.6-3.9) */
+    mcp_lazy_plan(bytes, force, n, lim > 0 ? (size_t)lim * 35 / 100 : 0, lazy);
+    tl_enter();
+    for (int i = 0; i < n; i++)
+        if (g_srv[i])
+        {
+            InterlockedExchange(&g_srv[i]->lazy, lazy[i]);
+            any |= lazy[i];
+        }
+    if (!any)
+    {
+        tool_del("mcp_tools");
+        tool_del("mcp_call");
+        tl_leave();
+        return;
+    }
+    sb_puts(&d, "Get the definitions of MCP tools that are loaded on demand: they are not in your tool list. To use one, first call "
+                "mcp_tools with its server (and the names of the tools you need) to learn their parameters, then run the tool with "
+                "mcp_call. Servers and their tools:");
+    for (int i = 0; i < n; i++)
+    {
+        int nt = 0, shown = 0;
+        size_t start;
+        if (!lazy[i])
+            continue;
+        sb_puts(&en, en.n ? "," : "");
+        sb_json(&en, g_srv[i]->name);
+        for (int k = 0; k < g_ntools; k++)
+            nt += g_tools[k].kind == 1 && g_tools[k].srv == i;
+        sb_printf(&d, "\n- %s", g_srv[i]->name);
+        if (g_srv[i]->info[0])
+            sb_printf(&d, ": %s", g_srv[i]->info);
+        sb_printf(&d, " (%d tool%s): ", nt, nt == 1 ? "" : "s");
+        start = d.n;
+        for (int k = 0; k < g_ntools; k++)
+            if (g_tools[k].kind == 1 && g_tools[k].srv == i)
+            {
+                if (d.n - start > 700)
+                    break;
+                sb_puts(&d, shown++ ? ", " : "");
+                sb_puts(&d, g_tools[k].rname);
+            }
+        if (shown < nt)
+            sb_printf(&d, " and %d more (find them with query)", nt - shown);
+    }
+    sb_printf(&s1, "{\"type\":\"object\",\"properties\":{\"server\":{\"type\":\"string\",\"enum\":[%s]},"
+                   "\"tools\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"names of the tools you need; leave out for all\"},"
+                   "\"query\":{\"type\":\"string\",\"description\":\"words to find tools by name or description (servers with many tools)\"}},"
+                   "\"required\":[\"server\"]}",
+              sbs(&en));
+    sb_printf(&s2, "{\"type\":\"object\",\"properties\":{\"server\":{\"type\":\"string\",\"enum\":[%s]},"
+                   "\"tool\":{\"type\":\"string\",\"description\":\"the tool's name as mcp_tools lists it\"},"
+                   "\"arguments\":{\"type\":\"object\",\"description\":\"the tool's parameters, as mcp_tools describes them\"}},"
+                   "\"required\":[\"server\",\"tool\",\"arguments\"]}",
+              sbs(&en));
+    for (int k = 0; k < g_ntools; k++)
+        if (g_tools[k].kind == 0 && !strcmp(g_tools[k].name, "mcp_tools"))
+            same = !strcmp(g_tools[k].desc, sbs(&d)) && !strcmp(g_tools[k].schema, sbs(&s1));
+    if (!same)
+    {
+        tool_del("mcp_tools");
+        tool_del("mcp_call");
+        tool_add("mcp_tools", sbs(&d), sbs(&s1), 0, 0, "mcp_tools", 1, 0);
+        tool_add("mcp_call", "Run a tool of an MCP server that is loaded on demand (see mcp_tools). Get the tool's parameters with mcp_tools first; "
+                             "arguments = those parameters as one JSON object. The user may be asked to approve the call.",
+                 sbs(&s2), 0, 0, "mcp_call", 0, 1); /* allow: the approval is asked for the MCP tool it runs (mcp_meta_call) */
+    }
+    tl_leave();
+    free(d.p);
+    free(en.p);
+    free(s1.p);
+    free(s2.p);
+}
+typedef struct
+{
+    char *name, *rname, *desc, *schema;
+    int score;
+} McpDef;
+/* copies of server idx's tool definitions (its description without the "[server] " prefix) */
+static int mcp_defs(int idx, McpDef **out)
+{
+    int n = 0;
+    McpDef *d;
+    tl_enter();
+    d = (McpDef *)calloc((size_t)g_ntools + 1, sizeof *d);
+    for (int k = 0; k < g_ntools; k++)
+        if (g_tools[k].kind == 1 && g_tools[k].srv == idx)
+        {
+            const char *ds = g_tools[k].desc, *rb = ds[0] == '[' ? strstr(ds, "] ") : NULL;
+            d[n].name = xstrdup(g_tools[k].name);
+            d[n].rname = xstrdup(g_tools[k].rname);
+            d[n].desc = xstrdup(rb ? rb + 2 : ds);
+            d[n].schema = xstrdup(g_tools[k].schema);
+            n++;
+        }
+    tl_leave();
+    *out = d;
+    return n;
+}
+static void mcp_defs_free(McpDef *d, int n)
+{
+    for (int i = 0; i < n; i++)
+    {
+        free(d[i].name);
+        free(d[i].rname);
+        free(d[i].desc);
+        free(d[i].schema);
+    }
+    free(d);
+}
+/* the definition the model means: its own name, the full name, or the same written differently */
+static int mcp_def_find(McpDef *d, int n, const char *want)
+{
+    char a[128], b[128];
+    for (int i = 0; i < n; i++)
+        if (!strcmp(d[i].rname, want) || !strcmp(d[i].name, want))
+            return i;
+    tc_norm_name(want, a, sizeof a);
+    for (int i = 0; a[0] && i < n; i++)
+    {
+        tc_norm_name(d[i].rname, b, sizeof b);
+        if (!strcmp(a, b))
+            return i;
+        tc_norm_name(d[i].name, b, sizeof b);
+        if (!strcmp(a, b))
+            return i;
+    }
+    return -1;
+}
+static void mcp_def_names(SB *o, McpDef *d, int n)
+{
+    for (int i = 0; i < n; i++)
+    {
+        if (o->n > 3000)
+        {
+            sb_printf(o, " and %d more", n - i);
+            break;
+        }
+        sb_puts(o, i ? ", " : "");
+        sb_puts(o, d[i].rname);
+    }
+}
+static char *mcp_srv_err(const char *name)
+{
+    SB o = {0}, l = {0};
+    mcp_lazy_names(&l, "");
+    if (name && *name)
+        sb_printf(&o, "Error: there is no MCP server named \"%.80s\" among those loaded on demand, so nothing was run.", name);
+    else
+        sb_puts(&o, "Error: \"server\" is missing, so nothing was run.");
+    if (l.n)
+        sb_printf(&o, " Servers loaded on demand: %s.", sbs(&l));
+    else
+        sb_puts(&o, " No MCP server is loaded on demand now: call the MCP tools in your tool list directly.");
+    free(l.p);
+    return o.p;
+}
+static char *mcp_tools_call(J *a)
+{
+    const char *sv = j_str(j_get(a, "server")), *q = j_str(j_get(a, "query"));
+    J *want = j_get(a, "tools");
+    int idx = mcp_srv_pick(sv), n, picked = 0, compact = 0;
+    McpDef *d;
+    SB o = {0}, miss = {0};
+    char *sel;
+    McpSrv *s;
+    if (idx < 0)
+        return mcp_srv_err(sv);
+    s = g_srv[idx];
+    if (!s->ok || s->off || s->busy)
+        return xstrdup("Error: this MCP server is not running (the user can start it with the MCP button)");
+    n = mcp_defs(idx, &d);
+    sel = (char *)calloc((size_t)n + 1, 1);
+    if (want && want->t == J_STR && want->str && *want->str)
+    { /* "a, b" written as one string */
+        char *t = xstrdup(want->str), *ctx = NULL;
+        for (char *w = strtok_s(t, ", ", &ctx); w; w = strtok_s(NULL, ", ", &ctx))
+        {
+            int i = mcp_def_find(d, n, w);
+            if (i >= 0)
+            {
+                picked += !sel[i];
+                sel[i] = 1;
+            }
+            else
+                sb_printf(&miss, "%s%s", miss.n ? ", " : "", w);
+        }
+        free(t);
+    }
+    else if (want && want->t == J_ARR)
+        for (J *w = want->child; w; w = w->next)
+        {
+            int i = j_str(w) ? mcp_def_find(d, n, w->str) : -1;
+            if (i >= 0)
+            {
+                picked += !sel[i];
+                sel[i] = 1;
+            }
+            else if (j_str(w))
+                sb_printf(&miss, "%s%s", miss.n ? ", " : "", w->str);
+        }
+    if (!picked && q && *q)
+    { /* query: the best matches, at most 12 */
+        int best = 0;
+        for (int i = 0; i < n; i++)
+        {
+            d[i].score = mcp_query_score(d[i].rname, d[i].desc, q);
+            if (d[i].score > best)
+                best = d[i].score;
+        }
+        for (int sc = best; sc > 0 && picked < 12; sc--)
+            for (int i = 0; i < n && picked < 12; i++)
+                if (d[i].score == sc && !sel[i])
+                {
+                    picked++;
+                    sel[i] = 1;
+                }
+        if (!picked)
+            sb_printf(&miss, "nothing matches the query \"%.100s\"", q);
+    }
+    if (!picked && !miss.n)
+    { /* everything, unless it is too large for one answer */
+        size_t tot = 0;
+        for (int i = 0; i < n; i++)
+        {
+            sel[i] = 1;
+            tot += strlen(d[i].desc) + strlen(d[i].schema) + 40;
+        }
+        picked = n;
+        compact = tot > MCP_TOOLS_OUT_MAX;
+    }
+    sb_printf(&o, "MCP server %s: ", s->name);
+    if (miss.n)
+    {
+        sb_printf(&o, "not found: %s. Its tools: ", sbs(&miss));
+        mcp_def_names(&o, d, n);
+        sb_puts(&o, ".\n");
+    }
+    if (picked && compact)
+    {
+        sb_printf(&o, "%d tools, too many definitions for one answer. Call mcp_tools again with the names of the tools you need "
+                      "(tools) or with query. The tools:\n", n);
+        for (int i = 0; i < n; i++)
+        {
+            size_t L = strcspn(d[i].desc, "\r\n");
+            const char *dot = strstr(d[i].desc, ". ");
+            if (dot && (size_t)(dot - d[i].desc) < L)
+                L = (size_t)(dot - d[i].desc) + 1;
+            sb_printf(&o, "- %s: ", d[i].rname);
+            sb_add(&o, d[i].desc, tx_cut(d[i].desc, L, 140));
+            sb_putc(&o, '\n');
+        }
+    }
+    else if (picked)
+    {
+        sb_printf(&o, "%d of %d tools. Run one with mcp_call: {\"server\": \"%s\", \"tool\": \"<name>\", \"arguments\": {<its parameters>}}.\n",
+                  picked, n, s->name);
+        for (int i = 0; i < n; i++)
+            if (sel[i])
+                sb_printf(&o, "\n## %s\n%s\nParameters (JSON schema): %s\n", d[i].rname, d[i].desc, d[i].schema);
+    }
+    free(sel);
+    free(miss.p);
+    mcp_defs_free(d, n);
+    return o.p;
+}
+static char *mcp_meta_call(J *a)
+{
+    const char *sv = j_str(j_get(a, "server")), *tn = j_str(j_get(a, "tool"));
+    int idx, n, i, bad, fixed = 0;
+    McpDef *d;
+    J *ar, *own = NULL, *sch;
+    SB o = {0}, er = {0}, at = {0};
+    Tool t;
+    if (!tn)
+        tn = j_str(j_get(a, "name"));
+    if (!tn || !*tn)
+        return xstrdup("Error: mcp_call needs \"tool\": the tool's name as mcp_tools lists it. Nothing was run.");
+    idx = mcp_srv_pick(sv);
+    if (idx < 0 && strstr(tn, "__"))
+    { /* the full name "server__tool" */
+        char sn[80];
+        snprintf(sn, sizeof sn, "%.*s", (int)(strstr(tn, "__") - tn), tn);
+        idx = mcp_srv_pick(sn);
+    }
+    if (idx < 0)
+        return mcp_srv_err(sv);
+    n = mcp_defs(idx, &d);
+    i = mcp_def_find(d, n, tn);
+    if (i < 0)
+    {
+        sb_printf(&o, "Error: the MCP server %s has no tool named \"%.100s\", so nothing was run. Its tools: ", g_srv[idx]->name, tn);
+        mcp_def_names(&o, d, n);
+        sb_puts(&o, ".");
+        mcp_defs_free(d, n);
+        return o.p;
+    }
+    /* the tool's arguments: an object; the object written as a JSON string; or the parameters put next to server/tool */
+    ar = j_get(a, "arguments");
+    if (!ar)
+        ar = j_get(a, "args") ? j_get(a, "args") : j_get(a, "parameters") ? j_get(a, "parameters") : j_get(a, "input");
+    if (ar && ar->t == J_STR)
+    {
+        own = json_parse_strict(ar->str ? ar->str : "");
+        if (!own && ar->str)
+        {
+            char *fx = tc_args_fix(ar->str);
+            own = fx ? json_parse_strict(fx) : NULL;
+            free(fx);
+        }
+        if (own && own->t == J_OBJ)
+            fixed++;
+        ar = own;
+    }
+    else if (!ar || ar->t == J_NULL)
+    {
+        SB e = {0};
+        int k = 0;
+        sb_putc(&e, '{');
+        for (J *c = a->child; c; c = c->next)
+            if (c->key && strcmp(c->key, "server") && strcmp(c->key, "tool") && strcmp(c->key, "name") && strcmp(c->key, "arguments"))
+            {
+                sb_puts(&e, k++ ? "," : "");
+                sb_json(&e, c->key);
+                sb_putc(&e, ':');
+                j_dump(&e, c);
+            }
+        sb_putc(&e, '}');
+        own = json_parse(sbs(&e));
+        free(e.p);
+        ar = own;
+    }
+    if (!ar || ar->t != J_OBJ)
+    {
+        sb_printf(&o, "Error: \"arguments\" of mcp_call must be one JSON object with the parameters of %s, so nothing was run. Its parameters "
+                      "(JSON schema): %s",
+                  d[i].rname, d[i].schema);
+        goto done;
+    }
+    sch = json_parse(d[i].schema);
+    bad = tc_schema_check(sch, ar, &er, &fixed);
+    j_free(sch);
+    if (bad)
+    {
+        ms_note(MS_BADARGS);
+        sb_printf(&o, "Error: the arguments do not fit the parameters of %s (server %s), so nothing was run:\n%sIts parameters (JSON schema): "
+                      "%s\nSend mcp_call again with corrected arguments.",
+                  d[i].rname, g_srv[idx]->name, sbs(&er), d[i].schema);
+        goto done;
+    }
+    if (fixed)
+        ms_note(MS_ARGFIX);
+    tl_enter();
+    {
+        int k = tool_index_locked(d[i].name);
+        if (k >= 0)
+            t = g_tools[k];
+        tl_leave();
+        if (k < 0)
+        {
+            sb_puts(&o, "Error: this MCP tool is not available any more (the server was stopped or reloaded)");
+            goto done;
+        }
+    }
+    j_dump(&at, ar);
+    if (!tool_allowed(&t, sbs(&at)))
+    {
+        sb_puts(&o, "The user denied this tool call.");
+        goto done;
+    }
+    {
+        char *r = mcp_call_tool(t.srv, t.rname, ar);
+        sb_puts(&o, r);
+        free(r);
+    }
+done:
+    free(at.p);
+    free(er.p);
+    j_free(own);
+    mcp_defs_free(d, n);
+    return o.p ? o.p : xstrdup("(no output)");
+}
+
 /* ---------- lifecycle ---------- */
 static void mcp_srv_free(McpSrv *s)
 {
@@ -357,12 +826,18 @@ static void mcp_srv_reset(McpSrv *s)
     InterlockedExchange(&s->dead, 0);
     s->ok = s->ntools = 0;
     s->err[0] = 0;
+    s->defbytes = 0;
+    s->info[0] = 0;
+    InterlockedExchange(&s->lazy, 0);
 }
 /* opens server slot idx from its mcp.json entry and loads its tools; the result is kept in s->ok / ntools / err */
 static int mcp_open_one(McpSrv *s, int idx, J *e)
 {
     int opened, nt = 0;
     char err[300] = "";
+    J *od = j_get(e, "onDemand");
+    s->force = (od && od->t == J_BOOL) ? (od->num != 0) : -1;
+    s->defbytes = 0;
     if (j_str(j_get(e, "url")))
     {
         s->kind = 1;
@@ -423,6 +898,7 @@ static char *mcp_connect_all(void)
         InitializeCriticalSection(&s->lock);
         InitializeCriticalSection(&s->wlock);
         strncpy(s->name, e->key, sizeof s->name - 1);
+        s->force = -1;
         s->timeout_ms = (to && to->t == J_NUM && to->num >= 1) ? (int)(to->num * 1000) : 60000;
         if (aa && aa->t == J_BOOL)
             s->auto_all = aa->num != 0;
@@ -589,12 +1065,14 @@ static void mcp_menu(void)
     RECT br;
     for (;;)
     {
-        HMENU m = CreatePopupMenu();
+        HMENU m;
         wchar_t p[MAX_PATH];
         size_t len;
         unsigned char *raw;
         J *r = NULL, *srvs = NULL;
         int cmd, k = 0, map[MCP_MAX_SRV * 2];
+        mcp_lazy_refresh(); /* the "on demand" marks as the next request would have them */
+        m = CreatePopupMenu();
         data_path(L"mcp.json", p);
         raw = read_file(p, &len);
         if (raw)
@@ -640,7 +1118,7 @@ static void mcp_menu(void)
                 else if (s->off)
                     sb_puts(&lab, "off");
                 else if (s->ok)
-                    sb_printf(&lab, "%d tool%s", s->ntools, s->ntools == 1 ? "" : "s");
+                    sb_printf(&lab, "%d tool%s%s", s->ntools, s->ntools == 1 ? "" : "s", s->lazy ? ", on demand" : "");
                 else
                 {
                     sb_puts(&lab, "failed: ");

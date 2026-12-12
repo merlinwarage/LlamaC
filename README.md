@@ -178,6 +178,9 @@ MCP servers give the model more tools, for example for databases, browsers or we
 | `autoApprove` | `true`, or a list of tool names that run without asking     |
 | `timeout`     | seconds per request (default 60)                            |
 | `disabled`    | `true` to skip the server                                   |
+| `onDemand`    | `true` or `false`: always or never load it on demand (below) |
+
+**Large servers are loaded on demand.** A server with many or long tool descriptions (a browser server, for example) would take thousands of tokens of every request. With **Settings > Tools & memory > Load large MCP servers on demand** on (the default), the model sees only the server's name and its tool names, and asks for the full description of the tools it actually needs. This keeps the context free for your work; the price is one extra step the first time the server is used in a chat. Small servers are always sent in full.
 
 The **MCP** button in the input box starts and stops single servers, and shows their tool count or the error if one failed to start. Only add servers you trust: they are programs that run on your computer.
 

@@ -12,19 +12,22 @@
    overwrite the saved KV slot). */
 static const char *const RS_TOOLS[] = {"list_directory", "read_file", "search_files", "grep", "glob", "find_symbol",
                                        "get_datetime", "memory_search", "memory_list", "read_guide", NULL};
+/* sent to the sub-agent; MCP servers loaded on demand come as mcp_tools / mcp_call, like in the chat */
 static int rs_keep(const Tool *t)
 {
     if (t->kind == 0)
-        return str_in(t->rname, RS_TOOLS) && !name_in_list(G.tooloff, t->name);
-    return toolset_allows(G.toolset, t);
+        return (str_in(t->rname, RS_TOOLS) || !strcmp(t->rname, "mcp_tools") || !strcmp(t->rname, "mcp_call")) &&
+               !name_in_list(G.tooloff, t->name);
+    return toolset_allows(G.toolset, t) && !mcp_srv_lazy(t->srv);
 }
+/* what the sub-agent may run: what it was sent, and the tools of MCP servers loaded on demand by their full name */
 static int rs_allowed(const char *name)
 {
     int ok = 0;
     tl_enter();
     for (int i = 0; i < g_ntools; i++)
         if (!strcmp(g_tools[i].name, name))
-            ok = rs_keep(&g_tools[i]);
+            ok = rs_keep(&g_tools[i]) || (g_tools[i].kind == 1 && toolset_allows(G.toolset, &g_tools[i]));
     tl_leave();
     return ok;
 }

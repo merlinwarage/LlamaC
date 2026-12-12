@@ -21,7 +21,8 @@ enum
     MS_OUTSET,
     MS_ARGFIX,
     MS_REPEAT,
-    MS_TEXTCALL
+    MS_TEXTCALL,
+    MS_BADARGS /* arguments that do not fit the tool's schema (mcp_call): counted as badargs, without a call */
 };
 static MStat *g_ms;
 static int g_nms, g_capms, g_ms_loaded, g_ms_dirty;
@@ -205,7 +206,7 @@ static void ms_note(int what)
     ms_lock();
     {
         MStat *s = ms_find_locked(G.model, 1);
-        long *f = what == MS_UNKNOWN ? &s->unknown : what == MS_OUTSET ? &s->outset : what == MS_ARGFIX ? &s->argfix : what == MS_REPEAT ? &s->repeats : &s->textcalls;
+        long *f = what == MS_BADARGS ? &s->badargs : what == MS_UNKNOWN ? &s->unknown : what == MS_OUTSET ? &s->outset : what == MS_ARGFIX ? &s->argfix : what == MS_REPEAT ? &s->repeats : &s->textcalls;
         (*f)++;
         g_ms_dirty = 1;
     }

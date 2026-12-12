@@ -316,7 +316,11 @@ static int chk_dialog(HWND owner, const ChkSpec *spec, char *list, size_t cap)
     return td_ok;
 }
 /* use_skill is a built-in tool, but the Skills dialog controls it: not listed or counted here */
-static int tool_in_tools_dlg(const Tool *t) { return t->kind == 0 && strcmp(t->rname, "use_skill") != 0; }
+/* mcp_tools / mcp_call stand for MCP servers loaded on demand: switched with the MCP button, not ticked here */
+static int tool_in_tools_dlg(const Tool *t)
+{
+    return t->kind == 0 && strcmp(t->rname, "use_skill") != 0 && strcmp(t->rname, "mcp_tools") != 0 && strcmp(t->rname, "mcp_call") != 0;
+}
 /* edits list ("|name|...|" of switched-off tools) in place; 1 = OK pressed. toolset / tools_on: the values to show the
    dialog for (the Settings dialog passes its not yet applied choices) */
 static int tools_dialog(HWND owner, char *list, size_t cap, int toolset, int tools_on)

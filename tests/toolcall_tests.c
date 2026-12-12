@@ -1,6 +1,8 @@
 /* toolcall_tests.c - portable tests for tool-call handling: where invalid JSON arguments go wrong (tc_json_err),
    the narrow repairs (tc_args_fix), tool name normalisation and suggestions (tc_norm_name, tc_suggest), tool calls
-   recovered from the reply text (tc_from_text) and the repeated-call count (request.h tool_repeat_count).
+   recovered from the reply text (tc_from_text), the repeated-call count (request.h tool_repeat_count), and for MCP
+   servers loaded on demand: which ones (mcp_lazy_plan), the tool query (mcp_query_score) and the argument check
+   against a tool's schema (tc_schema_check).
    Build: cl /nologo /W3 /utf-8 tests\toolcall_tests.c */
 #define _CRT_SECURE_NO_WARNINGS
 #include <stdio.h>
@@ -220,8 +222,94 @@ static void t_repeat(void)
     conv_free(c);
 }
 
+/* MCP servers loaded on demand: which ones (tools_core.h mcp_lazy_plan) */
+static void t_lazy_plan(void)
+{
+    /* the user's servers, measured 2026-12-12: exa, playwright, two llamarunner bridges */
+    size_t b[4] = {2562, 21118, 1567, 2176}, b0[4] = {0, 0, 0, 0};
+    int f[4] = {-1, -1, -1, -1}, lz[4];
+    mcp_lazy_plan(b, f, 4, 0, lz); /* no budget (context unknown): only the large one */
+    CHECK(!lz[0] && lz[1] && !lz[2] && !lz[3]);
+    mcp_lazy_plan(b, f, 4, 26112 * 35 / 100, lz); /* 26k context: the rest (6305 bytes) fits 9139 */
+    CHECK(!lz[0] && lz[1] && !lz[2] && !lz[3]);
+    mcp_lazy_plan(b, f, 4, 8192 * 35 / 100, lz); /* 8k context, budget 2867: largest first, never under 2000 bytes */
+    CHECK(lz[0] && lz[1] && lz[3] && !lz[2]);
+    mcp_lazy_plan(b, f, 4, 100, lz); /* nothing left that may move: stops */
+    CHECK(lz[0] && lz[1] && lz[3] && !lz[2]);
+    f[1] = 0; /* "onDemand": false */
+    f[2] = 1; /* "onDemand": true, small as it is */
+    mcp_lazy_plan(b, f, 4, 0, lz);
+    CHECK(!lz[0] && !lz[1] && lz[2] && !lz[3]);
+    mcp_lazy_plan(b, f, 4, 8192 * 35 / 100, lz); /* a forced-off server is never moved by the budget */
+    CHECK(!lz[1] && lz[2] && lz[0] && lz[3]);
+    mcp_lazy_plan(b0, f, 4, 0, lz); /* servers not running */
+    CHECK(!lz[0] && !lz[1] && !lz[2] && !lz[3]);
+    {
+        size_t e[2] = {5000, 5000};
+        int fe[2] = {-1, -1}, le[2];
+        mcp_lazy_plan(e, fe, 2, 6000, le); /* a tie: the first one, always the same */
+        CHECK(le[0] && !le[1]);
+    }
+    CHECK(mcp_query_score("browser_navigate", "Navigate to a URL", "navigate url") == 2);
+    CHECK(mcp_query_score("browser_click", "Perform click on a web page", "NAVIGATE to url") == 0); /* "to" counts as a word but is in neither */
+    CHECK(mcp_query_score("browser_click", "Click", "click, x") == 1); /* 1-letter words ignored */
+    CHECK(mcp_query_score("a", NULL, "") == 0);
+}
+/* mcp_call arguments against the tool's schema (tools_core.h tc_schema_check) */
+static int sc_run(const char *schema, const char *args, char *out, size_t cap, int *fixed)
+{
+    J *s = json_parse(schema), *a = json_parse(args);
+    SB e = {0}, d = {0};
+    int bad;
+    *fixed = 0;
+    bad = tc_schema_check(s, a, &e, fixed);
+    j_dump(&d, a);
+    snprintf(out, cap, "%s|%s", d.p ? d.p : "", e.p ? e.p : "");
+    free(e.p);
+    free(d.p);
+    j_free(s);
+    j_free(a);
+    return bad;
+}
+static void t_schema(void)
+{
+    const char *S = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"n\":{\"type\":\"integer\"},\"x\":{\"type\":\"number\"},"
+                    "\"on\":{\"type\":\"boolean\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"opt\":{\"type\":\"object\"},"
+                    "\"mode\":{\"type\":\"string\",\"enum\":[\"fast\",\"slow\"]},\"may\":{\"type\":[\"string\",\"null\"]}},"
+                    "\"required\":[\"url\"],\"additionalProperties\":false}";
+    char o[1000];
+    int fx;
+    CHECK(sc_run(S, "{\"url\":\"a\"}", o, sizeof o, &fx) == 0 && fx == 0);
+    CHECK(sc_run(S, "{\"url\":\"a\",\"n\":3,\"x\":1.5,\"on\":true,\"tags\":[\"t\"],\"opt\":{},\"mode\":\"fast\",\"may\":null}", o, sizeof o, &fx) == 0 && fx == 0);
+    CHECK(sc_run(S, "{}", o, sizeof o, &fx) == 1 && strstr(o, "\"url\" is missing"));
+    CHECK(sc_run(S, "{\"url\":\"a\",\"bogus\":1}", o, sizeof o, &fx) == 1 && strstr(o, "\"bogus\" is not a parameter"));
+    /* text that means the right type is converted */
+    CHECK(sc_run(S, "{\"url\":\"a\",\"n\":\" 42 \",\"x\":\"-1.5\",\"on\":\"false\",\"tags\":\"[\\\"a\\\",\\\"b\\\"]\",\"opt\":\"{\\\"k\\\":1}\"}", o, sizeof o, &fx) == 0);
+    CHECK(fx == 5 && strstr(o, "\"n\":42") && strstr(o, "\"x\":-1.5") && strstr(o, "\"on\":false") && strstr(o, "\"tags\":[\"a\",\"b\"]") &&
+          strstr(o, "\"opt\":{\"k\":1}"));
+    CHECK(sc_run(S, "{\"url\":7}", o, sizeof o, &fx) == 0 && fx == 1 && strstr(o, "\"url\":\"7\""));
+    /* not certain: refused with the reason */
+    CHECK(sc_run(S, "{\"url\":\"a\",\"n\":\"4.5\"}", o, sizeof o, &fx) == 1 && strstr(o, "\"n\" must be integer, not a string"));
+    CHECK(sc_run(S, "{\"url\":\"a\",\"n\":4.5}", o, sizeof o, &fx) == 1 && strstr(o, "\"n\" must be integer, not a number"));
+    CHECK(sc_run(S, "{\"url\":\"a\",\"on\":\"yes\"}", o, sizeof o, &fx) == 1);
+    CHECK(sc_run(S, "{\"url\":\"a\",\"tags\":\"a,b\"}", o, sizeof o, &fx) == 1 && strstr(o, "must be array, not a string"));
+    CHECK(sc_run(S, "{\"url\":\"a\",\"mode\":\"medium\"}", o, sizeof o, &fx) == 1 && strstr(o, "one of: \"fast\", \"slow\""));
+    CHECK(sc_run(S, "{\"url\":\"a\",\"may\":5}", o, sizeof o, &fx) == 0 && fx == 1); /* string or null: 5 -> "5" */
+    CHECK(sc_run(S, "{\"url\":\"a\",\"may\":[1]}", o, sizeof o, &fx) == 1 && strstr(o, "must be string or null, not an array"));
+    CHECK(sc_run(S, "{\"url\":null}", o, sizeof o, &fx) == 1);
+    CHECK(sc_run(S, "[1]", o, sizeof o, &fx) == 1 && strstr(o, "one JSON object"));
+    CHECK(sc_run(S, "{\"n\":\"x\",\"bogus\":1}", o, sizeof o, &fx) == 3); /* every problem at once */
+    /* schemas that say little: nothing to refuse */
+    CHECK(sc_run("{\"type\":\"object\"}", "{\"any\":1}", o, sizeof o, &fx) == 0);
+    CHECK(sc_run("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}}}", "{\"b\":1}", o, sizeof o, &fx) == 0); /* extra allowed */
+    CHECK(sc_run("{\"type\":\"object\",\"properties\":{\"a\":{}}}", "{\"a\":[1,{}]}", o, sizeof o, &fx) == 0);
+    CHECK(sc_run("not json", "{\"a\":1}", o, sizeof o, &fx) == 0);
+}
+
 int main(void)
 {
+    t_lazy_plan();
+    t_schema();
     t_json_err();
     t_args_fix();
     t_names();

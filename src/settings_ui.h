@@ -431,6 +431,8 @@ static const SItem SLAY[] = {
      "Saved facts about you are added to the system prompt - the ones that match the chat's first message first. With tools on, the model can save and search them (memory_save / memory_search)."},
     {"!mcp", "MCP servers", "Tools from local programs or HTTP servers (data\\mcp.json).",
      "Edit the MCP server list (data\\mcp.json): local programs (stdio) or HTTP servers whose tools the model can call. Reload restarts them and loads their tools again."},
+    {"mcplazy", "Load large MCP servers on demand", "Their tool list is fetched only when the model needs it. Saves context.",
+     "A server with large tool definitions (over about 8 KB, e.g. a browser server with 25 tools: about 5000 tokens) is not sent with every request. The model gets its server and tool names and fetches the definitions it needs with mcp_tools, then runs them with mcp_call. More servers go this way, largest first, while all MCP definitions together would take over about 10% of the context. Costs one extra step the first time a server is used in a chat. In mcp.json, \"onDemand\": true or false on a server overrides this. Off: every MCP tool is sent with every request, as before."},
 
     {"#", "LlamaC Loop", "Tasks far larger than the context, worked through in fresh sessions.", NULL, 0xE895},
     {"loop", "LlamaC Loop", "Near the limit the model writes handoff notes and the work goes on in a new chat.",

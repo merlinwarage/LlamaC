@@ -140,7 +140,7 @@ static void tool_stub(SB *o, Conv *c, const int *p, int i)
 static int tool_repeatable(const char *nm)
 {
     static const char *const R[] = {"read_file", "list_directory", "grep", "search_files", "glob", "find_symbol",
-                                    "compare_lines", "read_guide", "system_info", "summarize_file"};
+                                    "compare_lines", "read_guide", "system_info", "summarize_file", "mcp_tools"};
     for (size_t k = 0; nm && k < sizeof R / sizeof *R; k++)
         if (!strcmp(nm, R[k]))
             return 1;

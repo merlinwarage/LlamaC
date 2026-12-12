@@ -170,7 +170,10 @@ static void ev_tick(void)
         return;
     if (g_ev_state == 0)
     {
-        wchar_t *w = w_from(g_ev_prompt);
+        wchar_t *w;
+        if (G.tools_on && g_booting)
+            return; /* MCP servers (the run's mcp.json) still starting: their tools belong in the first request */
+        w = w_from(g_ev_prompt);
         new_chat();
         SetWindowTextW(hInput, w);
         free(w);

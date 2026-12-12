@@ -36,6 +36,11 @@ static char *date_call(void);      /* below */
 static void mem_register(void);    /* memory.h */
 static void fs_register(void);     /* tools_fs.h */
 static void mcp_start_async(void); /* mcp.h */
+static int mcp_srv_lazy(int srv);    /* mcp.h: 1 = this server's tools are loaded on demand (mcp_tools / mcp_call) */
+static void mcp_lazy_refresh(void);  /* mcp.h: decides which servers load on demand, (re)registers mcp_tools / mcp_call */
+static char *mcp_tools_call(J *a);   /* mcp.h */
+static char *mcp_meta_call(J *a);    /* mcp.h */
+static const char *mcp_srv_label(int srv, const char *fallback); /* mcp.h: the server's name as in mcp.json */
 static int g_mcp_started;
 
 static void tl_enter(void)
@@ -187,6 +192,8 @@ static int toolset_allows(int set, const Tool *t) /* the tool set alone, ignorin
         return 0;
     if (set == 0 || t->kind != 0)
         return 1;
+    if (!strcmp(n, "mcp_tools") || !strcmp(n, "mcp_call")) /* MCP servers loaded on demand: in every set, like MCP tools */
+        return 1;
     if (G.loop && (!strcmp(n, "update_plan") || !strcmp(n, "save_note"))) /* LlamaC Loop: checklist + notes */
         return 1;
     if (G.loop && set == 3 && (!strcmp(n, "copy_lines") || !strcmp(n, "compare_lines"))) /* the loop's long file tasks */
@@ -204,9 +211,13 @@ static int toolset_allows(int set, const Tool *t) /* the tool set alone, ignorin
     }
     return 1;
 }
+/* sent with the request: tool set minus the Tools dialog's off list, minus the tools of MCP servers loaded on demand
+   (reached through mcp_tools / mcp_call; a direct call by their full name still runs: toolset_allows) */
 static int tool_in_set(const Tool *t)
 {
     if (t->kind == 0 && name_in_list(G.tooloff, t->name))
+        return 0;
+    if (t->kind == 1 && mcp_srv_lazy(t->srv))
         return 0;
     return toolset_allows(G.toolset, t);
 }
@@ -214,6 +225,7 @@ static int tool_in_set(const Tool *t)
 static char *tools_schema_filter(int (*keep)(const Tool *))
 {
     int any = 0;
+    mcp_lazy_refresh(); /* before the lock: it may register or remove mcp_tools / mcp_call */
     tl_enter();
     if (!g_ntools)
     {
@@ -420,6 +432,23 @@ static char *tool_unknown_msg(const char *name, int outset)
         sb_printf(&o, "Error: there is no tool named \"%.100s\", so nothing was run.", name);
     if (s >= 0)
         sb_printf(&o, " Did you mean \"%s\"? Check its parameters in its description: they may differ from what you sent.", names[s]);
+    else if (!outset)
+    { /* a tool of an MCP server loaded on demand, named without its server prefix */
+        char nn[128], tn[128];
+        tc_norm_name(name, nn, sizeof nn);
+        for (int i = 0; nn[0] && i < g_ntools; i++)
+        {
+            tc_norm_name(g_tools[i].rname, tn, sizeof tn);
+            if (g_tools[i].kind == 1 && mcp_srv_lazy(g_tools[i].srv) && !strcmp(tn, nn))
+            {
+                char sv[80];
+                snprintf(sv, sizeof sv, "%.*s", (int)(strstr(g_tools[i].name, "__") ? strstr(g_tools[i].name, "__") - g_tools[i].name : 0), g_tools[i].name);
+                sb_printf(&o, " \"%s\" is a tool of an MCP server loaded on demand: call mcp_call with {\"server\": \"%s\", \"tool\": \"%s\", "
+                              "\"arguments\": {...}} (mcp_tools gives its parameters).", g_tools[i].rname, mcp_srv_label(g_tools[i].srv, sv), g_tools[i].rname);
+                break;
+            }
+        }
+    }
     if (!n)
         sb_puts(&o, " No tools are available in this chat: answer without tools.");
     else
@@ -509,7 +538,7 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
         ms_note(MS_OUTSET);
         return tool_unknown_msg(t.name, 1);
     }
-    if (g_loop_noread && !sub && (t.kind != 0 || !strcmp(t.rname, "read_file") || !strcmp(t.rname, "grep") || !strcmp(t.rname, "search_files") ||
+    if (g_loop_noread && !sub && (t.kind != 0 || !strcmp(t.rname, "mcp_call") || !strcmp(t.rname, "read_file") || !strcmp(t.rname, "grep") || !strcmp(t.rname, "search_files") ||
                           !strcmp(t.rname, "find_symbol") || !strcmp(t.rname, "summarize_file")))
     { /* LlamaC Loop read gate (loop_ui.h loop_gate_tools): models ignored "save first" advice and read until the handoff */
         char m[600];
@@ -576,6 +605,10 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
         res = shot_call(a);
     else if (t.kind == 0 && !strcmp(t.rname, "research"))
         res = research_call(a);
+    else if (t.kind == 0 && !strcmp(t.rname, "mcp_tools"))
+        res = mcp_tools_call(a);
+    else if (t.kind == 0 && !strcmp(t.rname, "mcp_call"))
+        res = mcp_meta_call(a); /* asks for the MCP tool it runs, like a direct call */
     else
         res = t.kind == 0 ? fs_call(t.rname, a) : mcp_call_tool(t.srv, t.rname, a);
     if (!res)
@@ -610,7 +643,7 @@ static int tool_text_calls(Node *n)
     {
         const char *nm = j_str(j_get(j_get(c, "function"), "name"));
         int i = nm ? tool_index_locked(nm) : -1;
-        if (i < 0 || !tool_in_set(&g_tools[i]))
+        if (i < 0 || !(tool_in_set(&g_tools[i]) || (g_tools[i].kind == 1 && mcp_srv_lazy(g_tools[i].srv) && toolset_allows(G.toolset, &g_tools[i]))))
             ok = 0;
     }
     tl_leave();

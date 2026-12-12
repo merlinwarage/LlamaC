@@ -1,0 +1,12 @@
+{
+  "prompt": "Use the shop server: how many units of SKU A-17 are in stock in the north warehouse? Then set the price of A-17 to 12.50 EUR. Reply with the stock count.",
+  "settings": {
+    "toolset": "1"
+  },
+  "mcp": {
+    "shop": {
+      "command": "{python}",
+      "args": ["-I", "{evaldir}/mock_mcp.py", "{rundir}/mcp_calls.jsonl"]
+    }
+  }
+}

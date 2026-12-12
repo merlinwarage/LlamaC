@@ -319,8 +319,18 @@ Click **Edit servers...** (Settings > Tools & memory > MCP servers) to open the 
 | `autoApprove` | `true`, or a list of tool names that run without asking                   |
 | `timeout`     | Seconds per request (default 60)                                          |
 | `disabled`    | Skip this server                                                          |
+| `onDemand`    | `true` / `false`: always / never load this server on demand (see below)   |
 
 MCP tools appear to the model as `servername__toolname`.
+
+**Servers loaded on demand** (setting **Load large MCP servers on demand**, `mcplazy`, default on). Tool definitions are sent with every request; a browser server alone can take 5,000 tokens (measured: `@playwright/mcp`, 25 tools, 21 KB of definitions, about 5,400 tokens in a Qwen chat template). A server is loaded on demand when its definitions are over 8 KB; then, while all MCP definitions together would be over about 10% of the context (the budget in bytes is 0.35 times the context size in tokens: 10% at about 3.5 bytes per token), the largest of the remaining servers, as long as they are at least 2 KB. `"onDemand": true` / `false` in `mcp.json` overrides this per server. The decision depends only on the servers, their sizes, the setting and the context size, so the tools sent stay the same from request to request and the server keeps reusing its cached prompt.
+
+For those servers the model gets two tools instead of their definitions:
+
+- `mcp_tools` (read-only, no approval): its description lists each such server with the first line of the server's own instructions and its tool names. Called with `server` and optionally `tools` (names) or `query` (words), it returns the definitions: description and JSON schema per tool. Without a selection it returns all of them, or, over 24 KB, a list of names and one-line summaries with the advice to ask for the tools needed.
+- `mcp_call` (`server`, `tool`, `arguments`): checks the arguments against the tool's schema first (required parameters, types, allowed values, unknown names where the schema forbids them) and answers a mismatch with the reasons and the schema, without running anything. Values written as text that clearly mean a number, a boolean, an array or an object are converted. Then it asks for approval exactly like a direct call of that MCP tool (`autoApprove` and auto-approve apply) and runs it.
+
+The full names (`server__tool`) still work when a model calls them directly. The MCP button's menu shows "on demand" next to such servers. The research sub-agent gets the same two tools. The tools array is never changed in the middle of a chat to add the definitions: the server would then have to process the whole prompt again. Cost: one extra model step the first time a server is used in a chat. Measured on a mock shop server (36 tools, 22 KB) with Ternary-Bonsai 27B, 3 runs each, all passed: on demand 3 requests with about 1,000-1,600 prompt tokens each, sent in full 2 requests with about 8,600 each.
 
 **Switching servers on and off:** the **MCP 2/3** button in the input box lists the servers in `mcp.json` with a check mark (and their tool count, or the error if one failed to start). Clicking a server stops it - its process ends and its tools are no longer sent - or starts it again; the menu stays open so several can be switched. The choice is kept in llamac's settings across restarts, `mcp.json` is not changed. Servers with `"disabled": true` in `mcp.json` are shown greyed. The menu also has **Reload all servers** and **Edit mcp.json**. Servers cannot be switched while a reply is being generated. Stdio servers run inside a Windows job object, so the whole process tree is killed when llamac closes.
 
@@ -543,7 +553,8 @@ tests/
   kb_tests.c        knowledge folder: folding, chunking, search, follow-ups (optional timing run over files)
   loop_tests.c      LlamaC Loop: what is carried over, plan, note round trip, copied ranges, chat file fields
   update_tests.c    app update: versions, release JSON, SHA-256, CRC-32, zip and program checks
-  toolcall_tests.c  tool calls: JSON error position, argument repair, name suggestions, calls in text, repeated calls
+  toolcall_tests.c  tool calls: JSON error position, argument repair, name suggestions, calls in text, repeated calls,
+                    MCP servers on demand (which ones, tool query, arguments checked against the schema)
   eval/             fixed tasks run through the real app (run_eval.py, see "Measuring changes")
   make_doc_fixtures.py  writes the test documents (Python standard library only)
 ```
@@ -565,7 +576,7 @@ python tests\eval\run_eval.py --exe <folder>\llamac.exe --label ptc --set ptc=1 
 python tests\eval\run_eval.py --report %TEMP%\llamac-eval
 ```
 
-Each run gets its own folder (under `%TEMP%\llamac-eval` unless `--out` is given): a copy of the exe, its own `data\` with settings written by the runner, and a copy of the task's files as the root folder. None of your own settings, chats or memory are used. A task is a folder in `tests\eval\tasks` holding `task.json` (the prompt, plus optional settings and a timeout), `files\` and `check.py`. The checks run the program the model changed, then compare its output with the expected output. The report lists for each task: passed runs, time, requests, tool calls, tool errors, and how often each of the safeguards below was used (repaired arguments, unknown tool names, tools outside the set, repeated calls, calls recovered from text, `edit_file` misses), plus the share of prompt tokens taken from the server's cache. Run each configuration several times (`--repeat`): a single run of a sampled model says little.
+Each run gets its own folder (under `%TEMP%\llamac-eval` unless `--out` is given): a copy of the exe, its own `data\` with settings written by the runner, and a copy of the task's files as the root folder. None of your own settings, chats or memory are used. A task is a folder in `tests\eval\tasks` holding `task.json` (the prompt, plus optional settings and a timeout), `files\` and `check.py`. `task.json` may also hold `"mcp"`: the run's own `mcp.json` servers, with `{python}`, `{evaldir}`, `{task}`, `{rundir}` and `{ws}` replaced in strings (task `mcp_shop` uses `tests\eval\mock_mcp.py`, a 36-tool shop server that logs its calls); the prompt is sent when the servers have started. The checks run the program the model changed, then compare its output with the expected output. The report lists for each task: passed runs, time, requests, tool calls, tool errors, and how often each of the safeguards below was used (repaired arguments, unknown tool names, tools outside the set, repeated calls, calls recovered from text, `edit_file` misses), plus the share of prompt tokens taken from the server's cache. Run each configuration several times (`--repeat`): a single run of a sampled model says little.
 
 **Caution:** the tasks let the model run commands without asking (auto-approve, as in the settings the runner writes), and the checks run the code the model wrote. Both run under your Windows account, without a sandbox, in the run folder. Use the runner only with your own server and these tasks.
 

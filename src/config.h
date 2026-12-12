@@ -55,6 +55,7 @@ typedef struct
     char updskip[32];                        /* version the user chose to skip ("4.4.0"): no reminder at start */
     int ptc;                                 /* 1 = parallel_tool_calls: several tool calls in one reply (llama-server,
                                                 when its template supports them; request.h g_ptc_caps) */
+    int mcplazy;                             /* 1 = large MCP servers are loaded on demand (mcp_tools / mcp_call, mcp.h) */
 } Cfg;
 /* kind: 0 text, 1 number override (string, empty = server default), 2 integer, 3 checkbox */
 typedef struct
@@ -139,6 +140,7 @@ static const Field FIELDS[] = {
     FLD("updcheck", "Check for updates at start", 3, updcheck, NULL, NULL),
     FLD("updskip", NULL, 0, updskip, NULL, NULL), /* no settings control: "Skip this version" in the update dialog */
     FLD("ptc", "Several tool calls per reply", 3, ptc, NULL, NULL),
+    FLD("mcplazy", "Load large MCP servers on demand", 3, mcplazy, NULL, NULL),
 };
 #define NFIELDS ((int)(sizeof FIELDS / sizeof FIELDS[0]))
 
@@ -200,6 +202,7 @@ static void cfg_defaults(Cfg *g)
     g->loop_max = 20;
     g->kvmax = 10;
     g->updcheck = 1;
+    g->mcplazy = 1;
     strcpy(g->cphk, "Ctrl+Shift+Space");
 }
 /* default_generation_settings.params from GET /props -> out[NFIELDS] ("" = unknown) */

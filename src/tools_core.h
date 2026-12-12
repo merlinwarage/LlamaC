@@ -922,4 +922,245 @@ static int tc_from_text(const char *s, const char *idpfx, char **calls, size_t *
     return 0;
 }
 
+/* ---------- MCP servers loaded on demand (mcp.h mcp_lazy_refresh) ----------
+   A large server's tool definitions are not sent with every request; the model gets a short catalog (server and
+   tool names) and two tools: mcp_tools (the definitions it needs) and mcp_call (runs one). That saves context and,
+   with many tools, wrong tool choices; it costs one extra model turn when the server is first used in a chat. */
+#define MCP_LAZY_SRV_BYTES 8000 /* auto: a server whose definitions are larger is loaded on demand */
+#define MCP_LAZY_MIN_BYTES 2000 /* the context budget never moves a smaller one: the catalog and the extra turn cost
+                                   about what it saves */
+/* bytes[i]: size of server i's tool definitions (0 = not running); force[i]: -1 auto, 0 always sent, 1 always on
+   demand; budget: most bytes of MCP definitions one request may carry (0 = no limit). Sets lazy[i] = 1 for the servers
+   to load on demand: always forced ones, auto ones over MCP_LAZY_SRV_BYTES, then the largest auto ones until the rest
+   fits the budget. Depends on its inputs only, so the tool list stays the same from request to request (the server's
+   cached prompt prefix); never decide this from the chars-per-token estimate, which changes after every reply. */
+static void mcp_lazy_plan(const size_t *bytes, const int *force, int n, size_t budget, int *lazy)
+{
+    size_t total = 0;
+    for (int i = 0; i < n; i++)
+    {
+        lazy[i] = bytes[i] && (force[i] == 1 || (force[i] < 0 && bytes[i] >= MCP_LAZY_SRV_BYTES));
+        if (!lazy[i])
+            total += bytes[i];
+    }
+    while (budget && total > budget)
+    {
+        int big = -1;
+        for (int i = 0; i < n; i++)
+            if (!lazy[i] && force[i] < 0 && bytes[i] >= MCP_LAZY_MIN_BYTES && (big < 0 || bytes[i] > bytes[big]))
+                big = i;
+        if (big < 0)
+            break;
+        lazy[big] = 1;
+        total -= bytes[big];
+    }
+}
+/* mcp_tools query: how many of its words (2+ characters, ASCII case ignored) occur in the tool's name or description */
+static int mcp_query_score(const char *name, const char *desc, const char *q)
+{
+    int hits = 0;
+    while (q && *q)
+    {
+        size_t n = 0;
+        char w[64];
+        while (*q && !isalnum((unsigned char)*q) && (unsigned char)*q < 0x80)
+            q++;
+        while (q[n] && (isalnum((unsigned char)q[n]) || (unsigned char)q[n] >= 0x80))
+            n++;
+        if (!n)
+            break;
+        if (n >= 2 && n < sizeof w)
+        {
+            memcpy(w, q, n);
+            w[n] = 0;
+            hits += tx_has_words(name, w) || tx_has_words(desc ? desc : "", w);
+        }
+        q += n;
+    }
+    return hits;
+}
+
+/* ---------- tool arguments checked against the tool's JSON schema (mcp_call) ----------
+   Top-level parameters only: required ones present, types, string enums, unknown names when the schema forbids them.
+   Values that are the right thing written as text are converted in place ("5" for a number, "true" for a boolean,
+   "[...]" for an array): models write those often, and the meaning is certain. */
+static int tcsc_is(J *v, const char *ty)
+{
+    if (!strcmp(ty, "string"))
+        return v->t == J_STR;
+    if (!strcmp(ty, "number"))
+        return v->t == J_NUM;
+    if (!strcmp(ty, "integer"))
+        return v->t == J_NUM && v->num == (double)(long long)v->num;
+    if (!strcmp(ty, "boolean"))
+        return v->t == J_BOOL;
+    if (!strcmp(ty, "array"))
+        return v->t == J_ARR;
+    if (!strcmp(ty, "object"))
+        return v->t == J_OBJ;
+    if (!strcmp(ty, "null"))
+        return v->t == J_NULL;
+    return 1; /* a type this check does not know */
+}
+static int tcsc_match(J *v, J *ty)
+{
+    if (j_str(ty))
+        return tcsc_is(v, ty->str);
+    if (ty && ty->t == J_ARR)
+    {
+        for (J *x = ty->child; x; x = x->next)
+            if (j_str(x) && tcsc_is(v, x->str))
+                return 1;
+        return 0;
+    }
+    return 1;
+}
+/* the value converted to type ty when its text means exactly that; 1 = converted */
+static int tcsc_coerce1(J *v, const char *ty)
+{
+    if (v->t == J_STR && v->str && (!strcmp(ty, "number") || !strcmp(ty, "integer")))
+    {
+        char *e;
+        double d;
+        const char *s = v->str;
+        while (*s == ' ')
+            s++;
+        if (!*s)
+            return 0;
+        d = strtod(s, &e);
+        while (*e == ' ')
+            e++;
+        if (*e || (!strcmp(ty, "integer") && d != (double)(long long)d))
+            return 0;
+        free(v->str);
+        v->str = NULL;
+        v->t = J_NUM;
+        v->num = d;
+        return 1;
+    }
+    if (v->t == J_STR && v->str && !strcmp(ty, "boolean") && (!strcmp(v->str, "true") || !strcmp(v->str, "false")))
+    {
+        v->num = !strcmp(v->str, "true");
+        free(v->str);
+        v->str = NULL;
+        v->t = J_BOOL;
+        return 1;
+    }
+    if (v->t == J_STR && v->str && (!strcmp(ty, "array") || !strcmp(ty, "object")))
+    {
+        J *in = json_parse_strict(v->str);
+        if (!in || in->t != (!strcmp(ty, "array") ? J_ARR : J_OBJ))
+        {
+            j_free(in);
+            return 0;
+        }
+        free(v->str);
+        v->str = NULL;
+        v->t = in->t;
+        v->child = in->child;
+        in->child = NULL;
+        j_free(in);
+        return 1;
+    }
+    if (v->t == J_NUM && !strcmp(ty, "string"))
+    {
+        char b[40];
+        fmt_num(b, v->num);
+        v->str = xstrdup(b);
+        v->t = J_STR;
+        return 1;
+    }
+    return 0;
+}
+static int tcsc_coerce(J *v, J *ty)
+{
+    if (j_str(ty))
+        return tcsc_coerce1(v, ty->str);
+    for (J *x = ty && ty->t == J_ARR ? ty->child : NULL; x; x = x->next)
+        if (j_str(x) && tcsc_coerce1(v, x->str))
+            return 1;
+    return 0;
+}
+static const char *tcsc_name(J *v)
+{
+    static const char *const N[] = {"null", "a boolean", "a number", "a string", "an array", "an object"};
+    return N[v->t];
+}
+static void tcsc_types(SB *o, J *ty)
+{
+    if (j_str(ty))
+    {
+        sb_puts(o, ty->str);
+        return;
+    }
+    for (J *x = ty && ty->t == J_ARR ? ty->child : NULL; x; x = x->next)
+        if (j_str(x))
+        {
+            sb_puts(o, x->str);
+            sb_puts(o, x->next ? " or " : "");
+        }
+}
+/* problems found (0 = the arguments fit), one "- ..." line each in err; *fixed counts conversions */
+static int tc_schema_check(J *schema, J *args, SB *err, int *fixed)
+{
+    J *props = j_get(schema, "properties"), *req = j_get(schema, "required"), *ap = j_get(schema, "additionalProperties");
+    int bad = 0;
+    if (!args || args->t != J_OBJ)
+    {
+        sb_puts(err, "- the arguments must be one JSON object\n");
+        return 1;
+    }
+    for (J *r = req && req->t == J_ARR ? req->child : NULL; r; r = r->next)
+        if (j_str(r) && !j_get(args, r->str))
+        {
+            sb_printf(err, "- the required parameter \"%s\" is missing\n", r->str);
+            bad++;
+        }
+    for (J *a = args->child; a; a = a->next)
+    {
+        J *ps = a->key ? j_get(props, a->key) : NULL, *ty, *en;
+        if (!ps)
+        {
+            if (a->key && props && props->t == J_OBJ && ap && ap->t == J_BOOL && !ap->num)
+            {
+                sb_printf(err, "- \"%s\" is not a parameter of this tool\n", a->key);
+                bad++;
+            }
+            continue;
+        }
+        ty = j_get(ps, "type");
+        if (ty && !tcsc_match(a, ty))
+        {
+            if (a->t != J_NULL && tcsc_coerce(a, ty))
+                (*fixed)++;
+            else
+            {
+                sb_printf(err, "- \"%s\" must be ", a->key);
+                tcsc_types(err, ty);
+                sb_printf(err, ", not %s\n", tcsc_name(a));
+                bad++;
+                continue;
+            }
+        }
+        en = j_get(ps, "enum");
+        if (en && en->t == J_ARR && a->t == J_STR)
+        {
+            int ok = 0;
+            for (J *x = en->child; x && !ok; x = x->next)
+                ok = j_str(x) && !strcmp(x->str, a->str);
+            if (!ok && en->child)
+            {
+                sb_printf(err, "- \"%s\" must be one of: ", a->key);
+                for (J *x = en->child; x; x = x->next)
+                {
+                    j_dump(err, x);
+                    sb_puts(err, x->next ? ", " : "\n");
+                }
+                bad++;
+            }
+        }
+    }
+    return bad;
+}
+
 #endif /* LLAMAC_TOOLS_CORE_H */
