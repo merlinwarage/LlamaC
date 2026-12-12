@@ -121,6 +121,7 @@ static void loop_new_session(Conv *old, const char *notes)
         old->loop_part = 1;
     snprintf(old->loop_next, sizeof old->loop_next, "%s", c->id);
     old->dirty = 1;
+    gid_touch(); /* a new session joins the task */
     s = node_add(c, c->root, ROLE_SYS);
     setstr(&c->n[s].content, sbs(&doc));
     setstr(&c->n[s].reasoning, sbs(&us));

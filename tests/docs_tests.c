@@ -130,6 +130,20 @@ int main(int argc, char **argv)
     CHECK(HAS(t, "--- page 1 ---\nÁrvíx\nű v"));
     free(t);
 
+    { /* object stream listing an object number over pdf_add's limit, with a direct object stored last: the
+         refused entry used to patch the previous (direct) object's body to NULL -> crash (KB scan at every start) */
+        static const char crafted[] = "%PDF-1.5\n"
+                                      "1 0 obj\n<< /Type /ObjStm /N 2 /First 20 /Length 31 >>\nstream\n"
+                                      "9000000 0 5 7       <<>>   (hi)\n"
+                                      "endstream\nendobj\n"
+                                      "2 0 obj\n<< /Type /Catalog /Pages 3 0 R >>\nendobj\n"
+                                      "trailer\n<< /Root 2 0 R >>\n%%EOF\n";
+        char err[300];
+        t = doc_text("crafted.pdf", (const unsigned char *)crafted, sizeof crafted - 1, err, sizeof err);
+        CHECK(1); /* reaching this line is the test */
+        free(t);
+    }
+
     {
         size_t n;
         unsigned char *b = load("browser.pdf", &n);

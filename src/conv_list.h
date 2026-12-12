@@ -61,9 +61,13 @@ static int conv_in_loop(const Conv *c) { return c->loop_part > 0 || c->loop_prev
 static const char *conv_gid(Conv *c)
 {
     Conv *r = c, *p;
+    if (c->gid_gen == g_gid_gen)
+        return c->gid;
     for (int guard = 0; guard < 1000 && r->loop_prev[0] && (p = conv_find_id(r->loop_prev)) != NULL && p != c; guard++)
         r = p;
-    return r->id;
+    snprintf(c->gid, sizeof c->gid, "%s", r->id);
+    c->gid_gen = g_gid_gen;
+    return c->gid;
 }
 static int lexp_has(const char *gid)
 {

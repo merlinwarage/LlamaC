@@ -238,12 +238,19 @@ static int fs_isfile(const wchar_t *p)
     DWORD a = GetFileAttributesW(p);
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
+/* binary = a NUL in the first 8 KB (enough to tell text from binary for reading and searching) */
 static int fs_binary(const unsigned char *b, size_t len)
 {
     for (size_t i = 0; i < len && i < 8192; i++)
         if (!b[i])
             return 1;
     return 0;
+}
+/* a NUL anywhere (memchr runs at memory speed). The tools that write or compare use this: they treat the text as a
+   C string, and a NUL after the first 8 KB made edit_file / multi_edit write the file back cut at it. */
+static int fs_has_nul(const unsigned char *b, size_t len)
+{
+    return len && memchr(b, 0, len) != NULL;
 }
 
 static char *fs_list(J *a)
@@ -322,6 +329,9 @@ static char *fs_read(J *a)
         free(b);
         return fs_err("binary files are not supported (PDF, DOCX and XLSX are read as text)");
     }
+    else
+        for (unsigned char *z = b; (z = (unsigned char *)memchr(z, 0, len - (size_t)(z - b))) != NULL; z++)
+            *z = '?'; /* a stray NUL in a text file (logs): the rest of the file stays readable */
     char *t = (char *)b;
     if (len >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF)
         t += 3;
@@ -682,10 +692,10 @@ static char *fs_edit(J *a)
     unsigned char *b = read_file(p, &len);
     if (!b)
         return fs_err("cannot read the file");
-    if (fs_binary(b, len))
+    if (fs_has_nul(b, len))
     {
         free(b);
-        return fs_err("binary files are not supported");
+        return fs_err("binary file (it contains NUL bytes): not edited");
     }
     char *o2 = NULL, *n2 = NULL;
     const char *so = oldt, *sn = newt;
@@ -1411,10 +1421,10 @@ static char *fs_multi_edit(J *a)
     b = read_file(p, &len);
     if (!b)
         return fs_err("cannot read the file");
-    if (fs_binary(b, len))
+    if (fs_has_nul(b, len))
     {
         free(b);
-        return fs_err("binary files are not supported");
+        return fs_err("binary file (it contains NUL bytes): not edited");
     }
     nt = fs_multi_apply((char *)b, j_get(a, "edits"), &rep, err, sizeof err);
     free(b);
@@ -1719,7 +1729,7 @@ static char *fs_preview(const char *tool, J *a)
             (fa.nFileSizeHigh || fa.nFileSizeLow > CP_MAX_FILE))
             sb_puts(&o, "WARNING: the file is larger than 20 MB, so NO checkpoint is kept: this cannot be undone.\n");
     }
-    if (b && fs_binary(b, len))
+    if (b && fs_has_nul(b, len))
     {
         free(b);
         return o.p; /* NULL, or the no-checkpoint warning */
@@ -1819,7 +1829,7 @@ static char *fs_copy(J *a)
     b = read_file(ps, &len);
     if (!b)
         return fs_err("cannot read the source file (or it is larger than 100 MB)");
-    if (fs_binary(b, len))
+    if (fs_has_nul(b, len))
     {
         free(b);
         return fs_err("the source is not a text file");
@@ -1958,7 +1968,7 @@ static int fs_cmp_load(const char *rel, FsCmpFile *f, char *err, size_t en)
         snprintf(err, en, "cannot read %s (or it is larger than 100 MB)", rel);
         return 0;
     }
-    if (fs_binary(f->buf, len))
+    if (fs_has_nul(f->buf, len))
     {
         snprintf(err, en, "%s is not a text file", rel);
         fs_cmp_free(f);

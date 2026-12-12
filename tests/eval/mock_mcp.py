@@ -2,7 +2,7 @@
 so llamac loads it on demand with the default settings). Every tools/call is logged as one JSON line to <log>,
 for the task's check.py. Standard library only.
 
-  python mock_mcp.py <log.jsonl>
+  python mock_mcp.py <log.jsonl> [n]   n: keep only the first n tools (20 = about 12 KB, the size of playwright's 25)
 """
 import json
 import sys
@@ -44,6 +44,8 @@ for area, verbs in FILLER:
                            "to_date": {"type": "string", "description": "ISO 8601 date, inclusive."},
                            "page": {"type": "integer", "description": "Page number, starting at 1."},
                            "dry_run": {"type": "boolean", "description": "Validate only, change nothing."}}, []))
+if len(sys.argv) > 2:
+    TOOLS = TOOLS[:max(2, int(sys.argv[2]))]
 
 
 def send(o):

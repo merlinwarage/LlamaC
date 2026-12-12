@@ -200,7 +200,7 @@ static int tool_repeat_count(Conv *c, int t)
     m = &c->n[t];
     lm = strlen(m->content);
     for (int k = i - 1; k >= 0; k--)
-        if (c->n[p[k]].role == ROLE_USER && !c->n[p[k]].mid && !c->n[p[k]].loop) /* LlamaC Loop nudges go on with the task */
+        if (turn_start(&c->n[p[k]])) /* a message sent mid-task and LlamaC Loop nudges go on with the task */
         {
             start = k + 1;
             break;
@@ -240,6 +240,16 @@ static int tool_repeat_count(Conv *c, int t)
      kb_attach attaches it again when a later message matches it.
    Saved with the chat, so every later request sends the same text (the server's cache) until the next compression.
    Returns the characters saved; apply 0 = only count them (nothing is marked). */
+/* Can `newer` (a later result of the same call) stand in for `older`? Not when it is an error, a refusal or the
+   LlamaC Loop gate's "Not run", and not when it was cut to fit the free context (the per-call cap shrinks as the
+   context fills) while the older one was complete: the stub would point to text that is not there. */
+static int tool_result_usable(const char *newer, const char *older)
+{
+    static const char CUT[] = "\n[output cut at ";
+    if (!newer || !*newer || !strncmp(newer, "Error", 5) || !strncmp(newer, "Not run", 7) || !strncmp(newer, "The user denied", 15))
+        return 0;
+    return !strstr(newer, CUT) || strstr(older, CUT) != NULL;
+}
 static size_t ctx_elide_x(Conv *c, int apply)
 {
     int *p, n = conv_path(c, &p), lastu = -1;
@@ -248,7 +258,7 @@ static size_t ctx_elide_x(Conv *c, int apply)
     for (int i = 0; i < n; i++)
     {
         Node *m = &c->n[p[i]];
-        if (m->role == ROLE_USER)
+        if (turn_start(m)) /* a message sent mid-task does not end the task: its results stay */
             lastu = i;
         if (m->role == ROLE_TOOL && tool_repeatable(m->tname))
         {
@@ -267,7 +277,7 @@ static size_t ctx_elide_x(Conv *c, int apply)
             int mark = 0;
             if (key[i] && L >= 400)
                 for (int j = i + 1; j < n && !mark; j++)
-                    if (key[j] && !strcmp(key[i], key[j]))
+                    if (key[j] && !strcmp(key[i], key[j]) && tool_result_usable(c->n[p[j]].content, m->content))
                         mark = 2;
             if (!mark && i < lastu && L >= 600)
                 mark = 1;
@@ -360,6 +370,8 @@ static int props_effort_off(J *props)
    template takes reasoning_effort, g_effort_levels = the levels it accepts, "|low|high|xhigh|" ("" = not listed).
    Levels not listed by the server: low / medium / high. */
 static int g_effort_caps;
+static int g_keep_caps; /* /props chat_template_caps.supports_preserve_reasoning: the template renders the reasoning of
+                           earlier replies (Qwen4), so leaving it out later changes the prompt (request.h keep_reasoning) */
 static int g_ptc_caps; /* /props chat_template_caps.supports_parallel_tool_calls: parallel_tool_calls may be sent */
 static char g_effort_levels[128];
 #define EFFORT_STD "|low|medium|high|"
@@ -369,8 +381,9 @@ static void props_effort(J *props)
     g_effort_off = props_effort_off(props);
     g_effort_caps = se && se->num != 0;
     {
-        J *pt = j_get(caps, "supports_parallel_tool_calls");
+        J *pt = j_get(caps, "supports_parallel_tool_calls"), *pr = j_get(caps, "supports_preserve_reasoning");
         g_ptc_caps = pt && pt->num != 0;
+        g_keep_caps = pr && pr->num != 0;
     }
     g_effort_levels[0] = 0;
     if (g_effort_caps && lv && lv->t == J_ARR)
@@ -386,7 +399,7 @@ static void props_effort(J *props)
 }
 static void effort_reset(void) /* OpenAI-compatible mode or no /props */
 {
-    g_effort_off = g_effort_caps = g_ptc_caps = 0;
+    g_effort_off = g_effort_caps = g_ptc_caps = g_keep_caps = 0;
     g_effort_levels[0] = 0;
 }
 /* the levels the Think menu offers now, "|a|b|c|" */
@@ -421,21 +434,26 @@ static int effort_budget(const char *lv)
     return !strcmp(lv, "low") ? 1024 : !strcmp(lv, "medium") ? 4096 : !strcmp(lv, "high") ? 16384 : 32768;
 }
 static char *mem_digest_for(const char *query); /* memory.h */
-/* The memory digest is snapshotted per conversation: a memory_save in the middle of a chat must not change
-   the system prompt, because that invalidates llama-server's KV prefix cache for the whole history. It is
-   chosen by relevance to the chat's first request, so it is computed once that message exists. */
-static char *g_dig_txt;
-static int g_dig_on = -1;
+/* The memory digest is kept PER CHAT and saved with it (Conv.digest): a memory_save, a restart or a switch to another
+   chat must not change the system prompt, because that invalidates llama-server's KV prefix cache for the whole
+   history (measured 2026-12-12: "remember X", restart, continue -> everything after the digest reprocessed). It is
+   chosen by relevance to the chat's first request, so it is made again only while the chat has its first exchange
+   (c->cnt <= 3), and when the tools were switched since (its last sentence tells the model to call memory_save). */
 static char *digest_cached(Conv *c, const Cfg *g, const char *query)
 {
-    if (c != g_dig_conv || c->cnt <= 3 || g_dig_on != g->mem_on)
+    if (!g->mem_on)
+        return NULL;
+    if (!c->digest || c->cnt <= 3 || (strstr(c->digest, "call memory_save") != NULL) != (g->tools_on != 0))
     {
-        free(g_dig_txt);
-        g_dig_txt = mem_digest_for(query);
-        g_dig_conv = c;
-        g_dig_on = g->mem_on;
+        char *d = mem_digest_for(query);
+        if (!d)
+            d = xstrdup("");
+        if (!c->digest || strcmp(c->digest, d))
+            c->dirty = 1;
+        free(c->digest);
+        c->digest = d;
     }
-    return g_dig_txt ? xstrdup(g_dig_txt) : NULL;
+    return c->digest[0] ? xstrdup(c->digest) : NULL;
 }
 static size_t node_chars(Node *m)
 {
@@ -507,7 +525,7 @@ static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, long 
     long long seeded = 0;
     for (int i = i0; i < n; i++)
     {
-        if (c->n[p[i]].role == ROLE_USER)
+        if (turn_start(&c->n[p[i]])) /* the current turn includes messages sent mid-task: never dropped or stubbed first */
             lastu = i;
         if (c->n[p[i]].role == ROLE_TOOL)
             ntool++;
@@ -631,11 +649,19 @@ static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, long 
    preserve_thinking all), and the server's cache holds the reasoning it generated, so sending it back also keeps the
    cached prefix. thin = the request is over budget: mode 2 falls back to 1. llama-server only: an OpenAI-style API
    may reject the field. */
+/* keepthink 1 = auto: every reply when the template renders earlier replies' reasoning (g_keep_caps), else this turn.
+   With such a template, reasoning sent during a tool loop and left out at the next user message changed the prompt
+   at the turn's first reply: measured 2026-12-12 (Qwen4): 4257 tokens reprocessed (13.1 s) vs 29 with all kept, for
+   1% more context. Over the fit budget, `thin` still falls back to this turn only. */
+static int keep_mode(const Cfg *g)
+{
+    return g->keepthink == 1 && g_keep_caps ? 2 : g->keepthink;
+}
 static int keep_reasoning(const Cfg *g, const Node *m, int i, int lastu, int thin)
 {
     if (m->role != ROLE_ASSIST || !m->reasoning[0] || g->keepthink <= 0 || cfg_compat(g))
         return 0;
-    return i > lastu || (g->keepthink >= 2 && !thin);
+    return i > lastu || (keep_mode(g) >= 2 && !thin);
 }
 static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
 {
@@ -716,7 +742,7 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
         if (c->n[p[i]].role == ROLE_USER)
         {
             lastu = i;
-            if (!c->n[p[i]].mid) /* a message sent between tool rounds does not start a new turn */
+            if (turn_start(&c->n[p[i]])) /* a message sent between tool rounds or by the Loop: the turn goes on */
                 lastt = i;
         }
     if (g->remind[0] && lastu >= 0 && !c->n[p[lastu]].remind)
@@ -892,12 +918,45 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
     g_req_chars = s->n - start + tools_chars - (g_req_media < s->n - start ? g_req_media : 0);
 }
 /* POST /apply-template body: renders the server's Jinja chat template without inference */
+/* /apply-template body for the Template button: messages AND tools exactly as the next request sends them (it used
+   to leave the tools out: a smaller request, so fitting released its stubs and clips). Nothing lasting changes:
+   fitting's remembered decisions (Node.fitm / fitcap, Conv.fit_thin) and the request counters are put back, so the
+   next real request is fitted as if the button had not been pressed and the server's cached prefix still matches. */
 static char *build_template_body(Conv *c, const Cfg *g)
 {
     SB s = {0};
+    char *tl = tools_schema_build();
+    int thin = c->fit_thin, fe = g_req_fit_elided, fc = g_req_fit_clipped, fd = g_req_fit_dropped;
+    size_t rc = g_req_chars, rm = g_req_media;
+    int *fm = (int *)malloc(((size_t)c->cnt + 1) * sizeof(int));
+    size_t *fcap = (size_t *)malloc(((size_t)c->cnt + 1) * sizeof(size_t));
+    for (int i = 0; fm && fcap && i < c->cnt; i++)
+    {
+        fm[i] = c->n[i].fitm;
+        fcap[i] = c->n[i].fitcap;
+    }
     sb_putc(&s, '{');
-    build_messages(&s, c, g, 0);
+    build_messages(&s, c, g, tl ? strlen(tl) : 0);
+    if (tl)
+    {
+        sb_puts(&s, ",\"tools\":");
+        sb_puts(&s, tl);
+        free(tl);
+    }
     sb_putc(&s, '}');
+    for (int i = 0; fm && fcap && i < c->cnt; i++)
+    {
+        c->n[i].fitm = fm[i];
+        c->n[i].fitcap = fcap[i];
+    }
+    free(fm);
+    free(fcap);
+    c->fit_thin = thin;
+    g_req_fit_elided = fe;
+    g_req_fit_clipped = fc;
+    g_req_fit_dropped = fd;
+    g_req_chars = rc;
+    g_req_media = rm;
     return s.p;
 }
 /* model, sampling overrides, reasoning format, thinking / effort, stop strings and the custom JSON: the part of a

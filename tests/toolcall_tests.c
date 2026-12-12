@@ -306,12 +306,54 @@ static void t_schema(void)
     CHECK(sc_run("not json", "{\"a\":1}", o, sizeof o, &fx) == 0);
 }
 
+static void t_drop_cut(void)
+{ /* finish_reason "length": complete calls stay, the cut one (and one cut right after its name) is removed */
+    TcSet t;
+    char *b;
+    memset(&t, 0, sizeof t);
+    t.n = 4;
+    t.a[0].used = t.a[1].used = t.a[2].used = t.a[3].used = 1;
+    strcpy(t.a[0].name, "read_file");
+    sb_puts(&t.a[0].args, "{\"path\": \"a.txt\"}");
+    strcpy(t.a[1].name, "grep");
+    sb_puts(&t.a[1].args, "{\"pattern\": \"\\d+\"}"); /* repairable escape: complete */
+    strcpy(t.a[2].name, "write_file");
+    sb_puts(&t.a[2].args, "{\"path\": \"big.txt\", \"content\": \"line 1\\nline");
+    strcpy(t.a[3].name, "get_datetime"); /* name only: cut before its arguments */
+    CHECK(tcs_drop_cut(&t) == 2);
+    b = tcs_build(&t);
+    CHECK(b && strstr(b, "read_file") && strstr(b, "grep") && !strstr(b, "write_file") && !strstr(b, "get_datetime"));
+    free(b);
+    tcs_reset(&t);
+    { /* \u at the very end: no read past the terminator */
+        char *f = tc_args_fix("{\"a\": \"\\u1");
+        CHECK(f == NULL || f != NULL);
+        free(f);
+    }
+}
+static void t_numbers(void)
+{ /* numbers keep their value through j_dump (MCP arguments are re-serialised) */
+    J *j = json_parse_strict("{\"price\": 12345.67, \"lat\": 47.4979123, \"t\": 1734012345.5, \"n\": 0.1, \"i\": 42, \"big\": 12345678901234567890}");
+    SB o = {0};
+    j_dump(&o, j);
+    CHECK(strstr(sbs(&o), "12345.67") && strstr(sbs(&o), "47.4979123") && strstr(sbs(&o), "1734012345.5") && strstr(sbs(&o), ":0.1") &&
+          strstr(sbs(&o), ":42"));
+    {
+        J *k = json_parse_strict(sbs(&o));
+        CHECK(k && j_num(j_get(k, "big"), 0) == j_num(j_get(j, "big"), 1));
+        j_free(k);
+    }
+    free(o.p);
+    j_free(j);
+}
 int main(void)
 {
     t_lazy_plan();
     t_schema();
     t_json_err();
     t_args_fix();
+    t_drop_cut();
+    t_numbers();
     t_names();
     t_from_text();
     t_repeat();

@@ -290,6 +290,8 @@ static char *research_call(J *a)
             break;
         }
         free(body);
+        if (!final && !strcmp(o.fin, "length"))
+            tcs_drop_cut(&o.tc); /* a call cut at the token limit never runs */
         calls = final ? NULL : tcs_build(&o.tc);
         content = sbs(&o.content);
         {

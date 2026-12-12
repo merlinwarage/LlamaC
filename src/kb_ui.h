@@ -311,6 +311,7 @@ static void kb_scan(const wchar_t *root)
         if (write_file(tmp, sbs(&man), man.n))
             MoveFileExW(tmp, p, MOVEFILE_REPLACE_EXISTING);
     }
+    kb_index(nk); /* none (no memory, text of mostly unique tokens): searches read the text */
     {
         int nd = nk->nd, nc = nk->nc;
         double mb = nk->bytes / 1048576.0;

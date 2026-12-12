@@ -3,8 +3,8 @@
    boundaries. A search folds the query and every chunk the same way (lower case, Latin accents removed, anything
    that is not a letter or digit is a word break), cuts both into character trigrams per word ("  ab", " abc",
    ..., "yz ") and ranks the chunks with BM25 over the trigrams. Word forms (Hungarian suffixes), typos and parts of
-   words still match, in any language, with no model. There is no stored index: every search scans the chunk texts
-   (one pass), which keeps memory at the size of the text itself. */
+   words still match, in any language, with no model. A small index (kb_index, built once by the scan thread) tells a
+   search which chunks can contain a query word at all; only those are read. Without it every chunk is read. */
 #ifndef LLAMAC_KB_H
 #define LLAMAC_KB_H
 
@@ -34,6 +34,14 @@ typedef struct
     KbChunk *c;
     int nc, capc;
     size_t bytes;
+    /* search index (kb_index; ws NULL = none): the distinct words and the chunks as lists of them, see kb_index */
+    unsigned *vt;
+    size_t *vo;
+    int nv;
+    unsigned char *ws;
+    size_t *wo;
+    int *clen;
+    long long ctot;
 } Kb;
 typedef struct
 {
@@ -133,6 +141,57 @@ static unsigned kb_h3(unsigned a, unsigned b, unsigned c)
     h = (h ^ (c + 0x7F4A7C15u)) * 16777619u;
     return h ? h : 1; /* 0 marks an empty slot in the query table */
 }
+/* kb_fold of 0..127 (checked by kb_tests): the per-byte fast path of kb_count and kb_tri */
+static const unsigned char kb_asc[128] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 0, 0, 0, 0, 0, 0,
+    0, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+    112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 0, 0, 0, 0, 0,
+    0, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+    112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 0, 0, 0, 0, 0,
+};
+/* kb_tri and counting in one pass, without the hash array: adds 1 to row[j] for each occurrence of query trigram j
+   (tab / slot: kb_qwords' table) in s[0, n); returns the trigram count (= kb_tri's). This loop is nearly all of a
+   search's time, so ASCII takes a table and the hash is inlined. */
+#define KB_EMIT(h)                                  \
+    do                                              \
+    {                                               \
+        unsigned h_ = (h), s_ = h_ & 1023;          \
+        k++;                                        \
+        while (tab[s_] && tab[s_] != h_)            \
+            s_ = (s_ + 1) & 1023;                   \
+        if (tab[s_] && row[slot[s_]] < 65535)       \
+            row[slot[s_]]++;                        \
+    } while (0)
+static size_t kb_count(const char *s, size_t n, const unsigned *tab, const short *slot, unsigned short *row)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    size_t i = 0, k = 0;
+    unsigned p1 = 0, p2 = 0;
+    int word = 0;
+    while (i < n)
+    {
+        unsigned x = p[i] < 0x80 ? kb_asc[p[i++]] : kb_next(s, n, &i);
+        if (!x)
+        {
+            if (word)
+                KB_EMIT(kb_h3(p1, p2, 0));
+            word = 0;
+            continue;
+        }
+        if (!word)
+            p1 = p2 = 0, word = 1;
+        KB_EMIT(kb_h3(p1, p2, x));
+        p1 = p2;
+        p2 = x;
+    }
+    if (word)
+        KB_EMIT(kb_h3(p1, p2, 0));
+    return k;
+}
+#undef KB_EMIT
 /* the trigram hashes of s[0, n) into out (room for 2 * n + 2 is always enough); returns their count */
 static size_t kb_tri(const char *s, size_t n, unsigned *out)
 {
@@ -141,7 +200,7 @@ static size_t kb_tri(const char *s, size_t n, unsigned *out)
     int word = 0;
     while (i < n)
     {
-        unsigned x = kb_next(s, n, &i);
+        unsigned x = (unsigned char)s[i] < 0x80 ? kb_asc[(unsigned char)s[i++]] : kb_next(s, n, &i);
         if (!x)
         {
             if (word)
@@ -172,6 +231,11 @@ static void kb_free(Kb *k)
     }
     free(k->d);
     free(k->c);
+    free(k->vt);
+    free(k->vo);
+    free(k->ws);
+    free(k->wo);
+    free(k->clen);
     free(k);
 }
 static void kb_add_chunk(Kb *k, int doc, size_t a, size_t b, int line, size_t ha, size_t hb)
@@ -330,6 +394,202 @@ static void kb_add_doc(Kb *k, const char *path, char *text)
 }
 
 /* ---------- search ---------- */
+/* ---------- index ---------- */
+/* Trigrams never cross a word, so a chunk's trigrams are those of its words. The index (kb_index, built once by the
+   scan thread) keeps every distinct word of the folder once, as its trigram hashes (vt from vo[i] to vo[i + 1]), and
+   each chunk as the numbers of its words (varint bytes ws from wo[c] to wo[c + 1]) with its trigram count (clen). A
+   search looks at each distinct word once (which query trigrams it has) and adds them up per chunk: one lookup per
+   word instead of decoding and hashing every byte. The counts are the ones reading the text gives, so the hits are
+   the same (kb_tests checks it bit for bit). */
+#define KB_VDIV 2 /* no index when the distinct words' trigrams would take over 1/KB_VDIV of the text size (+ 4 MB):
+                     text of mostly unique tokens (hex, base64) gains nothing from it */
+static void kb_unindex(Kb *k)
+{
+    free(k->vt);
+    free(k->vo);
+    free(k->ws);
+    free(k->wo);
+    free(k->clen);
+    k->vt = NULL;
+    k->vo = NULL;
+    k->ws = NULL;
+    k->wo = NULL;
+    k->clen = NULL;
+    k->nv = 0;
+    k->ctot = 0;
+}
+/* grows *p to hold at least need elements of es bytes; 0 = no memory (*p unchanged) */
+static int kb_grow(void **p, size_t *cap, size_t need, size_t es)
+{
+    size_t nc;
+    void *np;
+    if (need <= *cap)
+        return 1;
+    nc = *cap ? *cap : 1024;
+    while (nc < need)
+        nc *= 2;
+    np = realloc(*p, nc * es);
+    if (!np)
+        return 0;
+    *p = np;
+    *cap = nc;
+    return 1;
+}
+typedef struct
+{
+    unsigned long long *hk; /* word table: hash of the trigram list (0 = empty slot) -> word number hv */
+    int *hv;
+    size_t hcap, vtcap, vocap, nvt, vmax;
+} KbIdx;
+/* the number of the word with trigrams t[0, n), added when new; -1 = no memory or too many distinct words */
+static int kb_word_id(Kb *k, KbIdx *X, const unsigned *t, size_t n)
+{
+    unsigned long long h = 1469598103934665603ull;
+    size_t s;
+    int id;
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ t[i]) * 1099511628211ull;
+    if (!h)
+        h = 1;
+    s = (size_t)h & (X->hcap - 1);
+    for (; X->hk[s]; s = (s + 1) & (X->hcap - 1))
+        if (X->hk[s] == h)
+        {
+            int v = X->hv[s];
+            if (k->vo[v + 1] - k->vo[v] == n && !memcmp(k->vt + k->vo[v], t, n * sizeof(unsigned)))
+                return v;
+        }
+    if (X->nvt + n > X->vmax || k->nv >= 0x7FFFFFF0 || !kb_grow((void **)&k->vt, &X->vtcap, X->nvt + n, sizeof(unsigned)) ||
+        !kb_grow((void **)&k->vo, &X->vocap, (size_t)k->nv + 2, sizeof(size_t)))
+        return -1;
+    memcpy(k->vt + X->nvt, t, n * sizeof(unsigned));
+    X->nvt += n;
+    id = k->nv++;
+    k->vo[id] = X->nvt - n;
+    k->vo[id + 1] = X->nvt;
+    X->hk[s] = h;
+    X->hv[s] = id;
+    if (2 * (size_t)k->nv > X->hcap)
+    { /* keep the table at most half full */
+        size_t nc = X->hcap * 2;
+        unsigned long long *nk = (unsigned long long *)calloc(nc, sizeof(unsigned long long));
+        int *nv = (int *)malloc(nc * sizeof(int));
+        if (!nk || !nv)
+        {
+            free(nk);
+            free(nv);
+            return -1;
+        }
+        for (size_t i = 0; i < X->hcap; i++)
+            if (X->hk[i])
+            {
+                size_t t2 = (size_t)X->hk[i] & (nc - 1);
+                while (nk[t2])
+                    t2 = (t2 + 1) & (nc - 1);
+                nk[t2] = X->hk[i];
+                nv[t2] = X->hv[i];
+            }
+        free(X->hk);
+        free(X->hv);
+        X->hk = nk;
+        X->hv = nv;
+        X->hcap = nc;
+    }
+    return id;
+}
+/* Builds the search index of k (after the last kb_add_doc; the scan thread does it before installing the folder).
+   Memory: 1-3 bytes per word of text plus the distinct words. Returns 1 when built; 0 without memory or for text of
+   mostly unique tokens (then there is no index and kb_search reads the text). */
+static int kb_index(Kb *k)
+{
+    KbIdx X = {0};
+    unsigned *wt = NULL; /* the current word's trigrams */
+    size_t wcap = 0, wscap = 0, nws = 0;
+    int ok = 1;
+    kb_unindex(k);
+    if (!k->nc)
+        return 0;
+    X.vmax = (k->bytes / KB_VDIV + 4194304) / sizeof(unsigned);
+    X.hcap = 65536;
+    X.hk = (unsigned long long *)calloc(X.hcap, sizeof(unsigned long long));
+    X.hv = (int *)malloc(X.hcap * sizeof(int));
+    k->wo = (size_t *)malloc(((size_t)k->nc + 1) * sizeof(size_t));
+    k->clen = (int *)malloc((size_t)k->nc * sizeof(int));
+    if (!X.hk || !X.hv || !k->wo || !k->clen)
+        ok = 0;
+    for (int c = 0; ok && c < k->nc; c++)
+    { /* the words of the chunk, as kb_tri cuts them */
+        const KbChunk *ch = &k->c[c];
+        const char *s = k->d[ch->doc].text + ch->a;
+        size_t n = ch->b - ch->a, i = 0, wn = 0;
+        unsigned p1 = 0, p2 = 0;
+        long long m = 0;
+        int word = 0;
+        k->wo[c] = nws;
+        while (ok && (i < n || word))
+        {
+            unsigned x = 0;
+            int id;
+            if (i < n)
+                x = (unsigned char)s[i] < 0x80 ? kb_asc[(unsigned char)s[i++]] : kb_next(s, n, &i);
+            if (!x && !word)
+                continue;
+            if (!kb_grow((void **)&wt, &wcap, wn + 2, sizeof(unsigned)))
+            {
+                ok = 0;
+                break;
+            }
+            if (x)
+            {
+                if (!word)
+                    p1 = p2 = 0, word = 1, wn = 0;
+                wt[wn++] = kb_h3(p1, p2, x);
+                p1 = p2;
+                p2 = x;
+                continue;
+            }
+            word = 0;
+            wt[wn++] = kb_h3(p1, p2, 0); /* "yz " */
+            m += (long long)wn;
+            id = kb_word_id(k, &X, wt, wn);
+            if (id < 0 || !kb_grow((void **)&k->ws, &wscap, nws + 5, 1))
+            {
+                ok = 0;
+                break;
+            }
+            for (unsigned v = (unsigned)id;; v >>= 7)
+            {
+                k->ws[nws++] = (unsigned char)(v < 0x80 ? v : (v & 0x7F) | 0x80);
+                if (v < 0x80)
+                    break;
+            }
+        }
+        if (ok)
+        {
+            k->clen[c] = (int)m;
+            k->ctot += m;
+        }
+    }
+    free(wt);
+    free(X.hk);
+    free(X.hv);
+    if (!ok || !k->nv)
+    {
+        kb_unindex(k);
+        return 0;
+    }
+    k->wo[k->nc] = nws;
+    { /* give back the spare room */
+        unsigned char *w2 = (unsigned char *)realloc(k->ws, nws);
+        unsigned *v2 = (unsigned *)realloc(k->vt, X.nvt * sizeof(unsigned));
+        if (w2)
+            k->ws = w2;
+        if (v2)
+            k->vt = v2;
+    }
+    return 1;
+}
+
 static int kb_hit_cmp(const void *a, const void *b)
 {
     double x = ((const KbHit *)a)->score, y = ((const KbHit *)b)->score;
@@ -436,13 +696,13 @@ static int kb_wmatch(const KbWord *w, const unsigned short *row)
    0 also when the query has no word to search for ("ok", "thanks"). */
 static int kb_search(const Kb *k, const char *q, KbHit *out, int maxk, double mincov)
 {
-    unsigned qh[KB_QMAX], tab[1024], *tri = NULL;
+    unsigned qh[KB_QMAX], tab[1024];
     short slot[1024];
     KbWord W[KB_WMAX];
     unsigned short *tf;
     double idf[KB_QMAX], avg = 0, k1 = 1.2, bb = 0.75, best = 0, known = 0;
-    int nq = 0, nw, *df, *clen, nh = 0, r = 0;
-    size_t cap = 0;
+    int nq = 0, nw, *df, *clen_own = NULL, *cand, ncand = 0, nh = 0, r = 0;
+    const int *clen;
     KbHit *all;
     unsigned char *wm;
     if (!k || !k->nc || maxk <= 0)
@@ -451,48 +711,143 @@ static int kb_search(const Kb *k, const char *q, KbHit *out, int maxk, double mi
     nw = kb_qwords(q, W, qh, &nq, tab, slot);
     if (!nw)
         return 0;
-    tf = (unsigned short *)calloc((size_t)k->nc * (size_t)nq, sizeof(unsigned short));
+    cand = (int *)malloc((size_t)k->nc * sizeof(int)); /* the chunks with a query trigram; rows of tf / wm follow it */
     df = (int *)calloc((size_t)nq, sizeof(int));
-    clen = (int *)malloc((size_t)k->nc * sizeof(int));
-    for (int c = 0; c < k->nc; c++)
-    { /* one pass over every chunk: trigram counts of the query's trigrams */
-        const KbChunk *ch = &k->c[c];
-        size_t len = ch->b - ch->a, m;
-        unsigned short *row = tf + (size_t)c * (size_t)nq;
-        if (2 * len + 2 > cap)
-        {
-            cap = 2 * len + 2;
-            tri = (unsigned *)realloc(tri, cap * sizeof(unsigned));
-        }
-        m = kb_tri(k->d[ch->doc].text + ch->a, len, tri);
-        clen[c] = (int)m;
-        avg += (double)m;
-        for (size_t i = 0; i < m; i++)
-        {
-            unsigned h = tri[i], s = h & 1023;
-            while (tab[s] && tab[s] != h)
-                s = (s + 1) & 1023;
-            if (tab[s] && row[slot[s]] < 65535)
-                row[slot[s]]++;
-        }
-        for (int j = 0; j < nq; j++)
-            if (row[j])
-                df[j]++;
+    if (!k->ws)
+        clen_own = (int *)malloc((size_t)k->nc * sizeof(int));
+    clen = k->ws ? k->clen : clen_own;
+    if (!cand || !df || !clen)
+    {
+        free(cand);
+        free(df);
+        free(clen_own);
+        return 0;
     }
-    free(tri);
+    if (k->ws)
+    { /* index: which query trigrams each distinct word has (co[v] = 1 + start of its list in cl, -1 ends a list;
+         0 = none), then per chunk the sum over its words */
+        unsigned *co = (unsigned *)calloc((size_t)k->nv, sizeof(unsigned));
+        short *cl = NULL;
+        size_t ncl = 0, clcap = 0, tfcap = 0;
+        int ok = co != NULL;
+        tf = NULL;
+        for (int v = 0; ok && v < k->nv; v++)
+        {
+            size_t st = ncl;
+            for (size_t i = k->vo[v]; ok && i < k->vo[v + 1]; i++)
+            {
+                unsigned h = k->vt[i], s = h & 1023;
+                while (tab[s] && tab[s] != h)
+                    s = (s + 1) & 1023;
+                if (tab[s])
+                {
+                    ok = kb_grow((void **)&cl, &clcap, ncl + 2, sizeof(short));
+                    if (ok)
+                        cl[ncl++] = slot[s];
+                }
+            }
+            if (ok && ncl > st)
+            {
+                cl[ncl++] = -1;
+                co[v] = (unsigned)st + 1;
+            }
+        }
+        for (int c = 0; ok && c < k->nc; c++)
+        {
+            const unsigned char *p = k->ws + k->wo[c], *e = k->ws + k->wo[c + 1];
+            unsigned short *row;
+            int any = 0;
+            if (!kb_grow((void **)&tf, &tfcap, (size_t)ncand + 1, (size_t)nq * sizeof(unsigned short)))
+            {
+                ok = 0;
+                break;
+            }
+            row = tf + (size_t)ncand * (size_t)nq;
+            memset(row, 0, (size_t)nq * sizeof(unsigned short));
+            while (p < e)
+            {
+                unsigned v = 0, sh = 0, b;
+                do
+                {
+                    b = *p++;
+                    v |= (b & 0x7F) << sh;
+                    sh += 7;
+                } while (b & 0x80);
+                if (co[v])
+                    for (const short *t = cl + co[v] - 1; *t >= 0; t++)
+                        if (row[*t] < 65535)
+                            row[*t]++;
+            }
+            for (int j = 0; j < nq; j++)
+                if (row[j])
+                {
+                    df[j]++;
+                    any = 1;
+                }
+            if (any)
+                cand[ncand++] = c;
+        }
+        free(co);
+        free(cl);
+        if (!ok)
+        {
+            free(tf);
+            free(cand);
+            free(df);
+            return 0;
+        }
+        if (!tf)
+            tf = (unsigned short *)malloc(sizeof(unsigned short)); /* no chunk has a query trigram */
+        avg = (double)k->ctot;
+    }
+    else
+    { /* no index: read every chunk */
+        for (int c = 0; c < k->nc; c++)
+            cand[ncand++] = c;
+        tf = (unsigned short *)calloc((size_t)ncand * (size_t)nq, sizeof(unsigned short));
+        for (int x = 0; tf && x < ncand; x++)
+        {
+            const KbChunk *ch = &k->c[x];
+            unsigned short *row = tf + (size_t)x * (size_t)nq;
+            size_t m = kb_count(k->d[ch->doc].text + ch->a, ch->b - ch->a, tab, slot, row);
+            clen_own[x] = (int)m;
+            avg += (double)m;
+            for (int j = 0; j < nq; j++)
+                if (row[j])
+                    df[j]++;
+        }
+    }
+    if (!tf)
+    {
+        free(cand);
+        free(df);
+        free(clen_own);
+        return 0;
+    }
     avg /= k->nc;
     if (avg < 1)
         avg = 1;
     for (int j = 0; j < nq; j++)
         idf[j] = log(1.0 + ((double)k->nc - df[j] + 0.5) / (df[j] + 0.5));
-    wm = (unsigned char *)calloc((size_t)k->nc * (size_t)nw, 1); /* word w is in chunk c */
+    wm = (unsigned char *)calloc((size_t)(ncand ? ncand : 1) * (size_t)nw, 1); /* word v is in chunk cand[x] */
+    all = (KbHit *)malloc((size_t)(ncand ? ncand : 1) * sizeof(KbHit));
+    if (!wm || !all)
+    {
+        free(wm);
+        free(all);
+        free(tf);
+        free(cand);
+        free(df);
+        free(clen_own);
+        return 0;
+    }
     for (int v = 0; v < nw; v++)
         W[v].df = 0;
-    for (int c = 0; c < k->nc; c++)
+    for (int x = 0; x < ncand; x++)
         for (int v = 0; v < nw; v++)
-            if (kb_wmatch(&W[v], tf + (size_t)c * (size_t)nq))
+            if (kb_wmatch(&W[v], tf + (size_t)x * (size_t)nq))
             {
-                wm[(size_t)c * (size_t)nw + v] = 1;
+                wm[(size_t)x * (size_t)nw + v] = 1;
                 W[v].df++;
             }
     for (int v = 0; v < nw; v++)
@@ -501,11 +856,11 @@ static int kb_search(const Kb *k, const char *q, KbHit *out, int maxk, double mi
         if (W[v].df)
             known += W[v].idf;
     }
-    all = (KbHit *)malloc((size_t)k->nc * sizeof(KbHit));
-    for (int c = 0; c < k->nc; c++)
+    for (int x = 0; x < ncand; x++)
     {
-        const unsigned short *row = tf + (size_t)c * (size_t)nq;
-        const unsigned char *m = wm + (size_t)c * (size_t)nw;
+        int c = cand[x];
+        const unsigned short *row = tf + (size_t)x * (size_t)nq;
+        const unsigned char *m = wm + (size_t)x * (size_t)nw;
         double sc = 0, cov = 0, norm = k1 * (1 - bb + bb * clen[c] / avg);
         int rare = 0;
         for (int v = 0; v < nw; v++)
@@ -537,8 +892,9 @@ static int kb_search(const Kb *k, const char *q, KbHit *out, int maxk, double mi
     free(all);
     free(wm);
     free(tf);
+    free(cand);
     free(df);
-    free(clen);
+    free(clen_own);
     return r;
 }
 /* a short message that points back to the conversation ("and for part-timers?", "what if that fails?", "és ha

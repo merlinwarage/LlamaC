@@ -73,11 +73,20 @@ typedef struct
     int loop_stall;                    /* sessions in a row before this one that saved nothing (loop_progress) */
     int lmark;                         /* marked in the sidebar for deleting several (memory only) */
     int fit_thin;                      /* the last request left out earlier turns' reasoning to fit (memory only) */
+    char *digest; /* memory digest in this chat's system message (saved "llamacDigest"; "" = none, NULL = not made yet).
+                     Made once (request.h digest_cached): a later memory_save, a restart or another chat must not
+                     change the system message - that made the server reprocess the whole chat (measured). */
     long long cache_req, cache_hit, cache_tot; /* requests and prompt tokens: reused from the server's cache / all
                                                   (this session, memory only; the context view shows them) */
+    char gid[40];     /* conv_list.h conv_gid: LlamaC Loop task key, valid while gid_gen == g_gid_gen (memory only) */
+    unsigned gid_gen;
 } Conv;
+/* bumped whenever the set of chats or a LlamaC Loop link changes: every cached task key (Conv.gid) is then made
+   again. The sidebar asks for it per row on every paint and every 90 ms while working; walking the chain with a
+   linear id search each time was O(chain x chats) per call. */
+static unsigned g_gid_gen = 1;
+static void gid_touch(void) { g_gid_gen++; }
 
-static Conv *g_dig_conv; /* request.h: conversation the memory digest was snapshotted for */
 static Conv *g_rd_conv;  /* render.h: conversation currently shown in the chat view */
 static unsigned g_ctr;
 static void mkid(char *out) { snprintf(out, 40, "%llx-%x", (unsigned long long)time(NULL), ++g_ctr); }
@@ -91,6 +100,10 @@ static void kid_add(Conv *c, int parent, int i)
     }
     p->kids[p->nk++] = i;
 }
+/* a user message that starts a new turn: not one sent while the model worked (Node.mid) and not one the LlamaC Loop
+   wrote (handoff request, continue, nudge: Node.loop) - the task goes on across those. The one rule for "the current
+   turn" in request.h (reasoning replay, tier 1, fitting, repeat note) and the context view. */
+static int turn_start(const Node *m) { return m->role == ROLE_USER && !m->mid && !m->loop; }
 static int node_add(Conv *c, int parent, int role)
 {
     if (c->cnt == c->cap)
@@ -134,8 +147,6 @@ static Conv *conv_new(void)
 }
 static void conv_free(Conv *c)
 {
-    if (g_dig_conv == c)
-        g_dig_conv = NULL;
     if (g_rd_conv == c)
         g_rd_conv = NULL;
     for (int i = 0; i < c->cnt; i++)
@@ -162,6 +173,7 @@ static void conv_free(Conv *c)
     }
     free(c->n);
     free(c->name);
+    free(c->digest);
     free(c);
 }
 static void tk_clear(Node *n)

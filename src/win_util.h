@@ -43,28 +43,52 @@ static void set_status(const char *s)
     free(w);
 }
 static long long now_ms(void) { return (long long)time(NULL) * 1000; }
-static unsigned char *read_file(const wchar_t *path, size_t *len)
+/* the whole file, NUL-terminated; NULL when it cannot be opened or read, there is no memory, or it is larger than
+   max bytes - then *len is its size (> max), so the caller can tell "too large" from "unreadable" (*len 0) */
+static unsigned char *read_file_max(const wchar_t *path, size_t *len, unsigned long long max)
 {
     HANDLE f = CreateFileW(path, GENERIC_READ,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, 0, NULL);
+    LARGE_INTEGER sz;
+    unsigned char *b;
+    size_t total = 0;
+    *len = 0;
     if (f == INVALID_HANDLE_VALUE)
         return NULL;
-    LARGE_INTEGER sz;
-    GetFileSizeEx(f, &sz);
-    if (sz.QuadPart > 100LL * 1024 * 1024)
+    if (!GetFileSizeEx(f, &sz) || sz.QuadPart < 0)
+    { /* not a disk file (a device, a pipe): its size is unknown */
+        CloseHandle(f);
+        return NULL;
+    }
+    if ((unsigned long long)sz.QuadPart > max)
+    {
+        *len = (size_t)sz.QuadPart;
+        CloseHandle(f);
+        return NULL;
+    }
+    b = (unsigned char *)malloc((size_t)sz.QuadPart + 1);
+    if (!b)
     {
         CloseHandle(f);
         return NULL;
     }
-    unsigned char *b = (unsigned char *)malloc((size_t)sz.QuadPart + 1);
-    DWORD got = 0;
-    ReadFile(f, b, (DWORD)sz.QuadPart, &got, NULL);
+    while (total < (size_t)sz.QuadPart)
+    { /* ReadFile takes a DWORD: read large files in parts */
+        size_t want = (size_t)sz.QuadPart - total;
+        DWORD got = 0;
+        if (want > 0x40000000)
+            want = 0x40000000;
+        if (!ReadFile(f, b + total, (DWORD)want, &got, NULL) || !got)
+            break;
+        total += got;
+    }
     CloseHandle(f);
-    b[got] = 0;
-    *len = got;
+    b[total] = 0;
+    *len = total;
     return b;
 }
+static unsigned char *read_file(const wchar_t *path, size_t *len) { return read_file_max(path, len, 100ULL * 1024 * 1024); }
 static int write_file(const wchar_t *path, const char *d, size_t len)
 {
     HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);

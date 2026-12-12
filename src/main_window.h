@@ -451,6 +451,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         cp_apply(); /* copilot mode: tray icon and hotkey */
         if (G.copilot)
             cp_show(); /* the main window stays hidden (WinMain did not show it) */
+        if (!g_ev_on)
+            load_fail_show(); /* chat files that are not in the list (too large, damaged) */
         ev_start(); /* --run test mode: send the prompt */
         return 0;
     case WM_SIZE:
@@ -928,8 +930,14 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 render_all();
                 save_all();
                 ms_save();
-                if (!cont && genConv && genNode < genConv->cnt && genConv->n[genNode].trunc && !g_stop)
-                    set_status("The reply was cut at Max tokens. Edit reply -> Continue from here lets the model go on.");
+                {
+                    LONG dropped = InterlockedExchange(&g_w_dropped, 0);
+                    if (!cont && dropped && !g_stop)
+                        set_status("A tool call was cut at Max tokens and was not run. Raise Max tokens in Settings, or ask for "
+                                   "smaller steps (e.g. write a long file in parts).");
+                    else if (!cont && genConv && genNode < genConv->cnt && genConv->n[genNode].trunc && !g_stop)
+                        set_status("The reply was cut at Max tokens. Edit reply -> Continue from here lets the model go on.");
+                }
                 if (!busy)
                 {
                     if (g_stop && g_queue_text)

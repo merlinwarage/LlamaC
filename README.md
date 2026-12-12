@@ -173,7 +173,7 @@ MCP servers give the model more tools, for example for databases, browsers or we
 | Key           | Meaning                                                     |
 | ------------- | ----------------------------------------------------------- |
 | `command`     | the program that runs a local server, with `args` and `env` |
-| `cwd`         | the folder it starts in                                     |
+| `cwd`         | the folder it starts in (default: your root folder, if set) |
 | `url`         | the address of an HTTP server, with optional `headers`      |
 | `autoApprove` | `true`, or a list of tool names that run without asking     |
 | `timeout`     | seconds per request (default 60)                            |
@@ -282,7 +282,7 @@ LlamaC checks GitHub for a new release when it starts (you can turn this off in 
 - Tools need a model with tool-calling support, and `llama-server --jinja`.
 - MCP support covers tools only.
 - Documents are read as text: no OCR for scanned PDFs, no encrypted PDFs, and no old `.doc` or `.xls` files.
-- Attachments can be up to 100 MB each.
+- Attachments can be up to 100 MB each. A chat with all its attachments can be up to 1 GB; LlamaC warns you when a chat gets bigger, and at start-up it names any chat file it could not load.
 - Markdown support covers what models usually write, not every detail of the standard.
 - Claude works only through Anthropic's OpenAI-compatible endpoint, which doesn't return Claude's thinking.
 

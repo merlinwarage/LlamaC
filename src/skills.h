@@ -20,10 +20,14 @@ typedef struct
 static Skill *g_sk; /* guarded by tl_enter: use_skill runs on tool threads */
 static int g_nsk;
 static char g_skused[1024]; /* skills invoked with /name in this session: use_skill reaches them too */
+static int g_sk_needtool;   /* a /name skill with companion files was used while no skill is ticked: use_skill must exist */
 
 static const char SK_INTRO[] = "Load one of the user's skills: instructions (and files) for a kind of task. When the user's request matches a skill below, call this before starting and follow what it says. Available:";
-static const char SK_SCHEMA_A[] = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"enum\":[";
-static const char SK_SCHEMA_B[] = "]},\"file\":{\"type\":\"string\",\"description\":\"Optional: a file in the skill's folder that the skill refers to, e.g. references/api.md. Omit to load the skill itself.\"}},\"required\":[\"name\"]}";
+static const char SK_INTRO_USED[] = "Read a file of a skill the user invoked with /name (its instructions are already in the user's message): give the skill's name and the file.";
+/* no enum of names: the list changes only with the ticked skills (the description), and a skill invoked with /name
+   must stay reachable without changing the tools array (a server grammar would refuse a name outside an enum) */
+static const char SK_SCHEMA_A[] = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"The skill's name";
+static const char SK_SCHEMA_B[] = "\"},\"file\":{\"type\":\"string\",\"description\":\"Optional: a file in the skill's folder that the skill refers to, e.g. references/api.md. Omit to load the skill itself.\"}},\"required\":[\"name\"]}";
 
 static int skill_name_ok(const char *n)
 {
@@ -144,11 +148,13 @@ static void skills_scan(void)
     free(old);
 }
 static int sk_offered(const Skill *s) { return !s->hidden && (name_in_list(G.skillon, s->name) || name_in_list(g_skused, s->name)); }
-/* (re)registers use_skill with the ticked skills; not at all when none is ticked */
+/* (re)registers use_skill with the ticked skills; not at all when none is ticked (unless a /name skill needs it for
+   its files). Skills used with /name are NOT listed: listing them changed the tools array mid-chat, and the server
+   reprocessed the whole prompt (measured 2026-12-12: 3638 tokens, 11 s); skill_call accepts them by name. */
 static void skills_register(void)
 {
     SB d = {0}, sc = {0};
-    int n = 0, same = 0;
+    int n = 0, same = 0, want;
     skills_scan();
     if (G.tools_on)
     {
@@ -156,7 +162,7 @@ static void skills_register(void)
         sb_puts(&sc, SK_SCHEMA_A);
         tl_enter();
         for (int i = 0; i < g_nsk; i++)
-            if (sk_offered(&g_sk[i]))
+            if (!g_sk[i].hidden && name_in_list(G.skillon, g_sk[i].name))
             {
                 size_t L = strlen(g_sk[i].desc);
                 sb_puts(&d, "\n- ");
@@ -165,20 +171,27 @@ static void skills_register(void)
                 sb_add(&d, g_sk[i].desc, tx_cut(g_sk[i].desc, L, SK_DESC_SENT));
                 if (L > SK_DESC_SENT)
                     sb_puts(&d, "...");
-                sb_puts(&sc, n++ ? "," : "");
-                sb_json(&sc, g_sk[i].name);
+                n++;
             }
+        if (!n)
+        {
+            d.n = 0;
+            sb_puts(&d, SK_INTRO_USED);
+        }
         sb_puts(&sc, SK_SCHEMA_B);
+        want = n || g_sk_needtool;
         /* unchanged: keep the tool where it is, so the request (and the server's KV cache) stays the same */
         for (int i = 0; i < g_ntools; i++)
             if (!strcmp(g_tools[i].name, "use_skill"))
-                same = n && !strcmp(g_tools[i].desc, sbs(&d)) && !strcmp(g_tools[i].schema, sbs(&sc));
+                same = want && !strcmp(g_tools[i].desc, sbs(&d)) && !strcmp(g_tools[i].schema, sbs(&sc));
         tl_leave();
     }
+    else
+        want = 0;
     if (!same)
     {
         tool_del("use_skill");
-        if (n)
+        if (want)
             tool_add("use_skill", sbs(&d), sbs(&sc), 0, 0, "use_skill", 1, 0);
     }
     free(d.p);
@@ -375,9 +388,22 @@ static int skill_attach(Node *u, const char *text)
     }
     free(body);
     if (!name_in_list(G.skillon, name) && !name_in_list(g_skused, name))
-    { /* let use_skill read its companion files */
+    { /* use_skill reaches its companion files by name; the tool itself changes only when it does not exist yet and
+         the skill has files to read (tools_schema changes = the server reprocesses the whole prompt) */
+        SB f = {0};
+        int nf = 0, have = 0;
         name_list_set(g_skused, sizeof g_skused, name, 1);
-        skills_register();
+        sk_files(&f, dir, L"", 0, &nf);
+        free(f.p);
+        tl_enter();
+        for (int i = 0; i < g_ntools; i++)
+            have |= !strcmp(g_tools[i].name, "use_skill");
+        tl_leave();
+        if (nf && !have)
+        {
+            g_sk_needtool = 1;
+            skills_register();
+        }
     }
     return 1;
 }

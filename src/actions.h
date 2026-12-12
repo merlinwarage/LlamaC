@@ -619,7 +619,9 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     g_req_notools = g_loop_phase == 1; /* LlamaC Loop handoff notes: tool_choice "none" */
     j->body = build_request(cur, &G);
     g_req_notools = 0;
-    g_job_chars = g_req_chars;
+    /* a request with images / audio is not used for calibration: their tokens are in prompt_n but their base64 is
+       not in the character count (measured: one 1280x800 image moved 2.48 to 1.80 chars per token) */
+    g_job_chars = g_req_media ? 0 : g_req_chars;
     j->base_off = prefill ? (int)strlen(prefill) : 0;
     gl[0] = strlen(cur->n[a].content); /* streamed text is appended after the prefill */
     gc[0] = gl[0] + 1;
@@ -1280,9 +1282,12 @@ static void act_import(void)
     if (!GetOpenFileNameW(&o))
         return;
     size_t len;
-    unsigned char *b = read_file(f, &len);
+    unsigned char *b = read_file_max(f, &len, CHAT_MAX_BYTES); /* an export of a chat with attachments can be large */
     if (!b)
+    {
+        set_status(len > CHAT_MAX_BYTES ? "Import: the file is larger than 1 GB" : "Import: the file cannot be read");
         return;
+    }
     J *r = json_parse((char *)b);
     int added = 0;
     if (r)

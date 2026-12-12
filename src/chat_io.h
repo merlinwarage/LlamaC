@@ -67,6 +67,11 @@ static void conv_json(SB *s, Conv *c)
         if (c->loop_stall > 0)
             sb_printf(s, ",\"llamacLoopStall\":%d", c->loop_stall);
     }
+    if (c->digest && c->digest[0])
+    { /* the memory digest its system message was sent with (request.h digest_cached; ignored by the WebUI) */
+        sb_puts(s, ",\"llamacDigest\":");
+        sb_json(s, c->digest);
+    }
     sb_puts(s, "},\"messages\":[");
     for (int i = 0; i < c->cnt; i++)
     {
@@ -185,6 +190,8 @@ static Conv *conv_from_json(J *o, int newid)
         snprintf(c->loop_prev, sizeof c->loop_prev, "%s", s);
     if ((s = j_str(j_get(cj, "llamacLoopNext"))) != NULL)
         snprintf(c->loop_next, sizeof c->loop_next, "%s", s);
+    if ((s = j_str(j_get(cj, "llamacDigest"))) != NULL && *s)
+        c->digest = xstrdup(s);
     for (J *e = ms->child; e; e = e->next, i++)
     {
         const char *type = j_str(j_get(e, "type"));

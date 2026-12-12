@@ -539,7 +539,10 @@ static char *tc_args_fix(const char *s)
                     ok = 1;
                     for (int i = 1; i <= 4; i++)
                         if (!isxdigit((unsigned char)e[i]))
+                        {
                             ok = 0;
+                            break; /* stop at the first non-hex character: it may be the terminating NUL */
+                        }
                 }
                 if (ok)
                 {
@@ -592,6 +595,39 @@ static char *tc_args_fix(const char *s)
         return NULL;
     }
     return o.p ? o.p : xstrdup("");
+}
+/* A reply cut at Max tokens (finish_reason "length"): only calls whose arguments are complete JSON stay. A cut call
+   must never run: its file content or command is missing its end, and a "bad arguments" answer makes the model
+   repeat the same oversized call until the round limit. A call with no arguments at all was cut right after its
+   name. Returns how many calls were removed. */
+static int tcs_drop_cut(TcSet *t)
+{
+    int dropped = 0;
+    for (int i = 0; i < t->n; i++)
+    {
+        TcAcc *a = &t->a[i];
+        J *j = NULL;
+        if (!a->used || !a->name[0])
+            continue;
+        if (a->args.n)
+        {
+            char *fx;
+            j = json_parse_strict(sbs(&a->args));
+            if (!j && (fx = tc_args_fix(sbs(&a->args))) != NULL)
+            {
+                j = json_parse_strict(fx);
+                free(fx);
+            }
+        }
+        if (j)
+        {
+            j_free(j);
+            continue;
+        }
+        a->used = 0;
+        dropped++;
+    }
+    return dropped;
 }
 
 /* "Read-File", "functions.read_file", "default_api:read_file", " `read_file` " -> "read_file" */

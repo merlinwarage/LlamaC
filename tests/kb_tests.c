@@ -36,6 +36,36 @@ static int nhits(Kb *k, const char *q)
     KbHit h[8];
     return kb_search(k, q, h, 8, KB_MINCOV);
 }
+/* the same hits (chunks, scores, coverage: bit for bit) with and without the index; k has none on entry and exit */
+static int same_hits(Kb *k, const char *q, double mincov)
+{
+    KbHit a[16], b[16];
+    int na = kb_search(k, q, a, 16, mincov), nb, ok;
+    if (!kb_index(k))
+        return 0;
+    nb = kb_search(k, q, b, 16, mincov);
+    kb_unindex(k);
+    ok = na == nb;
+    for (int i = 0; ok && i < na; i++)
+        ok = a[i].chunk == b[i].chunk && !memcmp(&a[i].score, &b[i].score, sizeof(double)) &&
+             !memcmp(&a[i].cov, &b[i].cov, sizeof(double));
+    if (!ok)
+        printf("  differs: \"%s\" %.1f: %d vs %d hits\n", q, mincov, na, nb);
+    return ok;
+}
+/* for an indexed k: the same hits without the index (k keeps it) */
+static int same_hits_idx(Kb *k, const char *q)
+{
+    Kb t = *k;
+    KbHit a[16], b[16];
+    int na = kb_search(k, q, a, 16, KB_MINCOV), nb, ok;
+    t.ws = NULL;
+    nb = kb_search(&t, q, b, 16, KB_MINCOV);
+    ok = na == nb;
+    for (int i = 0; ok && i < na; i++)
+        ok = a[i].chunk == b[i].chunk && !memcmp(&a[i].score, &b[i].score, sizeof(double));
+    return ok;
+}
 static char *rep(const char *s, int n)
 {
     SB o = {0};
@@ -54,6 +84,12 @@ int main(int argc, char **argv)
     CHECK(kb_fold(0xC1) == 'a' && kb_fold(0xE9) == 'e' && kb_fold(0xF6) == 'o' && kb_fold(0xFC) == 'u'); /* Á é ö ü */
     CHECK(kb_fold(0x150) == 'o' && kb_fold(0x151) == 'o' && kb_fold(0x170) == 'u' && kb_fold(0x171) == 'u'); /* Ő ő Ű ű */
     CHECK(kb_fold(0x160) == 's' && kb_fold(0x17E) == 'z' && kb_fold(0x142) == 'l');                       /* Š ž ł */
+    {
+        int ok = 1;
+        for (unsigned c = 0; c < 128; c++)
+            ok &= kb_asc[c] == kb_fold(c);
+        CHECK(ok); /* the ASCII fast path folds like kb_fold */
+    }
     CHECK(kb_fold(0xD7) == 0 && kb_fold(0x2014) == 0 && kb_fold(0x410) == 0x430 && kb_fold(0x4E2D) == 0x4E2D);
     {
         unsigned t1[64], t2[64];
@@ -163,6 +199,103 @@ int main(int argc, char **argv)
             CHECK(strncmp(k->d[k->c[h[i].chunk].doc].path, "it/vpn", 6) == 0);
         kb_free(k);
     }
+    { /* the index changes nothing but speed: a generated folder (fixed seed), many queries, three coverage levels */
+        static const char *const V[] = {"vpn", "printer", "toner", "szabadság", "szabadságot", "munkavállaló", "kitchen",
+                                        "coffee", "machine", "wireguard", "client", "account", "badge", "storage", "leave",
+                                        "employees", "árvíztűrő", "tükörfúrógép", "connection", "dropping", "restart",
+                                        "clock", "invoice", "számla", "határidő", "deadline", "server", "backup",
+                                        "restore", "network", "switch", "firewall", "policy", "travel", "expense",
+                                        "report", "meeting", "room", "parking", "garage", "key", "office", "2026",
+                                        "42", "q3", "budget", "tervezés", "jóváhagyás", "approval", "the", "and", "of"};
+        static const char *const Q[] = {"How do I connect to the VPN from home?", "where is the toner", "szabadságomat mikor",
+                                        "árvíztűrő tükörfúrógép", "invoice deadline számla határidő", "backup restore server",
+                                        "parking garage key office", "budget 2026 q3 approval", "travel expense report policy",
+                                        "firewall network switch", "nothing here at all zebra", "hány nap jár",
+                                        "coffee", "meeting room", "the and of", "42", "employees leave policy 2026",
+                                        "What if that fails?\nHow do I set up the VPN at home?", "wireguard clock dropping"};
+        Kb *k = kb_new();
+        unsigned x = 12345;
+        int bad = 0;
+        for (int d = 0; d < 60; d++)
+        {
+            SB t = {0};
+            char name[32];
+            int words = 50 + (int)((x = x * 1103515245u + 12345u) >> 16) % 900;
+            for (int w = 0; w < words; w++)
+            {
+                x = x * 1103515245u + 12345u;
+                sb_puts(&t, V[(x >> 16) % (sizeof V / sizeof *V)]);
+                sb_puts(&t, (x >> 8) % 11 == 0 ? ".\n\n" : (x >> 8) % 37 == 1 ? "\n# Heading\n" : " ");
+            }
+            snprintf(name, sizeof name, "d%02d.txt", d);
+            kb_add_doc(k, name, t.p ? t.p : xstrdup(""));
+        }
+        CHECK(k->nc > 100);
+        for (int i = 0; i < (int)(sizeof Q / sizeof *Q); i++)
+        {
+            bad += !same_hits(k, Q[i], KB_MINCOV);
+            bad += !same_hits(k, Q[i], KB_MINCOV2);
+            bad += !same_hits(k, Q[i], 0.0);
+        }
+        CHECK(bad == 0);
+        CHECK(kb_index(k) && k->ws && k->ctot > 0); /* kb_free releases an index too */
+        kb_free(k);
+        k = kb_new();
+        CHECK(!kb_index(k) && !k->ws); /* empty folder: no index, searches find nothing */
+        CHECK(kb_search(k, "vpn", NULL, 4, 0.5) == 0);
+        kb_free(k);
+    }
+    { /* 20000 distinct words: word numbers of 1, 2 and 3 bytes */
+        Kb *k = kb_new();
+        unsigned x = 777;
+        int bad = 0;
+        char q[96];
+        for (int d = 0; d < 40; d++)
+        {
+            SB t = {0};
+            char name[32];
+            for (int w = 0; w < 1000; w++)
+            {
+                char wd[32];
+                x = x * 1103515245u + 12345u;
+                snprintf(wd, sizeof wd, "%s%d%s", (x >> 8) % 3 ? "alfa" : "bravó", d * 500 + w % 500,
+                         (x >> 16) % 9 == 0 ? ".\n\n" : " ");
+                sb_puts(&t, wd);
+            }
+            snprintf(name, sizeof name, "w%02d.txt", d);
+            kb_add_doc(k, name, t.p);
+        }
+        CHECK(kb_index(k) && k->nv > 16384);
+        kb_unindex(k);
+        for (int i = 0; i < 40; i++)
+        {
+            snprintf(q, sizeof q, "alfa%d bravo%d alfa%d", i * 497, i * 503 % 20000, 19999 - i * 7);
+            bad += !same_hits(k, q, KB_MINCOV);
+            bad += !same_hits(k, q, 0.0);
+        }
+        CHECK(bad == 0);
+        kb_free(k);
+    }
+    { /* mostly unique tokens (2 MB of hex): no index, searches read the text */
+        Kb *k = kb_new();
+        SB t = {0};
+        unsigned x = 99;
+        char tok[40], last[40] = "";
+        KbHit h[4];
+        while (t.n < 2u * 1024 * 1024)
+        {
+            x = x * 1103515245u + 12345u;
+            snprintf(tok, sizeof tok, "%08x%08x", x, x * 2654435761u);
+            sb_puts(&t, tok);
+            sb_puts(&t, t.n % 1000 < 17 ? "\n\n" : " ");
+            if (t.n > 1024 * 1024 && !last[0])
+                strcpy(last, tok);
+        }
+        kb_add_doc(k, "hex.txt", t.p);
+        CHECK(!kb_index(k) && !k->ws);
+        CHECK(kb_search(k, last, h, 4, KB_MINCOV) >= 1);
+        kb_free(k);
+    }
     /* which messages are follow-ups (only those are searched with the previous message) */
     CHECK(kb_is_followup("What if that fails?"));
     CHECK(kb_is_followup("and for part-timers?"));
@@ -197,10 +330,32 @@ int main(int argc, char **argv)
             fclose(f);
             kb_add_doc(k, argv[i], b);
         }
+        static const char *const TQ[] = {"how does the request fitting shorten old tool results", "KV cache slot restore",
+                                         "settings dialog search box", "what is the default context limit", "the and of"};
+        int n = 0;
+        double t_scan = 0, t_idx = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            t0 = clock();
+            n = kb_search(k, TQ[i], h, 4, KB_MINCOV);
+            t_scan += (double)(clock() - t0);
+        }
         t0 = clock();
-        int n = kb_search(k, "how does the request fitting shorten old tool results", h, 4, KB_MINCOV);
-        printf("timing: %d docs, %d chunks, %.1f MB: search %.0f ms, %d hits\n", k->nd, k->nc, k->bytes / 1048576.0,
-               (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC, n);
+        CHECK(kb_index(k));
+        printf("timing: %d docs, %d chunks, %.1f MB: index built in %.0f ms, %d distinct words, %.1f MB\n", k->nd, k->nc,
+               k->bytes / 1048576.0, (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC, k->nv,
+               ((double)k->wo[k->nc] + (double)k->vo[k->nv] * 4 + (double)k->nv * 8 + (double)k->nc * 12) / 1048576.0);
+        for (int i = 0; i < 5; i++)
+        {
+            t0 = clock();
+            n = kb_search(k, TQ[i], h, 4, KB_MINCOV);
+            t_idx += (double)(clock() - t0);
+            printf("  \"%s\": %.0f ms\n", TQ[i], (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC);
+            CHECK(same_hits_idx(k, TQ[i]));
+        }
+        printf("  average of 5 queries: %.1f ms without the index, %.1f ms with it\n",
+               t_scan * 1000.0 / CLOCKS_PER_SEC / 5, t_idx * 1000.0 / CLOCKS_PER_SEC / 5);
+        n = kb_search(k, TQ[0], h, 4, KB_MINCOV);
         for (int i = 0; i < n; i++)
             printf("  %.2f cov %.2f  %s:%d\n", h[i].score, h[i].cov, k->d[k->c[h[i].chunk].doc].path, k->c[h[i].chunk].line);
         kb_free(k);

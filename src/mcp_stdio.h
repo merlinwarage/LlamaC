@@ -2,10 +2,14 @@
 #ifndef LLAMAC_MCP_STDIO_H
 #define LLAMAC_MCP_STDIO_H
 
-static void mcp_wq(SB *s, const char *a)
-{ /* append one command-line argument, quoted for CreateProcess */
+/* append one command-line argument, quoted for CreateProcess. forcmd: the line goes through cmd.exe (npx & co. are
+   .cmd files), which treats & | < > ^ ( ) as operators outside quotes, and a batch file's %* splits on , ; = - so
+   such arguments are quoted too ("https://host/sse?a=1&b=2" ran "b=2" as a second command). %VAR% still expands:
+   cmd has no escape for it inside quotes. */
+static void mcp_wq_x(SB *s, const char *a, int forcmd)
+{
     size_t bs = 0, k;
-    if (*a && !strpbrk(a, " \t\""))
+    if (*a && !strpbrk(a, forcmd ? " \t\"&|<>^(),;=" : " \t\""))
     {
         sb_puts(s, a);
         return;
@@ -35,6 +39,7 @@ static void mcp_wq(SB *s, const char *a)
         sb_putc(s, '\\');
     sb_putc(s, '"');
 }
+static void mcp_wq(SB *s, const char *a) { mcp_wq_x(s, a, 0); }
 static void mcp_wadd(wchar_t **o, size_t *len, size_t *cap, const wchar_t *s, size_t n)
 {
     if (*len + n + 1 > *cap)
@@ -174,6 +179,7 @@ static DWORD WINAPI mcp_reader(LPVOID arg)
     return 0;
 }
 
+static int fs_root(wchar_t *rfull, wchar_t *rfinal); /* tools_fs.h */
 static int mcp_stdio_open(McpSrv *s, J *cfg, char *err, size_t es)
 {
     SECURITY_ATTRIBUTES sa;
@@ -199,23 +205,38 @@ static int mcp_stdio_open(McpSrv *s, J *cfg, char *err, size_t es)
     else
     {
         sb_puts(&cl, "cmd.exe /d /s /c \"");
-        mcp_wq(&cl, cmd);
+        mcp_wq_x(&cl, cmd, 1);
     } /* npx & co. are .cmd files */
     for (J *a = args ? args->child : NULL; a; a = a->next)
         if (j_str(a))
         {
             sb_putc(&cl, ' ');
-            mcp_wq(&cl, j_str(a));
+            mcp_wq_x(&cl, j_str(a), !direct);
         }
     if (!direct)
         sb_putc(&cl, '"');
     wcl = w_from(sbs(&cl));
     free(cl.p);
     s->env = mcp_envblock(j_get(cfg, "env"));
-    if (cwd && *cwd)
+    s->nocwd = !(cwd && *cwd);
+    if (!s->nocwd)
         s->cwd = w_from(cwd);
+    else if (G.fsroot[0])
+    { /* no "cwd": the root folder, so relative paths in its results (playwright's .playwright-mcp\ files) are the ones
+         the file tools reach. Before (2026-12-12), servers ran in llamac's folder: a 1.7B model went looking for the
+         console log a navigate result named and wandered through the project instead (find, grep, README ...). */
+        wchar_t root[MAX_PATH];
+        DWORD at;
+        if (fs_root(root, NULL) && (at = GetFileAttributesW(root)) != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY))
+            s->cwd = _wcsdup(root);
+    }
     if (!CreatePipe(&inR, &inW, &sa, 0) || !CreatePipe(&outR, &outW, &sa, 0))
     {
+        if (inR)
+        { /* the first pipe was made: close it */
+            CloseHandle(inR);
+            CloseHandle(inW);
+        }
         snprintf(err, es, "cannot create pipes");
         free(wcl);
         return 0;

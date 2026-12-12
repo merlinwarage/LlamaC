@@ -633,14 +633,19 @@ static int pdf_is(const char *v, const char *e, const char *name) /* value is th
     size_t n = strlen(name);
     return v && v < e && (size_t)(e - v) >= n && !strncmp(v, name, n) && (v + n >= e || pdf_delim((unsigned char)v[n]));
 }
-static void pdf_add(Pdf *P, int num, const char *body, size_t blen, const unsigned char *st, size_t sl, char *own)
+/* 1 = added; 0 = refused (number out of range, no memory): the caller still owns `own` */
+static int pdf_add(Pdf *P, int num, const char *body, size_t blen, const unsigned char *st, size_t sl, char *own)
 {
     if (num < 0 || num > 8000000)
-        return;
+        return 0;
     if (P->n == P->cap)
     {
-        P->cap = P->cap ? P->cap * 2 : 256;
-        P->o = (PdfObj *)realloc(P->o, (size_t)P->cap * sizeof(PdfObj));
+        int nc = P->cap ? P->cap * 2 : 256;
+        PdfObj *no = (PdfObj *)realloc(P->o, (size_t)nc * sizeof(PdfObj));
+        if (!no)
+            return 0;
+        P->o = no;
+        P->cap = nc;
     }
     P->o[P->n].num = num;
     P->o[P->n].body = body;
@@ -649,6 +654,7 @@ static void pdf_add(Pdf *P, int num, const char *body, size_t blen, const unsign
     P->o[P->n].slen = sl;
     P->o[P->n].own = own;
     P->n++;
+    return 1;
 }
 /* stream data decoded (FlateDecode or none); NULL for other filters */
 static char *pdf_stream(Pdf *P, PdfObj *o, size_t *outn)
@@ -791,7 +797,7 @@ static int pdf_load(Pdf *P, const unsigned char *buf, size_t len)
             cnt = atoi(nv);
             first = atoi(fv);
             data = pdf_stream(P, o, &dn);
-            if (!data || first < 0 || (size_t)first > dn || cnt <= 0 || (size_t)cnt > dn)
+            if (!data || first < 0 || (size_t)first > dn || cnt <= 0 || (size_t)cnt > dn || cnt > 1000000)
             {
                 free(data);
                 continue;
@@ -800,6 +806,8 @@ static int pdf_load(Pdf *P, const unsigned char *buf, size_t len)
                 int *nums = (int *)malloc(((size_t)cnt + 1) * sizeof(int)), *offs = (int *)malloc(((size_t)cnt + 1) * sizeof(int));
                 const char *h = data, *he = data + first;
                 int k = 0;
+                if (!nums || !offs)
+                    cnt = 0;
                 for (; k < cnt; k++)
                 {
                     h = pdf_skipws(h, he);
@@ -820,8 +828,12 @@ static int pdf_load(Pdf *P, const unsigned char *buf, size_t len)
                         continue; /* untrusted: idx[] must not be read with a negative number */
                     if (nums[j] <= P->maxnum && P->idx[nums[j]] >= 0)
                         continue; /* a direct object of that number exists */
-                    pdf_add(P, nums[j], NULL, b - a, NULL, 0, xstrndup(data + a, b - a));
-                    P->o[P->n - 1].body = P->o[P->n - 1].own;
+                    { /* pdf_add refuses numbers over its limit: never patch "the last object" blindly (that was the
+                         previous object, a direct one: its body became NULL and the parser crashed on it) */
+                        char *cp = xstrndup(data + a, b - a);
+                        if (!pdf_add(P, nums[j], cp, b - a, NULL, 0, cp))
+                            free(cp);
+                    }
                 }
                 free(nums);
                 free(offs);

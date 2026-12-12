@@ -64,6 +64,9 @@ static void conv_delete(Conv *c)
         g_cp_exconv = NULL;
     if (cur == c)
         cur = NULL;
+    if (genConv == c) /* it keeps the last generating chat after the reply: save_all would write into freed memory */
+        genConv = NULL;
+    gid_touch(); /* the chat and its loop links are gone: task keys change */
     conv_free(c);
 }
 static void list_inval(int row)

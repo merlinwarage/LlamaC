@@ -185,6 +185,43 @@ static void conv_file(const Conv *c, wchar_t *out)
     _snwprintf(out, MAX_PATH, L"%ls\\chats\\%ls.json", dataDir, id);
     out[MAX_PATH - 1] = 0;
 }
+/* a chat file can be much larger than other files (base64 images and audio): 100 MB, the limit of read_file, made a
+   chat with ~25 screenshots disappear at the next start without a word. Larger files are still saved (nothing is
+   lost) but cannot be loaded again: the user is told when that happens. */
+#define CHAT_MAX_BYTES (1024ULL * 1024 * 1024)
+static SB g_load_fail; /* "file (reason)\n" for chat files that could not be loaded at start-up */
+static int g_load_nfail, g_big_warned;
+static void load_fail_note(const wchar_t *file, const char *why)
+{
+    char *f = u_from(file);
+    if (g_load_nfail < 12)
+        sb_printf(&g_load_fail, "%s (%s)\n", f, why);
+    g_load_nfail++;
+    free(f);
+}
+/* WM_APP_INIT: the chats that are not in the list, and where their files are */
+static void load_fail_show(void)
+{
+    SB m = {0};
+    char *d;
+    wchar_t *w;
+    if (!g_load_nfail)
+        return;
+    d = u_from(dataDir);
+    sb_printf(&m, "%d chat file%s could not be loaded and %s not in the chat list:\n\n", g_load_nfail, g_load_nfail > 1 ? "s" : "",
+              g_load_nfail > 1 ? "are" : "is");
+    sb_puts(&m, sbs(&g_load_fail));
+    if (g_load_nfail > 12)
+        sb_printf(&m, "... and %d more\n", g_load_nfail - 12);
+    sb_puts(&m, "\nThe files were not changed. They are in ");
+    sb_puts(&m, d);
+    sb_puts(&m, "\\chats");
+    w = w_from(sbs(&m));
+    MessageBoxW(owner_wnd(), w, L"llamac - chats not loaded", MB_OK | MB_ICONWARNING);
+    free(w);
+    free(m.p);
+    free(d);
+}
 static int save_one(Conv *c)
 {
     wchar_t p[MAX_PATH], d[MAX_PATH];
@@ -195,6 +232,12 @@ static int save_one(Conv *c)
     conv_json(&s, c);
     conv_file(c, p);
     ok = write_atomic(p, sbs(&s), s.n);
+    if (ok && s.n > CHAT_MAX_BYTES && !g_big_warned)
+    { /* saved, but too large to be loaded again: say so while the user can still remove attachments */
+        g_big_warned = 1;
+        set_status("This chat is over 1 GB (attachments): it is saved, but could not be loaded after a restart. "
+                   "Remove large attachments or continue in a new chat.");
+    }
     free(s.p);
     if (ok)
         c->dirty = 0;
@@ -236,6 +279,7 @@ static void convs_add(Conv *c)
     convs = (Conv **)realloc(convs, (size_t)(nconv + 1) * sizeof *convs);
     convs[nconv++] = c;
     c->dirty = 1;
+    gid_touch();
 }
 static void load_conv_json(const char *text)
 {
@@ -313,20 +357,24 @@ static void load_all(void)
                     continue;
                 _snwprintf(fp, MAX_PATH, L"%ls\\chats\\%ls", dataDir, fd.cFileName);
                 fp[MAX_PATH - 1] = 0;
-                if ((b = read_file(fp, &len)) != NULL)
+                if ((b = read_file_max(fp, &len, CHAT_MAX_BYTES)) != NULL)
                 {
                     int before = nconv;
                     load_conv_json((char *)b);
                     if (nconv > before)
                         convs[nconv - 1]->dirty = 0;
+                    else
+                        load_fail_note(fd.cFileName, len ? "not a valid chat file - damaged?" : "empty file");
                     free(b);
                 }
+                else
+                    load_fail_note(fd.cFileName, len > CHAT_MAX_BYTES ? "larger than 1 GB" : "cannot be read or not enough memory");
             } while (FindNextFileW(h, &fd));
             FindClose(h);
         }
     }
     data_path(L"chats.json", p);
-    if (!nconv && (b = read_file(p, &len)) != NULL)
+    if (!nconv && (b = read_file_max(p, &len, CHAT_MAX_BYTES)) != NULL)
     { /* first start after updating from the single-file format */
         J *r = json_parse((char *)b);
         if (r && r->t == J_ARR)

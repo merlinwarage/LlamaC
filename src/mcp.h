@@ -18,6 +18,7 @@ typedef struct McpSrv
     volatile LONG want_id, dead;
     char *volatile resp;
     wchar_t *cmdline, *cwd, *env;
+    int nocwd; /* mcp.json gives no "cwd": started in the root folder (when set), restarted when it changes */
     /* http */
     Url u;
     HINTERNET hses;
@@ -307,7 +308,11 @@ static char *mcp_call_tool(int srv, const char *rname, J *args)
    asks for; mcp_call checks the arguments against the real schema, asks for approval like a direct call and runs it.
    The tools array changes only when the servers, their sizes, the setting or the context size change: adding the
    definitions to the tools array mid-chat would make the server process the whole prompt again. */
-#define MCP_TOOLS_OUT_MAX 24000 /* mcp_tools without a selection: larger answers list names and summaries instead */
+/* mcp_tools without a selection: when all definitions together are larger, the answer lists names and one-line summaries
+   and the model asks again for the ones it needs. Measured 2026-12-12: a small model asked for all 25 playwright tools
+   and got 19 KB (~5k tokens) of definitions to open one page; larger models name the tool and are not affected. A
+   small server (a few tools) still gets everything at once. */
+#define MCP_TOOLS_ALL_MAX 4000
 static int mcp_srv_lazy(int srv)
 {
     McpSrv *s = (!g_mcp_reload && srv >= 0 && srv < g_nsrv) ? g_srv[srv] : NULL;
@@ -602,7 +607,7 @@ static char *mcp_tools_call(J *a)
             tot += strlen(d[i].desc) + strlen(d[i].schema) + 40;
         }
         picked = n;
-        compact = tot > MCP_TOOLS_OUT_MAX;
+        compact = tot > MCP_TOOLS_ALL_MAX;
     }
     sb_printf(&o, "MCP server %s: ", s->name);
     if (miss.n)
@@ -613,8 +618,8 @@ static char *mcp_tools_call(J *a)
     }
     if (picked && compact)
     {
-        sb_printf(&o, "%d tools, too many definitions for one answer. Call mcp_tools again with the names of the tools you need "
-                      "(tools) or with query. The tools:\n", n);
+        sb_printf(&o, "%d tools. Call mcp_tools again with the names of the tools you need (tools) to get their parameters, "
+                      "then run one with mcp_call. The tools:\n", n);
         for (int i = 0; i < n; i++)
         {
             size_t L = strcspn(d[i].desc, "\r\n");

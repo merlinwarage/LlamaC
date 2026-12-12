@@ -416,10 +416,12 @@ static void t_io(void)
     c->loop_stall = 1;
     strcpy(c->loop_prev, "p-1");
     strcpy(c->loop_next, "n-1");
+    c->digest = xstrdup("## Long-term memory\n- fact\n"); /* kept with the chat: the system message survives a restart */
     conv_json(&s, c);
     o = json_parse(s.p);
     d = conv_from_json(o, 0);
     CHECK(d && d->loop_part == 3 && !strcmp(d->loop_prev, "p-1") && !strcmp(d->loop_next, "n-1") && d->loop_stall == 1);
+    CHECK(d && d->digest && !strcmp(d->digest, "## Long-term memory\n- fact\n"));
     CHECK(d && d->n[1].loop == 1 && d->n[2].loop == 0);
     CHECK(d && d->n[2].mid == 1 && d->n[1].mid == 0);
     j_free(o);

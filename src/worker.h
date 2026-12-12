@@ -19,6 +19,8 @@ static int g_last_prompt_n, g_last_pred_n; /* file-scope in worker.h */
 static int g_last_cache_n = -1;            /* prompt tokens reused from the server's cache (-1 = not reported) */
 static int g_w_compat;     /* the running job talks to an OpenAI-compatible API */
 static DWORD g_w_t0;       /* tick of the job's first streamed output (speed from usage, which has no timings) */
+static int g_w_cut;        /* worker: 1 = finish_reason "length", 2 = the server sent an error inside the stream */
+static volatile LONG g_w_dropped; /* tool calls of the last reply not run because they were cut (read by the UI at kind 4) */
 static void post_msg(int kind, const char *text)
 {
     Msg *m = (Msg *)malloc(sizeof *m);
@@ -45,9 +47,10 @@ static void handle_line(char *ln)
     if (!r)
         return;
     J *err = j_get(r, "error");
-    if (err)
+    if (err && err->t != J_NULL)
     {
         const char *m = j_str(j_get(err, "message"));
+        g_w_cut = 2; /* the reply is not reliable: its tool calls are not run */
         post_msg(3, m ? m : "Server error");
         j_free(r);
         return;
@@ -67,7 +70,10 @@ static void handle_line(char *ln)
     {
         const char *fr = j_str(j_get(ch0, "finish_reason"));
         if (fr && !strcmp(fr, "length"))
+        {
+            g_w_cut = 1;
             post_msg(13, "");
+        }
     }
     if (!g_w_t0 && ((rc && *rc) || (c && *c) || j_get(d, "tool_calls")))
         g_w_t0 = GetTickCount();
@@ -228,6 +234,7 @@ static DWORD WINAPI worker(LPVOID arg)
     g_w_off = j->base_off;
     g_w_compat = j->compat;
     g_w_t0 = 0;
+    g_w_cut = 0;
     if (j->save_id[0])
     {
         post_msg(9, "Saving the KV cache of the previous chat ...");
@@ -332,7 +339,19 @@ done:
     free(j->body);
     free(j);
     {
-        char *tj = (g_stop || lost) ? NULL : tc_build(); /* never run tool calls with cut-off arguments */
+        /* never run tool calls with cut-off arguments: Stop, a lost connection or a server error drop them all, a reply
+           cut at Max tokens keeps only the complete ones */
+        char *tj = NULL;
+        int dropped = 0;
+        if (g_stop || lost || g_w_cut == 2)
+            ;
+        else
+        {
+            if (g_w_cut == 1)
+                dropped = tcs_drop_cut(&g_tcs);
+            tj = tc_build();
+        }
+        InterlockedExchange(&g_w_dropped, dropped);
         if (tj)
         {
             post_msg(5, tj);

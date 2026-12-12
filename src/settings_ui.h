@@ -364,8 +364,8 @@ static const SItem SLAY[] = {
     {"!reset", "Reset sampling", "Clear every value above, so all of them come from the server again.", "Clear all sampling overrides, so every value comes from llama-server again. Takes effect with OK."},
 
     {"#", "Request & template", "What the chat template and the request body get besides the messages.", NULL, 0xE943},
-    {"keepthink", "Reasoning back", "Send earlier reasoning back: 0 never, 1 this turn, 2 every reply.",
-     "Sends the model's reasoning back with its earlier replies (llama-server only). 1 = only in the current turn: the model keeps its plan across tool calls. 2 = in every reply: for models whose template keeps old reasoning (e.g. Qwen4); uses more context, and is dropped first when a request would not fit. 0 = never (older behaviour). The chat template decides what it actually uses."},
+    {"keepthink", "Reasoning back", "Send earlier reasoning back: 0 never, 1 auto, 2 every reply.",
+     "Sends the model's reasoning back with its earlier replies (llama-server only). 1 = auto: every reply when the server reports that the chat template keeps old reasoning (e.g. Qwen4) - leaving it out later would make the server reprocess the whole previous turn - otherwise only the current turn, so the model keeps its plan across tool calls. 2 = every reply always. 0 = never (older behaviour). Reasoning is dropped first when a request would not fit."},
     {"rfmt", "Reasoning format", "auto, none or deepseek. Empty = the server's setting.",
      "Sent as reasoning_format: auto, none or deepseek. Empty = server setting. Decides whether the model's thinking arrives separately (shown as a Thinking block) or inline in the answer."},
     {"stop", "Stop strings", "Generation stops at any of these. Separate them with |.", "Generation stops when one of these appears. Separate several with |, e.g.  </answer>|###"},
@@ -1587,8 +1587,10 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         else if (LOWORD(w) == IDOK)
         {
             int cp_was = G.copilot;
+            char root0[sizeof G.fsroot];
             char conn0[1100]; /* server type, URL, key and model before: a change asks the server again */
             snprintf(conn0, sizeof conn0, "%d|%s|%s|%s", G.provider, G.url, G.key, G.model);
+            snprintf(root0, sizeof root0, "%s", G.fsroot);
             key_follow_shown(); /* a URL changed without leaving its box (Enter): the key box must match it */
             for (int i = 0; i < NFIELDS; i++)
             {
@@ -1644,6 +1646,14 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             cfg_save();
             tools_apply_settings();
             kb_settings_apply(); /* knowledge folder: index it now, or drop the index when it was switched off */
+            if (strcmp(root0, G.fsroot) && g_mcp_started && !g_mcp_reload)
+            { /* MCP servers without a "cwd" run in the root folder: restart them in the new one */
+                int any = 0;
+                for (int i = 0; i < g_nsrv; i++)
+                    any |= g_srv[i] && g_srv[i]->nocwd && !g_srv[i]->off;
+                if (any)
+                    mcp_start_async();
+            }
             cp_apply(); /* copilot mode: tray icon and hotkey on / off */
             if (!cp_was && G.copilot) /* just turned on: go to the panel now, not only after the tray (posted: it runs
                                          once this dialog is gone and the main window is active again) */

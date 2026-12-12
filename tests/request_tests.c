@@ -21,10 +21,11 @@
 
 static const char *g_tools_json = NULL;
 static char *tools_schema_build(void) { return g_tools_json ? xstrdup(g_tools_json) : NULL; }
+static const char *g_test_dig; /* what the memory digest stub returns (NULL = no memory) */
 static char *mem_digest_for(const char *q)
 {
     (void)q;
-    return NULL;
+    return g_test_dig ? xstrdup(g_test_dig) : NULL;
 }
 
 static int fails, runs;
@@ -544,6 +545,82 @@ static void t_keepthink(Cfg *g)
     free(b);
     free(old);
 }
+/* keepthink 1 = auto: all reasoning when /props says the template keeps earlier replies' reasoning (Qwen4) */
+static void t_keepauto(Cfg *g)
+{
+    Conv *c = agent_chat(2, 100);
+    Cfg h = *g;
+    int *p, n, k = 0;
+    char *b;
+    n = conv_path(c, &p);
+    for (int i = 0; i < n; i++)
+        if (c->n[p[i]].role == ROLE_ASSIST)
+        {
+            char t[16];
+            snprintf(t, sizeof t, "THINK_%d", k++);
+            setstr(&c->n[p[i]].reasoning, t);
+        }
+    free(p);
+    g_req_lim = 0;
+    h.provider = 0;
+    h.keepthink = 1;
+    {
+        J *pr = json_parse("{\"chat_template_caps\":{\"supports_preserve_reasoning\":true}}");
+        props_effort(pr);
+        j_free(pr);
+    }
+    CHECK(g_keep_caps == 1);
+    b = build_request(c, &h);
+    CHECK(strstr(b, "THINK_0") && strstr(b, "THINK_1") && strstr(b, "THINK_2") && strstr(b, "THINK_3"));
+    free(b);
+    effort_reset();
+    CHECK(g_keep_caps == 0);
+    b = build_request(c, &h);
+    CHECK(!strstr(b, "THINK_0") && !strstr(b, "THINK_1") && strstr(b, "THINK_2"));
+    free(b);
+    h.keepthink = 0; /* off stays off */
+    g_keep_caps = 1;
+    b = build_request(c, &h);
+    CHECK(!strstr(b, "reasoning_content"));
+    free(b);
+    g_keep_caps = 0;
+    conv_free(c);
+}
+/* the memory digest is made once per chat and kept: a later memory change does not change the system message */
+static void t_digest(Cfg *g)
+{
+    Conv *c = conv_new();
+    Cfg h = *g;
+    char *b;
+    int u, a;
+    h.mem_on = 1;
+    h.tools_on = 1;
+    h.provider = 0;
+    g_req_lim = 0;
+    g_test_dig = "## Long-term memory\n(nothing saved yet)\nWhen you learn ... call memory_save immediately\n";
+    u = add(c, c->root, ROLE_USER, "remember teal");
+    b = build_request(c, &h);
+    CHECK(strstr(b, "(nothing saved yet)") != NULL);
+    free(b);
+    a = add(c, u, ROLE_ASSIST, "saved");
+    u = add(c, a, ROLE_USER, "next question");
+    g_test_dig = "## Long-term memory\n- [profile] teal\nWhen you learn ... call memory_save immediately\n"; /* memory_save happened */
+    b = build_request(c, &h);
+    CHECK(strstr(b, "(nothing saved yet)") && !strstr(b, "[profile] teal")); /* same system message */
+    free(b);
+    CHECK(c->digest && strstr(c->digest, "(nothing saved yet)"));
+    h.tools_on = 0; /* the digest's last sentence names memory_save: made again when tools are switched off */
+    g_test_dig = "## Long-term memory\n- [profile] teal\n";
+    b = build_request(c, &h);
+    CHECK(strstr(b, "[profile] teal") != NULL);
+    free(b);
+    h.mem_on = 0;
+    b = build_request(c, &h);
+    CHECK(!strstr(b, "Long-term memory"));
+    free(b);
+    g_test_dig = NULL;
+    conv_free(c);
+}
 /* Think off with a template that takes reasoning_effort (Qwen4): both kwargs say off; other templates unchanged */
 static void t_effort(Cfg *g)
 {
@@ -678,6 +755,150 @@ static void t_mid(Cfg *g)
     CHECK(strstr(b, "\"role\":\"tool\"") < strstr(b, "also check the tests")); /* after the tool result */
     free(b);
     conv_free(c);
+}
+/* a message sent while the model works (mid) does not start a new turn for tier 1 or fitting either: the task's
+   results before it are not stubbed as "an earlier turn", and fitting never drops the task's own user message */
+static Conv *mid_chat(int mid)
+{
+    Conv *c = conv_new();
+    char *r = big('r', 3000), *q = big('q', 3000);
+    int at = add(c, c->root, ROLE_USER, "Fix the bug in a.c");
+    at = add(c, at, ROLE_ASSIST, "");
+    setstr(&c->n[at].tcalls, "[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.c\\\"}\"}}]");
+    at = add(c, at, ROLE_TOOL, r);
+    setstr(&c->n[at].tcid, "c1");
+    setstr(&c->n[at].tname, "read_file");
+    at = add(c, at, ROLE_USER, "also check the tests");
+    c->n[at].mid = mid;
+    at = add(c, at, ROLE_ASSIST, "");
+    setstr(&c->n[at].tcalls, "[{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"t.c\\\"}\"}}]");
+    at = add(c, at, ROLE_TOOL, q);
+    setstr(&c->n[at].tcid, "c2");
+    setstr(&c->n[at].tname, "read_file");
+    free(r);
+    free(q);
+    return c;
+}
+static void t_midturn(Cfg *g)
+{
+    Conv *c;
+    int *p, n;
+    Cfg h = *g;
+    char *b;
+    c = mid_chat(1);
+    ctx_elide_x(c, 1);
+    n = conv_path(c, &p);
+    CHECK(c->n[p[2]].role == ROLE_TOOL && c->n[p[2]].elided == 0); /* the task's own read stays */
+    free(p);
+    conv_free(c);
+    c = mid_chat(0); /* an ordinary new message: the earlier turn's result is stubbed as before */
+    ctx_elide_x(c, 1);
+    n = conv_path(c, &p);
+    CHECK(c->n[p[2]].elided == 1);
+    free(p);
+    conv_free(c);
+    (void)n;
+    /* fitting far over the budget: the task message is never dropped while the turn goes on */
+    c = mid_chat(1);
+    h.provider = 0;
+    h.budget = 1;
+    g_cpt = 3.0;
+    g_req_lim = 1200; /* tiny: stubs and clips cannot make it fit */
+    b = build_request(c, &h);
+    CHECK(valid_json(b) && strstr(b, "Fix the bug in a.c") != NULL && g_req_fit_dropped == 0);
+    free(b);
+    g_req_lim = 0;
+    conv_free(c);
+}
+/* the Template button's body: the same messages and tools as the next request, and fitting's remembered decisions
+   are unchanged afterwards (it used to be built without the tools: smaller, so stubs were released) */
+static void t_template(Cfg *g)
+{
+    Conv *c = agent_chat(6, 6000);
+    Cfg h = *g;
+    char *b, *tb, *tools = big('x', 9000);
+    int fm[256], same = 1, nfit = 0, thin;
+    size_t fc[256];
+    {
+        char *d = big('x', 8800);
+        snprintf(tools, 9001, "[{\"type\":\"function\",\"function\":{\"name\":\"t\",\"description\":\"%s\"}}]", d);
+        free(d);
+    }
+    CHECK(valid_json(tools));
+    g_tools_json = tools;
+    h.provider = 0;
+    h.budget = 1;
+    g_cpt = 3.0;
+    g_req_lim = 9000; /* over budget with the tools: some results are stubbed or clipped */
+    b = build_request(c, &h);
+    for (int i = 0; i < c->cnt && i < 256; i++)
+    {
+        fm[i] = c->n[i].fitm;
+        fc[i] = c->n[i].fitcap;
+        nfit += fm[i] != 0;
+    }
+    thin = c->fit_thin;
+    CHECK(nfit > 0);
+    tb = build_template_body(c, &h);
+    CHECK(valid_json(tb) && strstr(tb, "\"tools\":[") != NULL);
+    for (int i = 0; i < c->cnt && i < 256; i++)
+        same &= c->n[i].fitm == fm[i] && c->n[i].fitcap == fc[i];
+    CHECK(same && c->fit_thin == thin);
+    { /* and the messages are the ones the real request sends */
+        const char *m1 = strstr(b, "\"messages\":"), *m2 = strstr(tb, "\"messages\":");
+        const char *e1 = m1 ? strstr(m1, "],\"stream\"") : NULL, *e2 = m2 ? strstr(m2, "],\"tools\"") : NULL;
+        CHECK(e1 && e2 && e1 - m1 == e2 - m2 && !memcmp(m1, m2, (size_t)(e1 - m1)));
+    }
+    free(b);
+    free(tb);
+    g_tools_json = NULL;
+    g_req_lim = 0;
+    free(tools);
+    conv_free(c);
+}
+/* elided 2 ("its newer result follows below") only when the newer result can stand in for the older one */
+static int rr_add(Conv *c, int at, const char *id, const char *res)
+{
+    char calls[200];
+    snprintf(calls, sizeof calls, "[{\"id\":\"%s\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.c\\\"}\"}}]", id);
+    at = add(c, at, ROLE_ASSIST, "");
+    setstr(&c->n[at].tcalls, calls);
+    at = add(c, at, ROLE_TOOL, res);
+    setstr(&c->n[at].tcid, id);
+    setstr(&c->n[at].tname, "read_file");
+    return at;
+}
+static void t_repeat_stub(void)
+{
+    static const char *const later[] = {"Error: cannot read the file", "Not run: LlamaC Loop - about 40 KB read since your last save",
+                                        "The user denied this tool call.", NULL};
+    char *full = big('f', 3000), *cut = big('f', 1200);
+    int *p, n, first;
+    Conv *c;
+    snprintf(cut + 1100, 100, "\n[output cut at 1100 of 3000 characters to fit the free context]");
+    for (int k = 0; k < 5; k++)
+    { /* one turn: read a.c, then the same call again with an unusable answer (k 0-3), or a usable one (k 4) */
+        const char *again = k < 3 ? later[k] : k == 3 ? cut : full;
+        c = conv_new();
+        first = rr_add(c, add(c, c->root, ROLE_USER, "go"), "c1", full);
+        rr_add(c, first, "c2", again);
+        ctx_elide_x(c, 1);
+        CHECK(c->n[first].elided == (k == 4 ? 2 : 0));
+        n = conv_path(c, &p);
+        free(p);
+        conv_free(c);
+    }
+    (void)n;
+    { /* an unusable newest copy does not hide a usable one in between */
+        c = conv_new();
+        first = rr_add(c, add(c, c->root, ROLE_USER, "go"), "c1", full);
+        rr_add(c, rr_add(c, first, "c2", full), "c3", "Error: gone");
+        ctx_elide_x(c, 1);
+        CHECK(c->n[first].elided == 2);
+        conv_free(c);
+    }
+    free(full);
+    free(cut);
 }
 /* the research sub-agent's request */
 static void t_subreq(Cfg *g)
@@ -940,6 +1161,11 @@ int main(int argc, char **argv)
     t_nothink(&g);
     t_compat(&g);
     t_keepthink(&g);
+    t_keepauto(&g);
+    t_midturn(&g);
+    t_template(&g);
+    t_repeat_stub();
+    t_digest(&g);
     t_effort(&g);
     t_levels(&g);
     t_subreq(&g);

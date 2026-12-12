@@ -13,7 +13,7 @@ The complete description of how LlamaC works: every setting, the exact behaviour
 - **Edit a reply and continue.** Correct the model's answer and let it go on from your text, as a new branch. This also continues a reply that hit the token limit.
 - **Message queue.** Press Enter while the model is working. While it is running tools, the message joins the task after the current tool round: it appears as "You (while it worked)" after the tool results, and the model reads it in its next step. Otherwise it is sent when the reply is complete. A reply that is still being written is not interrupted; **Stop** puts the queued message back in the box. The task goes on with the same reasoning (Send reasoning back counts the queued message as part of the running task), so the server's prompt cache stays valid.
 - **Reasoning support.** Collapsible "Thinking" blocks for `reasoning_content` and inline `<think>` tags. Tool results are collapsible blocks too; turning off **Show reasoning blocks** hides both.
-- **Reasoning sent back.** During tool calls the model gets its own earlier reasoning back (`reasoning_content`), so it keeps its plan from one tool round to the next. **Settings > Reasoning back**: 1 = the current turn (default), 2 = every reply (for templates that keep old reasoning, such as Qwen4; uses more context and is left out first when a request would not fit), 0 = never. llama-server only; the chat template decides what it uses.
+- **Reasoning sent back.** During tool calls the model gets its own earlier reasoning back (`reasoning_content`), so it keeps its plan from one tool round to the next. **Settings > Reasoning back**: 1 = auto (default): every reply when llama-server's `/props` reports that the chat template keeps old reasoning (`supports_preserve_reasoning`, e.g. Qwen4), otherwise the current turn only. With such a template, reasoning left out later changes the prompt and the server reprocesses the whole previous turn (measured on Qwen4: 4257 tokens / 13 s vs 28 tokens). 2 = every reply always, 0 = never. Old reasoning uses more context and is left out first when a request would not fit. llama-server only; the chat template decides what it uses.
 - **Copilot mode.** LlamaC can live in the tray: a global hotkey opens a small floating panel with the input box that shows the latest exchange. See [Copilot mode](#copilot-mode).
 - **Token confidence.** Words the model was unsure about are shaded. Click one to see the alternatives and continue from another choice.
 - **Search** across chat titles and contents.
@@ -313,7 +313,7 @@ Click **Edit servers...** (Settings > Tools & memory > MCP servers) to open the 
 | ------------- | ------------------------------------------------------------------------- |
 | `command`     | Start a stdio server (`.cmd` launchers such as `npx` are run through cmd) |
 | `args`, `env` | Arguments, and extra environment variables                                |
-| `cwd`         | Working directory for the child process                                   |
+| `cwd`         | Working directory for the child process. Without it: the root folder when one is set (so files a server names, such as Playwright's `.playwright-mcp\` logs, are reachable by the file tools; changing the root folder restarts such servers), else llamac's folder |
 | `url`         | Use the Streamable HTTP transport (JSON and SSE replies)                  |
 | `headers`     | Extra HTTP headers, for example authorization                             |
 | `autoApprove` | `true`, or a list of tool names that run without asking                   |
@@ -327,7 +327,7 @@ MCP tools appear to the model as `servername__toolname`.
 
 For those servers the model gets two tools instead of their definitions:
 
-- `mcp_tools` (read-only, no approval): its description lists each such server with the first line of the server's own instructions and its tool names. Called with `server` and optionally `tools` (names) or `query` (words), it returns the definitions: description and JSON schema per tool. Without a selection it returns all of them, or, over 24 KB, a list of names and one-line summaries with the advice to ask for the tools needed.
+- `mcp_tools` (read-only, no approval): its description lists each such server with the first line of the server's own instructions and its tool names. Called with `server` and optionally `tools` (names) or `query` (words), it returns the definitions: description and JSON schema per tool. Without a selection it returns all of them when they come to at most about 4,000 characters (a small server); otherwise a list of names and one-line summaries with the advice to ask for the tools needed.
 - `mcp_call` (`server`, `tool`, `arguments`): checks the arguments against the tool's schema first (required parameters, types, allowed values, unknown names where the schema forbids them) and answers a mismatch with the reasons and the schema, without running anything. Values written as text that clearly mean a number, a boolean, an array or an object are converted. Then it asks for approval exactly like a direct call of that MCP tool (`autoApprove` and auto-approve apply) and runs it.
 
 The full names (`server__tool`) still work when a model calls them directly. The MCP button's menu shows "on demand" next to such servers. The research sub-agent gets the same two tools. The tools array is never changed in the middle of a chat to add the definitions: the server would then have to process the whole prompt again. Cost: one extra model step the first time a server is used in a chat. Measured on a mock shop server (36 tools, 22 KB) with Ternary-Bonsai 27B, 3 runs each, all passed: on demand 3 requests with about 1,000-1,600 prompt tokens each, sent in full 2 requests with about 8,600 each.
@@ -353,7 +353,7 @@ Set a folder under **Settings > Knowledge folder** (**Use the knowledge folder**
 - **Follow-ups:** a short message that refers back ("what if that fails?", "és ha nem megy?": up to 12 words, one of them a word such as _it, that, this, then, and, ez, az, akkor, és, még_) and finds nothing by itself is searched again together with your previous message. Passages already attached earlier in the conversation are not attached again.
 - **Passages per message** (default 4, at most 12): each is about 1200 characters, roughly 300 tokens, cut at paragraphs and headings; the heading above a passage is included.
 - Passages are stored with the message, so a regenerate sends the same text and the server's prompt cache stays valid. Messages starting with `/` (skills) are not searched.
-- The search scans the cached text on every send: about 8 ms per MB of text, and memory about the size of the text.
+- Indexing also builds a word index in memory (about a quarter of the text size; built in about 8 ms per MB of text, in the background). A search with it takes about 1 ms per MB of text on one core (measured: 105 MB in 84-122 ms, 12 MB in 9 ms), without it (a folder of mostly unique tokens such as hex or base64) about 3.5 ms per MB. The hits are the same either way.
 - It matches words, not meaning: "vacation" does not find a document that only says "annual leave".
 
 ## Context compression
@@ -625,7 +625,7 @@ Token counts come from the `usage` chunk at the end of the stream, instead of ll
 - MCP support covers tools only (no resources, prompts or sampling), and server-initiated requests other than `ping` are declined.
 - PDF, DOCX and XLSX are read as text only: no OCR for scanned PDFs, no images, no layout beyond lines, paragraphs, table cells and rows. Encrypted PDFs and the old `.doc` / `.xls` formats are not supported.
 - Token confidence works only in requests without tools (a llama-server restriction).
-- Attachments are limited to 100 MB per file.
+- Attachments are limited to 100 MB per file. A chat file (attachments are stored in it as base64) is loaded up to 1 GB (`CHAT_MAX_BYTES`, storage.h); a larger one is still saved, with a status warning, but not loaded. Chat files that cannot be loaded (too large, damaged JSON) are listed in a warning at start-up and left unchanged.
 - Markdown rendering is a lightweight subset, not a full CommonMark implementation. Code fences follow CommonMark: backticks or tildes, closed only by the same character at least as often, with nothing after it. Their indentation is not checked.
 - The knowledge folder matches words, not meaning, and recognises a follow-up only by words such as _it_ or _that_; a follow-up without one ("Part-timers?") is searched on its own.
 - OpenAI-compatible APIs get only the standard Chat Completions fields; llama-server features (token shading, KV cache per chat, Template viewer, Think off, extra samplers) are off there. Anthropic's native Messages API is not supported, only its OpenAI-compatible endpoint, which does not return Claude's thinking.

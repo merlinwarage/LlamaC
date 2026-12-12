@@ -547,8 +547,8 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
                               "Then read on.", g_loop_unsaved_kb, g_loop_gate_kb);
         return xstrdup(m);
     }
-    if (!tool_allowed(&t, args))
-        return xstrdup("The user denied this tool call.");
+    /* the arguments are repaired BEFORE the approval: the dialog shows exactly what will run (it used to parse the
+       raw text leniently and show "(missing)" for a call that then ran with repaired arguments) */
     a = (args && *args) ? json_parse_strict(args) : NULL;
     if (!a && args && *args)
     { /* repairs with one meaning only (tools_core.h tc_args_fix) */
@@ -583,7 +583,24 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
         ms_note_tool(t.rname, NULL, 1);
         data_path(L"last_invalid_tool_args.json", debug_path); /* for the user (Settings > data folder); the model gets the reason */
         write_file(debug_path, args, strlen(args));
-        return tool_badargs_msg(t.name, args);
+        return tool_badargs_msg(t.name, args); /* nothing would run: no approval needed */
+    }
+    {
+        int ok;
+        if (fixed && a)
+        {
+            SB fa = {0};
+            j_dump(&fa, a);
+            ok = tool_allowed(&t, sbs(&fa));
+            free(fa.p);
+        }
+        else
+            ok = tool_allowed(&t, args ? args : "");
+        if (!ok)
+        {
+            j_free(a);
+            return xstrdup("The user denied this tool call.");
+        }
     }
     if (t.kind == 0 && !strcmp(t.rname, "get_datetime"))
         res = date_call();

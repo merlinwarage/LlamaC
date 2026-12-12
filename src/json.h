@@ -302,12 +302,21 @@ static J *json_parse_strict(const char *s)
     }
     return j;
 }
+/* the shortest text that reads back as the same number (b: at least 32 bytes). %g kept 6 digits: tool arguments
+   re-serialised for MCP servers lost precision (12345.67 -> 12345.7, 47.4979123 -> 47.4979). Not finite -> null
+   (strtod accepts "nan" / "inf", which are no JSON). */
 static void fmt_num(char *b, double v)
 {
-    if (v == floor(v) && fabs(v) < 1e15)
+    if (!isfinite(v))
+        strcpy(b, "null");
+    else if (v == floor(v) && fabs(v) < 1e15)
         sprintf(b, "%.0f", v);
     else
-        sprintf(b, "%g", v);
+    {
+        sprintf(b, "%.15g", v);
+        if (strtod(b, NULL) != v)
+            sprintf(b, "%.17g", v);
+    }
 }
 
 #endif /* LLAMAC_JSON_H */
