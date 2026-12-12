@@ -489,6 +489,7 @@ static void compact_start(Conv *c, int early, int est)
     }
     free(p);
     g_compacting = 1;
+    act_kick(); /* the status line's working animation */
     g_compact_early = early;
     InterlockedExchange(&g_ccancel, 0);
     set_status(early ? "Preparing context compression while idle (sending a message cancels it) ..."

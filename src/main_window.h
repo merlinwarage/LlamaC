@@ -333,7 +333,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         SendMessageW(hChat, EM_SETUNDOLIMIT, 0, 0);
         hInput = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_INPUT, hi, NULL);
         oldInput = (WNDPROC)SetWindowLongPtrW(hInput, GWLP_WNDPROC, (LONG_PTR)InputProc);
-        hStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ENDELLIPSIS | SS_NOPREFIX, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_STATUS, hi, NULL);
+        hStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_STATUS, hi, NULL); /* actions.h draw_status */
         hModel = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST, 0, 0, 10, 300, h, (HMENU)(INT_PTR)IDC_MODEL, hi, NULL);
         SendMessageW(hList, LB_SETITEMHEIGHT, 0, 40);
         SetWindowSubclass(hList, ListSub, 3, 0); /* conv_ui.h: task groups, marks, delete button */
@@ -520,6 +520,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             draw_list_item(d);
         else if (d->CtlType == ODT_BUTTON)
             draw_btn(d);
+        else if (d->CtlType == ODT_STATIC && d->hwndItem == hStatus)
+            draw_status(d);
         return TRUE;
     }
     case WM_CTLCOLOREDIT:
@@ -735,6 +737,12 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         {
             Node *n = &genConv->n[genNode];
             app_amort(g->kind ? &n->reasoning : &n->content, &gl[g->kind], &gc[g->kind], g->text);
+            if (g_prog_shown)
+            { /* the prompt is read: without the live speed line the progress text would stay up during the reply */
+                g_prog_shown = 0;
+                if (!G.stats)
+                    set_status(g->kind ? "Thinking..." : "Generating...");
+            }
             if (g->kind == 1 && !g_think_t0)
                 g_think_t0 = GetTickCount();
             if (cur == genConv && g->kind == 1 && !G.thoughts && !g_lt.on && genPhase != 2)
@@ -789,6 +797,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     snprintf(st, sizeof st, "Reading the prompt: %d%%  (%d of %d tokens, %d from cache)%s", (int)((long long)pr * 100 / tot), pr, tot, ca,
                              tot - ca > 2000 ? "  -  a long prompt takes a while" : "");
                     set_status(st);
+                    g_prog_shown = 1;
                 }
             }
             else if (g->kind == 13)
@@ -1181,6 +1190,14 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             sc_tick(); /* the glide kills its own timer when it ends */
         else if (w == 9)
             ev_tick(); /* --run test mode */
+        else if (w == 6)
+        {
+            if (!act_tick())
+            { /* the work ended: status and sidebar bar are plain again */
+                KillTimer(h, 6);
+                g_act_timer = 0;
+            }
+        }
         else if (w == 4)
         {
             if (!lt_tick())

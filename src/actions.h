@@ -4,12 +4,186 @@
 
 static void sys_extra_refresh(void); /* skills.h: root folder note + AGENTS.md for the system message, before each request */
 
+/* ---------- working animation (main timer 6) ----------
+   While the model works (generating, tools, compression) the status line shows the Thinking header's animation: a
+   cycling glyph with a pulsing colour, a highlight sweeping over the text and the seconds since the work began. The
+   sidebar row of the chat that works gets a pulsing accent bar (selected or not). The status STATIC is owner-drawn
+   (SS_OWNERDRAW): its text is still its window text (set_status / get_text), its colours come from the parent's
+   WM_CTLCOLORSTATIC, so it looks as before in the main window and in the copilot panel. */
+#define ACT_TICK 90
+static int g_act_timer, g_act_frame;
+static int g_prog_shown; /* the status shows prompt progress (main_window.h kind 12) */
+static DWORD g_act_t0;
+static int act_on(void) { return busy || g_compacting; }
+/* the colour of the working chat's bar on background bg: green faded in and out, ~1.4 s per cycle (green, not the
+   accent, so a working chat is told apart from the selected one; user request 2026-12-12) */
+static COLORREF act_pulse(COLORREF bg)
+{
+    DWORD t = GetTickCount() % 1400, tri = t < 700 ? t : 1400 - t;
+    return blend(bg, G.dark ? RGB(74, 222, 128) : RGB(22, 163, 74), (int)(25 + tri * 75 / 700));
+}
+/* sidebar: background of row i as draw_list_item paints it, and its accent bar */
+static COLORREF list_row_bg(int i, int sel)
+{
+    int mk = row_marked(i);
+    return mk == 1 ? blend(cPanel, cAccent, 22) : sel ? cSurf : i == g_lhot ? blend(cPanel, cSurf, 55) : cPanel;
+}
+static void list_bar_rect(const LGeo *g, RECT *bar) { SetRect(bar, g->pill.left + 2, g->pill.top + 9, g->pill.left + 5, g->pill.bottom - 9); }
+static int conv_working(const Conv *c) { return busy && c && c == genConv; }
+/* repaints only the bars of the working chat's rows (direct paint: no flicker of the whole row) */
+static void list_pulse_paint(void)
+{
+    HDC dc;
+    RECT cr;
+    if (!busy || !genConv || !IsWindowVisible(hList))
+        return;
+    GetClientRect(hList, &cr);
+    dc = GetDC(hList);
+    for (int i = 0; i < nmap; i++)
+    {
+        RECT r, bar, x;
+        LGeo g;
+        HBRUSH b;
+        if (convs[lmap[i]] != genConv || SendMessageW(hList, LB_GETITEMRECT, (WPARAM)i, (LPARAM)&r) == LB_ERR)
+            continue;
+        list_geo(i, &r, &g);
+        list_bar_rect(&g, &bar);
+        if (!IntersectRect(&x, &bar, &cr))
+            continue;
+        b = CreateSolidBrush(act_pulse(list_row_bg(i, SendMessageW(hList, LB_GETSEL, (WPARAM)i, 0) > 0)));
+        FillRect(dc, &bar, b);
+        DeleteObject(b);
+    }
+    ReleaseDC(hList, dc);
+}
+/* starts the animation when work begins (set_busy(1), compression start); the tick stops it */
+static void act_kick(void)
+{
+    if (g_act_timer)
+        return;
+    g_act_t0 = GetTickCount();
+    g_act_frame = 0;
+    g_act_timer = (int)SetTimer(hMain, 6, ACT_TICK, NULL);
+    InvalidateRect(hStatus, NULL, FALSE);
+}
+/* timer 6: 0 = stopped (the timer is killed by the caller) */
+static int act_tick(void)
+{
+    if (!act_on())
+    {
+        InvalidateRect(hStatus, NULL, FALSE); /* plain text again */
+        InvalidateRect(hList, NULL, FALSE);   /* the bar back to normal */
+        return 0;
+    }
+    g_act_frame++;
+    InvalidateRect(hStatus, NULL, FALSE);
+    list_pulse_paint();
+    return 1;
+}
+/* WM_DRAWITEM of the status line */
+static void draw_status(const DRAWITEMSTRUCT *d)
+{
+    static const wchar_t frames[] = L"\x2722\x2733\x2736\x273B\x273D\x273B\x2736\x2733"; /* as the Thinking header */
+    static HFONT gfont;
+    RECT rc = d->rcItem, r;
+    int W = rc.right - rc.left, H = rc.bottom - rc.top, n;
+    HDC dc;
+    HBITMAP bm, ob;
+    HBRUSH br;
+    HFONT f = (HFONT)SendMessageW(d->hwndItem, WM_GETFONT, 0, 0), of;
+    COLORREF fg;
+    wchar_t t[600];
+    if (W <= 0 || H <= 0)
+        return;
+    dc = CreateCompatibleDC(d->hDC);
+    bm = CreateCompatibleBitmap(d->hDC, W, H);
+    ob = (HBITMAP)SelectObject(dc, bm);
+    br = (HBRUSH)SendMessageW(GetParent(d->hwndItem), WM_CTLCOLORSTATIC, (WPARAM)dc, (LPARAM)d->hwndItem);
+    fg = GetTextColor(dc);
+    SetRect(&r, 0, 0, W, H);
+    FillRect(dc, &r, br ? br : hbrBg);
+    SetBkMode(dc, TRANSPARENT);
+    of = (HFONT)SelectObject(dc, f ? f : hFont);
+    n = GetWindowTextW(d->hwndItem, t, 600 - 8);
+    if (!act_on())
+    {
+        SetTextColor(dc, fg);
+        DrawTextW(dc, t, n, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
+    else
+    {
+        int fr = g_act_frame, nfr = (int)(sizeof frames / sizeof frames[0]) - 1, tri = fr % 16 < 8 ? fr % 16 : 16 - fr % 16;
+        int x = 0, sweep, cyc, fit = 0, ext[600];
+        DWORD secs = (GetTickCount() - g_act_t0) / 1000;
+        wchar_t tm[32];
+        SIZE sz, tz;
+        TEXTMETRICW tmx;
+        if (!gfont)
+        {
+            LOGFONTW lf;
+            GetObjectW(f ? f : hFont, sizeof lf, &lf);
+            lf.lfWeight = FW_BOLD;
+            wcscpy(lf.lfFaceName, L"Segoe UI Symbol");
+            gfont = CreateFontIndirectW(&lf);
+        }
+        SelectObject(dc, gfont);
+        SetTextColor(dc, blend(fg, cAccent, 40 + tri * 60 / 8));
+        GetTextExtentPoint32W(dc, &frames[fr % nfr], 1, &sz);
+        DrawTextW(dc, &frames[fr % nfr], 1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        x = sz.cx + 6;
+        SelectObject(dc, f ? f : hFont);
+        GetTextMetricsW(dc, &tmx);
+        if (secs >= 60)
+            _snwprintf(tm, 32, L"   %lum %02lus", (unsigned long)(secs / 60), (unsigned long)(secs % 60));
+        else
+            _snwprintf(tm, 32, L"   %lus", (unsigned long)secs);
+        tm[31] = 0;
+        GetTextExtentPoint32W(dc, tm, (int)wcslen(tm), &tz);
+        /* the text: as much as fits before the time, "..." when cut */
+        GetTextExtentExPointW(dc, t, n, W - x - tz.cx, &fit, ext, &sz);
+        if (fit < n)
+        {
+            int ew;
+            SIZE es;
+            GetTextExtentPoint32W(dc, L"\x2026", 1, &es);
+            ew = W - x - tz.cx - es.cx;
+            fit = 0;
+            GetTextExtentExPointW(dc, t, n, ew > 0 ? ew : 0, &fit, ext, &sz);
+            t[fit] = 0x2026;
+            n = fit + 1;
+            ext[fit] = (fit ? ext[fit - 1] : 0) + es.cx;
+        }
+        /* each character in its colour: a highlight moves over the text, with a pause between sweeps */
+        cyc = n + 14;
+        sweep = (fr * 2) % cyc - 3;
+        for (int i = 0; i < n; i++)
+        {
+            int dd = i > sweep ? i - sweep : sweep - i, pct = dd >= 4 ? 0 : 100 - dd * 30, cx = x + (i ? ext[i - 1] : 0);
+            int u = (IS_HIGH_SURROGATE(t[i]) && i + 1 < n) ? 2 : 1; /* a surrogate pair is one character */
+            SetTextColor(dc, pct ? blend(fg, cFg, pct) : fg);
+            ExtTextOutW(dc, cx, (H - tmx.tmHeight) / 2, 0, NULL, &t[i], (UINT)u, NULL);
+            i += u - 1;
+        }
+        SetTextColor(dc, fg);
+        ExtTextOutW(dc, x + (n ? ext[n - 1] : 0), (H - tmx.tmHeight) / 2, 0, NULL, tm, (int)wcslen(tm), NULL);
+    }
+    SelectObject(dc, of);
+    BitBlt(d->hDC, rc.left, rc.top, W, H, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, ob);
+    DeleteObject(bm);
+    DeleteDC(dc);
+}
+
 /* ---------- chat actions ---------- */
 static void set_busy(int b)
 {
     busy = b;
     SetWindowTextW(B(IDC_SEND), b ? L"Stop" : L"Send");
     InvalidateRect(B(IDC_SEND), NULL, FALSE);
+    if (b)
+        act_kick();
+    else
+        InvalidateRect(hList, NULL, FALSE); /* the working chat's bar back to normal at once */
 }
 /* The Think button in the input box opens a menu: Off (enable_thinking false, plus reasoning_effort "off" when the
    template takes it: g_effort_off), On (the model's default: nothing sent) or a reasoning effort level (setting

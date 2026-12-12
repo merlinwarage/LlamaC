@@ -41,7 +41,8 @@ static void strip_cr(char *s)
    tool set, sampling values, the reasoning budget and the template kwargs. Entries of older versions have only
    name and text; picking them changes only the prompt. */
 static const char *const PROF_KEYS[] = {"remind", "toolset", "temp", "top_k", "top_p", "min_p", "rbud", "kwargs", "tooloff", "skillon"};
-static char s_tooloff[1024]; /* the dialog's copy of G.tooloff (Built-in tools... button, profiles); applied with OK */
+static char s_tooloff[1024]; /* the dialog's copy of G.tooloff (profiles load and save it); applied with OK. The ticks
+                                 themselves are set with the Tools button in the input box (Choose tools ...) */
 static char s_skillon[1024]; /* the dialog's copy of G.skillon (profiles); applied with OK */
 #define NPK ((int)(sizeof PROF_KEYS / sizeof PROF_KEYS[0]))
 typedef struct
@@ -406,8 +407,6 @@ static const SItem SLAY[] = {
      "Lets the model call tools: file tools (need a root folder), memory and MCP servers. Read-only tools run without asking."},
     {"toolset", "Tool set", "Which tools the model gets. The Tools button in the input box switches it too.",
      "Which tools the model gets; the Tools button in the input box switches it too. All: every tool. Coding: files, search, edit, shell, plan, research. Research: read-only files, summaries, research, memory. Writing: read and write documents, no shell. Chat: date, memory, guides and MCP. None: no tools at all (needed for token confidence shading). Smaller sets mean fewer tool definitions (often 1-3k tokens less per request) and fewer wrong tool choices. Tools unticked in the Tools list stay off in every set; MCP tools are in every set but None."},
-    {"!tools", "Built-in tools", "Switch single tools off to save tokens and avoid needless calls.",
-     "Switch single built-in tools off (or on) to save tokens and avoid needless tool calls. Also stored in a profile when you Save it."},
     {"fsroot", "Root folder", "File tools work only inside this folder. Empty = no file tools.", "File tools work only inside this folder. Empty = no file tools."},
     {"fswrite", "Write tools", "Write, edit, move and delete files. Each call asks unless auto-approve is on.",
      "Adds write_file, edit_file, create_directory, move_path and delete_file. Each call asks for approval unless auto-approve is on."},
@@ -1542,15 +1541,6 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             sysp_on_save(h);
         else if (LOWORD(w) == IDC_SYSDEL)
             sysp_on_delete(h);
-        else if (LOWORD(w) == IDC_TOOLSDLG)
-        { /* show the dialog for the tool set and Enable tools as chosen here, not yet applied */
-            int fs = fidx("toolset"), fo = fidx("tools"), set = G.toolset, on = G.tools_on;
-            if (fs >= 0 && setCtl[fs])
-                set = ts_combo_get(setCtl[fs]);
-            if (fo >= 0 && setCtl[fo])
-                on = SendMessageW(setCtl[fo], BM_GETCHECK, 0, 0) == BST_CHECKED;
-            tools_dialog(h, s_tooloff, sizeof s_tooloff, set, on);
-        }
         else if (LOWORD(w) == IDC_BROWSE_FS || LOWORD(w) == IDC_BROWSE_KV || LOWORD(w) == IDC_BROWSE_KB)
         {
             int bw = LOWORD(w), fi = fidx(bw == IDC_BROWSE_FS ? "fsroot" : bw == IDC_BROWSE_KV ? "kvdir" : "kbdir");
@@ -1730,8 +1720,6 @@ static int set_ctl_w(const SItem *it, const Field *f)
 { /* width of a control right of the text */
     if (!strcmp(it->key, "!reset"))
         return 100;
-    if (!strcmp(it->key, "!tools"))
-        return 150;
     if (!strcmp(it->key, "!mcp"))
         return 130 + 8 + 96;
     if (!strcmp(it->key, "!update"))
@@ -1993,8 +1981,6 @@ static void show_settings(void)
         { /* action cards */
             if (!strcmp(it->key, "!reset"))
                 tip_add(tt, set_btn(pg, L"Reset", IDC_RESET, rx, mid - 16, 100, 32), it->tip);
-            else if (!strcmp(it->key, "!tools"))
-                tip_add(tt, set_btn(pg, L"Choose tools...", IDC_TOOLSDLG, rx, mid - 16, 150, 32), it->tip);
             else if (!strcmp(it->key, "!update"))
                 tip_add(tt, set_btn(pg, L"Check now", IDC_UPDCHECK, rx, mid - 16, 130, 32), it->tip);
             else if (!strcmp(it->key, "!mcp"))

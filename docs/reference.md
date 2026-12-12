@@ -243,7 +243,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 
 ### Switching built-in tools on and off
 
-The **Tools 18/21** button in the input box (and **Built-in tools > Choose tools...** in Settings) opens a list of the built-in tools available with the current settings. Each row shows a checkbox, the tool's purpose and its approximate cost in tokens per request, and a total at the bottom. Hover the name or the shortened purpose to see the full description.
+The **Tools 18/21** button in the input box (**Choose tools ...** in its menu) opens a list of the built-in tools available with the current settings. Each row shows a checkbox, the tool's purpose and its approximate cost in tokens per request, and a total at the bottom. Hover the name or the shortened purpose to see the full description.
 
 - **Unticked tools** are not sent to the model. If the model still calls one, for example because it saw it earlier in the chat, the call is refused. The same goes for a tool outside the current **Tool set**: in _Research_, a `write_file` call is refused even when write tools are allowed.
 - **Saved** in the settings, and in a profile when you **Save** the profile. A coding profile can keep the file tools, while a chat profile drops them.

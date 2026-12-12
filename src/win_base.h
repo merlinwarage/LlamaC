@@ -88,7 +88,7 @@ enum
     IDC_BROWSE_KV,
     IDC_MCPBTN,
     IDC_TOOLSBTN,
-    IDC_TOOLSDLG,
+    IDC_TOOLSDLG, /* 147: unused since 2026-12-12 (Settings' Built-in tools card removed); kept so later ids stay */
     IDC_THINKBTN, /* 148 */
     IDC_CP_COPY,  /* copilot panel header: copy the last reply, new chat, open the main window, hide */
     IDC_CP_NEW,

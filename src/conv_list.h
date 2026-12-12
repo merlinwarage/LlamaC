@@ -312,6 +312,8 @@ static int list_hit(int x, int y, int *zone)
         *zone = LZ_CHEVRON;
     return row;
 }
+static COLORREF act_pulse(COLORREF bg);  /* actions.h: the working chat's pulsing bar */
+static int conv_working(const Conv *c);  /* actions.h */
 static void draw_list_item(DRAWITEMSTRUCT *d)
 {
     HDC dc = d->hDC;
@@ -339,10 +341,11 @@ static void draw_list_item(DRAWITEMSTRUCT *d)
         rrect(dc, &g.pill, 12, cSurf, cSurf);
     else if (hot)
         rrect(dc, &g.pill, 12, blend(cPanel, cSurf, 55), blend(cPanel, cSurf, 55));
-    if (sel)
-    {
+    if (sel || conv_working(c))
+    { /* the accent bar; it pulses on the chat that is working (actions.h list_pulse_paint animates it) */
         RECT bar = {g.pill.left + 2, g.pill.top + 9, g.pill.left + 5, g.pill.bottom - 9};
-        HBRUSH ab = CreateSolidBrush(cAccent);
+        COLORREF bg = mk == 1 ? blend(cPanel, cAccent, 22) : sel ? cSurf : hot ? blend(cPanel, cSurf, 55) : cPanel;
+        HBRUSH ab = CreateSolidBrush(conv_working(c) ? act_pulse(bg) : cAccent);
         FillRect(dc, &bar, ab);
         DeleteObject(ab);
     }
