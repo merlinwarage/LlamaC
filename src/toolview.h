@@ -857,9 +857,9 @@ static void tv_diff_card(const char *diff, int node)
             if (L[i].op == '@')
             {
                 char gap[48];
-                snprintf(gap, sizeof gap, " %*s \xE2\x8B\xAE", nw, "");
+                snprintf(gap, sizeof gap, " %*s \xC2\xB7\xC2\xB7\xC2\xB7", nw, ""); /* code-font dots: a fallback glyph has another width */
                 re_code_bg(gap, strlen(gap), cDim, 0, cCodeBg);
-                tv_pad(tot - nw - 3, cCodeBg);
+                tv_pad(tot - nw - 5, cCodeBg);
                 re_nl();
                 continue;
             }
