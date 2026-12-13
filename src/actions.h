@@ -205,7 +205,18 @@ static void set_busy(int b)
     if (b)
         act_kick();
     else
+    {
+        static const wchar_t *const prog[] = {L"Generating", L"Thinking...", L"Reading the prompt", L"Running tool"};
+        wchar_t t[64];
         InvalidateRect(hList, NULL, FALSE); /* the working chat's bar back to normal at once */
+        GetWindowTextW(hStatus, t, 64);
+        for (int i = 0; i < 4; i++) /* a progress text left over (stats off: no speed line replaces it); errors stay */
+            if (!wcsncmp(t, prog[i], wcslen(prog[i])))
+            {
+                SetWindowTextW(hStatus, g_stop ? L"Stopped" : L"Done");
+                break;
+            }
+    }
 }
 /* The Think button in the input box opens a menu: Off (enable_thinking false, plus reasoning_effort "off" when the
    template takes it: g_effort_off), On (the model's default: nothing sent) or a reasoning effort level (setting

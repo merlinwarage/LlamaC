@@ -16,6 +16,8 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <richedit.h>
+#include <richole.h> /* IRichEditOle -> ITextDocument::Freeze (render.h re_freeze) */
+#include <tom.h>
 #include <wincrypt.h>
 #include <shlwapi.h>
 #include <commctrl.h>

@@ -18,6 +18,8 @@ typedef struct
     int n;        /* LR_GROUP: sessions in the task */
     int open;     /* LR_GROUP: its sessions are listed below it */
     char gid[40]; /* LR_GROUP / LR_SESS: id of the task's first session (the group key) */
+    Conv *c;      /* convs[lmap[row]] at build time; only COMPARED by the next build (convs may have changed, the chat
+                     may be freed: lmap is stale then) */
 } LRow;
 static LRow *lrows;             /* parallel to lmap / nmap */
 static char g_lexp[4096];       /* "|gid|...|": open task groups (memory only) */
@@ -136,15 +138,40 @@ static int row_marked(int row)
     return !m ? 0 : m == n ? 1
                            : 2;
 }
+static int list_page_rows(void)
+{
+    RECT cr;
+    int ih = (int)SendMessageW(hList, LB_GETITEMHEIGHT, 0, 0);
+    GetClientRect(hList, &cr);
+    return ih > 0 && cr.bottom / ih > 1 ? cr.bottom / ih : 1;
+}
+/* Rebuilds the rows. The list stays where the user scrolled while the current chat is the same (it is rebuilt after
+   every reply and tool round: it used to jump back to the current chat each time, so the list could not be browsed
+   while a task ran). It follows the current chat only when that is new, or was on screen and would leave it (sent:
+   the chat moves to the top). The anchor is the chat in the top row, not the row number: a chat moving to the top
+   would otherwise shift what is shown. */
+static Conv *g_list_cur;    /* cur at the last rebuild */
+static unsigned g_list_qh; /* hash of the search text at the last rebuild */
 static void refresh_list(void)
 {
     char *q;
     char(*gid)[40];
     unsigned char *done;
     Conv **mem;
-    int sel = -1, selh = -1, cap;
+    unsigned qh = 2166136261u;
+    int sel = -1, selh = -1, cap, top = (int)SendMessageW(hList, LB_GETTOPINDEX, 0, 0), page = list_page_rows();
+    int cs = (int)SendMessageW(hList, LB_GETCURSEL, 0, 0), csok = cs >= 0 && cs < nmap;
+    int same = cur == g_list_cur || (csok && lrows[cs].c == cur); /* the list's selection: picked by click / key */
+    int seen = csok && cs >= top && cs < top + page;               /* the current chat's row was on screen */
+    Conv *anchor = top > 0 && top < nmap ? lrows[top].c : NULL;
+    g_list_cur = cur;
     qsort(convs, (size_t)nconv, sizeof(Conv *), cmp_mod);
     q = get_text(hSearch);
+    for (const char *s = q; *s; s++)
+        qh = (qh ^ (unsigned char)*s) * 16777619u;
+    if (qh != g_list_qh)
+        same = 0; /* another search: from the first hit */
+    g_list_qh = qh;
     SendMessageW(hList, WM_SETREDRAW, FALSE, 0);
     SendMessageW(hList, LB_RESETCONTENT, 0, 0);
     free(lmap);
@@ -165,6 +192,7 @@ static void refresh_list(void)
         SendMessageW(hList, LB_ADDSTRING, 0, (LPARAM)L"");                   \
         lmap[nmap] = (ci_);                                                  \
         lrows[nmap].kind = (kind_);                                          \
+        lrows[nmap].c = convs[ci_];                                          \
         nmap++;                                                              \
     } while (0)
     for (int i = 0; i < nconv; i++)
@@ -235,6 +263,21 @@ static void refresh_list(void)
         sel = selh; /* the current chat is a session of a closed task: its header */
     if (sel >= 0)
         SendMessageW(hList, LB_SETCURSEL, (WPARAM)sel, 0);
+    if (same && nmap)
+    { /* back to where the user was (top 0 stays 0, also when the selection is further down); a top-row chat that is
+         gone (deleted) keeps the row number; the list clamps to its last page */
+        int t = anchor ? top : 0;
+        for (int i = 0; anchor && i < nmap; i++)
+            if (lrows[i].c == anchor)
+            {
+                t = i;
+                break;
+            }
+        if (t >= nmap)
+            t = nmap - 1;
+        if (!(seen && sel >= 0 && (sel < t || sel >= t + page)))
+            SendMessageW(hList, LB_SETTOPINDEX, (WPARAM)t, 0);
+    }
     if (g_lhot >= nmap)
         g_lhot = -1;
     if (g_lanchor >= nmap)

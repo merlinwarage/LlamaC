@@ -18,6 +18,46 @@ static int re_special(const wchar_t *w, int i)
            (c >= 0x2E80 && c <= 0xD7FF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE00 && c <= 0xFE0F) ||
            c == 0x200D || c == 0x20E3;
 }
+/* Freezes / thaws the chat's display through its text object model (ITextDocument::Freeze; counted, so calls must
+   pair). WM_SETREDRAW FALSE alone still lets the RichEdit do display work for every insert: measured 2026-12-13 with a
+   standalone benchmark, 0.17 ms per select + format + insert unfrozen vs 0.008 ms frozen (20000 inserts, layout at
+   Unfreeze included); opening a 0.9 MB chat (29000 re_add calls) took 8-10 s. The inserts themselves are unchanged
+   (font fallback is the RichEdit's own, so the text looks exactly the same). Queries of text and offsets work while
+   frozen; anything that needs the layout (scroll position, EM_POSFROMCHAR) must come after re_thaw. */
+static ITextDocument *re_tdoc(void)
+{
+    static ITextDocument *doc;
+    static HWND of;
+    static const GUID iid = {0x8CC497C0, 0xA1DF, 0x11CE, {0x80, 0x98, 0x00, 0xAA, 0x00, 0x47, 0xBE, 0x5D}}; /* IID_ITextDocument */
+    if (of != hChat)
+    { /* hChat is created once; asked again only if it ever changed */
+        IRichEditOle *ole = NULL;
+        if (doc)
+            doc->lpVtbl->Release(doc);
+        doc = NULL;
+        of = hChat;
+        if (SendMessageW(hChat, EM_GETOLEINTERFACE, 0, (LPARAM)&ole) && ole)
+        {
+            if (FAILED(ole->lpVtbl->QueryInterface(ole, &iid, (void **)&doc)))
+                doc = NULL;
+            ole->lpVtbl->Release(ole);
+        }
+    }
+    return doc;
+}
+static int re_freeze(void) /* 1 = frozen: call re_thaw */
+{
+    ITextDocument *d = re_tdoc();
+    long n;
+    return d && SUCCEEDED(d->lpVtbl->Freeze(d, &n));
+}
+static void re_thaw(int frozen)
+{
+    ITextDocument *d = re_tdoc();
+    long n;
+    if (frozen && d)
+        d->lpVtbl->Unfreeze(d, &n);
+}
 static void re_add(const char *s, size_t len, COLORREF col, DWORD eff, const wchar_t *face)
 {
     if (!len)

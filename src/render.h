@@ -941,7 +941,7 @@ static void render_node(const int *p, int i, int n, int base)
 }
 static void render_all(void)
 {
-    int *p = NULL, n = 0, start = 0, base = 0;
+    int *p = NULL, n = 0, start = 0, base = 0, frozen;
     int key = (G.dark ? 1 : 0) | (G.thoughts ? 2 : 0) | (g_cp_on ? 4 : 0) | (g_colw << 3);
     ScrollKeep k;
     g_pend.n = 0;
@@ -975,6 +975,7 @@ static void render_all(void)
     }
     keep_begin(&k);
     SendMessageW(hChat, WM_SETREDRAW, FALSE, 0);
+    frozen = re_freeze(); /* richtext.h: ~20x cheaper inserts; thawed before the scroll position is set */
     if (start == 0)
     {
         SetWindowTextW(hChat, L"");
@@ -1016,6 +1017,11 @@ static void render_all(void)
     }
     for (int i = start; i < n; i++)
     {
+        if (frozen && g_gen_live && busy && cur == genConv && p[i] == genNode)
+        { /* the streaming message (the last): its live thinking box asks for wrapped line numbers (lt_fit) */
+            re_thaw(frozen);
+            frozen = 0;
+        }
         g_rd[i].id = p[i];
         g_rd[i].off = re_len();
         g_rd[i].nb = nblk;
@@ -1029,6 +1035,7 @@ static void render_all(void)
     g_rd_key = key;
     g_rd_base = base;
     free(p);
+    re_thaw(frozen);
     SendMessageW(hChat, WM_SETREDRAW, TRUE, 0);
     if (start == 0)
     { /* another chat, or a full rebuild: start at the bottom, following */

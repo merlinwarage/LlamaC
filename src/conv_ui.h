@@ -75,6 +75,59 @@ static void list_inval(int row)
     if (row >= 0 && row < nmap && SendMessageW(hList, LB_GETITEMRECT, (WPARAM)row, (LPARAM)&r) != LB_ERR)
         InvalidateRect(hList, &r, FALSE);
 }
+/* the row under the mouse after the list scrolled under a still cursor (no WM_MOUSEMOVE comes) */
+static void list_hot_update(void)
+{
+    POINT p;
+    RECT cr;
+    int z = LZ_BODY, row = -1;
+    GetCursorPos(&p);
+    ScreenToClient(hList, &p);
+    GetClientRect(hList, &cr);
+    if (g_ltrack && PtInRect(&cr, p))
+        row = list_hit(p.x, p.y, &z);
+    if (row != g_lhot || z != g_lhotz)
+    {
+        list_inval(g_lhot);
+        g_lhot = row;
+        g_lhotz = z;
+        list_inval(row);
+    }
+}
+/* Scrolls by whole rows at once. The LISTBOX's own wheel and arrow scrolling animates when Windows' "smooth-scroll
+   list boxes" effect is on (the default) and blocks the UI thread meanwhile: measured 150-310 ms per wheel notch
+   with 300 chats, so fast wheeling queued up and lagged. Painting the 16 visible rows takes ~1 ms. */
+static void list_scroll(int rows)
+{
+    int top = (int)SendMessageW(hList, LB_GETTOPINDEX, 0, 0), t = top + rows;
+    if (t < 0)
+        t = 0;
+    if (t > nmap - 1)
+        t = nmap - 1; /* the list clamps further, to the last full page */
+    if (t != top && t >= 0)
+    {
+        SendMessageW(hList, LB_SETTOPINDEX, (WPARAM)t, 0);
+        list_hot_update();
+    }
+}
+/* WM_MOUSEWHEEL: the system's lines per notch; touchpads send small deltas, so they are summed */
+static void list_wheel(int delta)
+{
+    static int acc;
+    UINT lines = 3;
+    int n;
+    SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+    if (lines == WHEEL_PAGESCROLL || (int)lines > list_page_rows())
+        lines = (UINT)list_page_rows();
+    if (!lines)
+        return;
+    if ((acc > 0 && delta < 0) || (acc < 0 && delta > 0))
+        acc = 0; /* direction changed */
+    acc += delta;
+    n = acc * (int)lines / WHEEL_DELTA;
+    acc -= n * WHEEL_DELTA / (int)lines;
+    list_scroll(-n);
+}
 /* the marks changed: boxes on every row, the Delete chat button's text, a hint in the status line */
 static void marks_changed(void)
 {
@@ -345,6 +398,21 @@ static LRESULT CALLBACK ListSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
         }
         break;
     }
+    case WM_MOUSEWHEEL:
+        list_wheel(GET_WHEEL_DELTA_WPARAM(w));
+        return 0;
+    case WM_VSCROLL:
+        if (LOWORD(w) == SB_LINEUP || LOWORD(w) == SB_LINEDOWN)
+        { /* scroll bar arrows: animated too (206 ms measured) */
+            list_scroll(LOWORD(w) == SB_LINEUP ? -1 : 1);
+            return 0;
+        }
+        if (LOWORD(w) == SB_PAGEUP || LOWORD(w) == SB_PAGEDOWN)
+        {
+            list_scroll(LOWORD(w) == SB_PAGEUP ? -list_page_rows() : list_page_rows());
+            return 0;
+        }
+        break; /* thumb drag: not animated */
     case WM_MOUSELEAVE:
         g_ltrack = 0;
         list_inval(g_lhot);
