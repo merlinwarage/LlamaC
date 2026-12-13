@@ -74,7 +74,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 
 ## Quick start
 
-1. Download the latest release from the [Releases page](https://github.com/merlinwarage/LlamaC/releases) and unpack it into any folder.
+1. Download the latest release from the [Releases page](https://github.com/merlinwarage/LlamaC/releases) and unpack it into any folder. Or use LlamaC companion app: [LLama-Runner](https://github.com/merlinwarage/Llama-Runner)
 2. Start `llama-server`. Add `--jinja` so the model can use tools:
     ```bat
     llama-server -m model.gguf --port 8080 --jinja
