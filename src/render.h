@@ -32,6 +32,7 @@ static void render_fold(const char *label, const char *txt, size_t n, int code, 
     int id = nthink++;
     Think *t = &thinks[id];
     t->node = g_rnode;
+    t->kind = 0;
     t->collapsed = !open;
     re_track = 1;
     re_add(hdr, strlen(hdr), cDim, CFE_BOLD, FACE);
@@ -722,6 +723,12 @@ static const char *role_label(int r) { return r == ROLE_USER ? "You" : r == ROLE
 static void render_tool_result(Node *m)
 {
     char h[240];
+    if (m->diff && *m->diff)
+    { /* a file change: what it did, as a diff card (shown with the reasoning blocks off too) */
+        tv_diff_card(m->diff, g_rnode);
+        if (!G.thoughts)
+            return;
+    }
     size_t full = strlen(m->content), n = full;
     const char *nm = m->tname && *m->tname ? m->tname : "tool";
     if (!full)
@@ -742,59 +749,7 @@ static void render_tool_result(Node *m)
         n--; /* the block adds its own line end */
     render_fold(h, m->content, n, 1, n < full ? "\n... (shortened in this view; the model received the full result)" : NULL);
 }
-static void render_tool_calls(const char *json)
-{
-    J *a = json_parse(json);
-    for (J *c = a ? a->child : NULL; c; c = c->next)
-    {
-        J *fn = j_get(c, "function");
-        const char *nm = j_str(j_get(fn, "name")), *ar = j_str(j_get(fn, "arguments"));
-        SB s = {0};
-        size_t al = ar ? strlen(ar) : 0;
-        if (al > 300)
-        {
-            al = 300;
-            while (al && ((unsigned char)ar[al] & 0xC0) == 0x80)
-                al--;
-        }
-        if (nm && !strcmp(nm, "update_plan") && ar)
-        { /* the plan as a checklist */
-            J *pa = json_parse(ar), *items = j_get(pa, "items");
-            if (items && items->t == J_ARR)
-            {
-                re_add("\xE2\x96\xB8 Plan\n", strlen("\xE2\x96\xB8 Plan\n"), cAccent, CFE_BOLD, FACE);
-                for (J *it = items->child; it; it = it->next)
-                {
-                    const char *st = j_str(j_get(it, "status")), *tx = j_str(j_get(it, "text"));
-                    int done = st && !strcmp(st, "done"), now = st && !strcmp(st, "in_progress");
-                    SB l = {0};
-                    if (!tx)
-                        continue;
-                    sb_puts(&l, done ? "   \xE2\x98\x91  " : now ? "   \xE2\x96\xB6  " : "   \xE2\x98\x90  ");
-                    sb_puts(&l, tx);
-                    sb_putc(&l, '\n');
-                    re_add(l.p, l.n, done ? cDim : now ? cFg : cDim, now ? CFE_BOLD : 0, FACE);
-                    free(l.p);
-                }
-                j_free(pa);
-                free(s.p);
-                continue;
-            }
-            j_free(pa);
-        }
-        sb_puts(&s, "\xE2\x96\xB8 Tool call: ");
-        sb_puts(&s, nm ? nm : "?");
-        sb_putc(&s, '(');
-        if (ar)
-            sb_add(&s, ar, al);
-        if (ar && al < strlen(ar))
-            sb_puts(&s, "...");
-        sb_puts(&s, ")\n");
-        re_add(sbs(&s), s.n, cAccent, 0, FACE);
-        free(s.p);
-    }
-    j_free(a);
-}
+static void render_tool_calls(const char *json, int live) { tv_calls(json, live); } /* toolview.h */
 /* ---------- incremental chat view ----------
    Only the last rendered message can change while a chat is open (it streams, then gets Markdown-rendered), so
    render_all() keeps the offset of every rendered message and re-renders from the first message that differs. */
@@ -821,7 +776,7 @@ static void blocks_trunc(int nb, int nl, int nt)
         nthink = nt;
 }
 /* tool results are reasoning-like detail: hidden together with the thinking blocks (Show reasoning blocks off) */
-static int rd_shown(int node) { return !(cur->n[node].role == ROLE_TOOL && !G.thoughts); }
+static int rd_shown(int node) { return !(cur->n[node].role == ROLE_TOOL && !G.thoughts && !(cur->n[node].diff && *cur->n[node].diff)); }
 /* base: first path index shown (render_all). The separator line goes BEFORE a message when a shown one precedes it,
    so a message depends only on what is above it - hidden tool results in between need no re-render of earlier ones */
 static void render_node(const int *p, int i, int n, int base)
@@ -926,7 +881,13 @@ static void render_node(const int *p, int i, int n, int base)
         if (m->ntk && !(busy && cur == genConv && p[i] == genNode))
             shade_tokens(p[i], ca, re_len());
         if (m->tcalls && *m->tcalls)
-            render_tool_calls(m->tcalls);
+        {
+            g_rpath = p; /* toolview.h: each call finds its result below */
+            g_rpi = i;
+            g_rpn = n;
+            render_tool_calls(m->tcalls, busy && cur == genConv && p[i] == genNode);
+            g_rpath = NULL;
+        }
     }
     if (!(busy && cur == genConv && p[i] == genNode && i == n - 1)) /* still streaming: no closing newline yet */
         re_nl();
@@ -939,6 +900,7 @@ static void render_node(const int *p, int i, int n, int base)
         re_nl();
     }
 }
+static void plan_refresh(void); /* planview.h: the plan card follows the chat */
 static void render_all(void)
 {
     int *p = NULL, n = 0, start = 0, base = 0, frozen;
@@ -980,6 +942,7 @@ static void render_all(void)
     {
         SetWindowTextW(hChat, L"");
         blocks_clear();
+        tanim_clear();
         g_rdn = 0;
         {
             PARAFORMAT2 pf;
@@ -1008,6 +971,7 @@ static void render_all(void)
         SendMessageW(hChat, EM_SETSEL, (WPARAM)rn->off, (LPARAM)-1);
         SendMessageW(hChat, EM_REPLACESEL, FALSE, (LPARAM)L"");
         blocks_trunc(rn->nb, rn->nl, rn->nt);
+        tanim_trunc(rn->off);
         g_rdn = start;
     }
     if (n > g_rdcap)
@@ -1048,6 +1012,7 @@ static void render_all(void)
     keep_end(&k); /* the same chat: bottom while following, else the view stays where the user scrolled */
     InvalidateRect(hChat, NULL, TRUE);
     InvalidateRect(hMain, &rcHead, FALSE);
+    plan_refresh();
 }
 
 #endif /* LLAMAC_RENDER_H */

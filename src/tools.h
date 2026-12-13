@@ -18,6 +18,9 @@ static int g_tl_init;
 
 static char *fs_call(const char *tool, J *args);                 /* tools_fs.h */
 static char *fs_preview(const char *tool, J *args);              /* tools_fs.h: diff for the approval dialog */
+static void *fs_snap(const char *tool, J *args);                 /* tools_fs.h: the file before a change */
+static char *fs_snap_diff(void *snap, const char *res);          /* tools_fs.h: what the change did (Node.diff) */
+static __declspec(thread) char *t_tool_diff; /* the diff of the last file change this thread ran (the runner takes it) */
 static char *fs_run_cmd(const char *cmd, const char *cwdrel, int tmo, int need_shell); /* tools_fs.h */
 static char *guide_call(J *args);                                /* below */
 static char *skill_call(J *args);                                /* skills.h */
@@ -629,8 +632,15 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
         res = mcp_tools_call(a);
     else if (t.kind == 0 && !strcmp(t.rname, "mcp_call"))
         res = mcp_meta_call(a); /* asks for the MCP tool it runs, like a direct call */
+    else if (t.kind == 0)
+    {
+        void *snap = sub ? NULL : fs_snap(t.rname, a); /* a file change: the diff view shows what it did */
+        res = fs_call(t.rname, a);
+        free(t_tool_diff);
+        t_tool_diff = fs_snap_diff(snap, res);
+    }
     else
-        res = t.kind == 0 ? fs_call(t.rname, a) : mcp_call_tool(t.srv, t.rname, a);
+        res = mcp_call_tool(t.srv, t.rname, a);
     if (!res)
         res = xstrdup("Error: unknown tool");
     ms_note_tool(t.rname, res, 0);
@@ -720,13 +730,27 @@ typedef struct
 } TRun;
 typedef struct
 {
-    const char *nm, *ar;
+    const char *nm, *ar, *id;
     char *res;
 } TPar;
+/* the chat's tool call lines (render.h tanim_*): "s\tid" when a call starts, "e\tid\t<o|x|d>" when it ended (ok, error,
+   denied); kind 17 */
+static void tool_state_post(const char *id, int ended, const char *res)
+{
+    char m[200];
+    if (!id || !*id)
+        return;
+    if (!ended)
+        snprintf(m, sizeof m, "s\t%.150s", id);
+    else
+        snprintf(m, sizeof m, "e\t%.150s\t%c", id, !res ? 'x' : !strncmp(res, "The user denied", 15) ? 'd' : !strncmp(res, "Error", 5) || !strncmp(res, "Not run", 7) ? 'x' : 'o');
+    post_msg(17, m);
+}
 static DWORD WINAPI tool_par_thread(LPVOID p)
 {
     TPar *t = (TPar *)p;
     t->res = tool_execute(t->nm, t->ar);
+    tool_state_post(t->id, 1, t->res);
     return 0;
 }
 /* keeps a result within cap: command output keeps its end and the first failure line of the middle (tx_clip_cmd),
@@ -754,13 +778,14 @@ static DWORD WINAPI tool_runner(LPVOID arg)
     J *arr = json_parse(r->calls);
     int n = 0, allro = 1, lastw = -1, vdone = -1;
     const char **ids, **nms, **ars;
-    char **res, (*cn)[128];
+    char **res, **dif, (*cn)[128];
     for (J *c = arr ? arr->child : NULL; c; c = c->next)
         n++;
     ids = (const char **)calloc((size_t)n + 1, sizeof(char *));
     nms = (const char **)calloc((size_t)n + 1, sizeof(char *));
     ars = (const char **)calloc((size_t)n + 1, sizeof(char *));
     res = (char **)calloc((size_t)n + 1, sizeof(char *));
+    dif = (char **)calloc((size_t)n + 1, sizeof(char *));
     cn = (char(*)[128])calloc((size_t)n + 1, 128);
     {
         int i = 0;
@@ -789,6 +814,8 @@ static DWORD WINAPI tool_runner(LPVOID arg)
         {
             tp[i].nm = nms[i];
             tp[i].ar = ars[i];
+            tp[i].id = ids[i];
+            tool_state_post(ids[i], 0, NULL);
             th[i] = CreateThread(NULL, 0, tool_par_thread, &tp[i], 0, NULL);
             if (!th[i])
                 tool_par_thread(&tp[i]);
@@ -813,7 +840,11 @@ static DWORD WINAPI tool_runner(LPVOID arg)
             snprintf(st, sizeof st, "Running tool: %.150s ...", nms[i]);
             post_msg(9, st);
             snprintf(g_cp_tcid, sizeof g_cp_tcid, "%s", ids[i] ? ids[i] : "");
+            tool_state_post(ids[i], 0, NULL);
             res[i] = tool_execute(nms[i], ars[i]);
+            dif[i] = t_tool_diff;
+            t_tool_diff = NULL;
+            tool_state_post(ids[i], 1, res[i]);
             g_cp_tcid[0] = 0;
             if (tool_changes_files(cn[i]) && strncmp(res[i], "Error", 5) && strncmp(res[i], "The user denied", 15))
                 lastw = i;
@@ -865,6 +896,12 @@ static DWORD WINAPI tool_runner(LPVOID arg)
         sb_putc(&m, '\n');
         sb_puts(&m, nms[i]);
         sb_putc(&m, '\n');
+        if (dif[i])
+        { /* the diff view's data goes with the result, length-prefixed (it has line breaks) */
+            utf8_sanitize(dif[i]);
+            sb_printf(&m, "\x02" "DIFF %u\n", (unsigned)strlen(dif[i]));
+            sb_puts(&m, dif[i]);
+        }
         if (img)
         {
             sb_puts(&m, img);
@@ -876,6 +913,9 @@ static DWORD WINAPI tool_runner(LPVOID arg)
         free(m.p);
         free(res[i]);
     }
+    for (int i = 0; i < n; i++)
+        free(dif[i]);
+    free(dif);
     free((void *)ids);
     free((void *)nms);
     free((void *)ars);

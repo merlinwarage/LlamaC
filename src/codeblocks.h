@@ -86,6 +86,7 @@ typedef struct
 {
     LONG a, b, hs;
     int collapsed, node;
+    int kind; /* 0: the node's think_open (thinking, tool result), 1: its diff_open (toolview.h diff card) */
 } Think;
 static Think *thinks;
 static int nthink, capthink;
@@ -471,7 +472,12 @@ static void think_toggle(int id)
     InvalidateRect(hChat, NULL, FALSE);
     g_follow = at_bottom(); /* opened at the bottom: the user reads it, streaming must not pull the view away */
     if (cur && t->node >= 0 && t->node < cur->cnt)
-        cur->n[t->node].think_open = !t->collapsed;
+    {
+        if (t->kind == 1)
+            cur->n[t->node].diff_open = !t->collapsed;
+        else
+            cur->n[t->node].think_open = !t->collapsed;
+    }
 }
 static int link_at(int x, int y)
 {

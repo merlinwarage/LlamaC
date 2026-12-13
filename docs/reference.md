@@ -12,6 +12,9 @@ The complete description of how LlamaC works: every setting, the exact behaviour
 - **Branching conversations.** Regenerate or edit a message and flip between alternatives (`‹ 1 / 2 ›`).
 - **Edit a reply and continue.** Correct the model's answer and let it go on from your text, as a new branch. This also continues a reply that hit the token limit.
 - **Message queue.** Press Enter while the model is working. While it is running tools, the message joins the task after the current tool round: it appears as "You (while it worked)" after the tool results, and the model reads it in its next step. Otherwise it is sent when the reply is complete. A reply that is still being written is not interrupted; **Stop** puts the queued message back in the box. The task goes on with the same reasoning (Send reasoning back counts the queued message as part of the running task), so the server's prompt cache stays valid.
+- **Tool calls as status lines.** Each call is one line: a status glyph, the verb in a small pill (Read, Edit, Write, Grep, Run, Plan, ...), the target in the code font (path, pattern, command) and a dim detail (line range, folder, number of edits). MCP tools show the tool name and "on <server>". While the call runs, the glyph spins (the Thinking header's star frames), a highlight sweeps over the target and the running time counts up; the line then shows ✓ done, ✗ error, ⊘ denied or – (never ran: stopped), and the time when it took 50 ms or more. Times are not saved: after a restart the line shows only the result. The runner reports each call's start and end as they happen; the results themselves still arrive when the whole round has finished.
+- **Diffs of file changes.** `write_file`, `edit_file`, `multi_edit`, `copy_lines` and `delete_file` record the file before and after the call (text files up to 2 MB; binary or larger files get no diff), so the diff shows what really changed, including fuzzy matches, line endings and appends, not the call's arguments. Shown under the tool result as a card: file name, "new file" / "deleted", +added -removed; then hunks with 3 lines of context, line numbers, the line syntax-highlighted by the file extension on a green or red row, and the changed words of a replaced line on a stronger tint. More than 60 lines: the first 40 are shown, the rest behind **Show N more lines**. Saved with the chat (`llamacDiff` on the tool result, up to 32 KB; the counts stay exact when it is cut); never sent to the model. Shown with **Show reasoning blocks** off too. The approval dialog still shows its own text preview.
+- **Plan card.** The latest `update_plan` checklist of the chat (else the plan carried in a LlamaC Loop note or a compression summary) is pinned above the input box: a progress bar, "3 / 7", and one row per step (a ring for pending, a spinning arc on the step in progress while the chat works, a green check that pops in with a short green flash of the row when a step gets done). Up to 6 rows; more scroll with the wheel, and the step in progress is scrolled into view. Click the header to fold it to one line (the current step); **x** hides it until the plan changes. It is shown while the plan has open steps or was written in the current turn. Not shown in the copilot panel or in a window too low for it.
 - **Reasoning support.** Collapsible "Thinking" blocks for `reasoning_content` and inline `<think>` tags. Tool results are collapsible blocks too; turning off **Show reasoning blocks** hides both.
 - **Reasoning sent back.** During tool calls the model gets its own earlier reasoning back (`reasoning_content`), so it keeps its plan from one tool round to the next. **Settings > Reasoning back**: 1 = auto (default): every reply when llama-server's `/props` reports that the chat template keeps old reasoning (`supports_preserve_reasoning`, e.g. Qwen4), otherwise the current turn only. With such a template, reasoning left out later changes the prompt and the server reprocesses the whole previous turn (measured on Qwen4: 4257 tokens / 13 s vs 28 tokens). 2 = every reply always, 0 = never. Old reasoning uses more context and is left out first when a request would not fit. llama-server only; the chat template decides what it uses.
 - **Copilot mode.** LlamaC can live in the tray: a global hotkey opens a small floating panel with the input box that shows the latest exchange. See [Copilot mode](#copilot-mode).
@@ -234,7 +237,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 | ------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
 | `system_info` | Windows version, CPU, RAM, GPU, drives, locale and the developer tools found on PATH (no user or computer names)    | no                                 |
 | `ask_user`    | The model asks you a question, with up to 8 answers to click or your own text, instead of guessing                  | no (it is a question to you)       |
-| `update_plan` | The model keeps a checklist for a multi-step task. The chat shows it with ☑ done, ▶ current and ☐ pending           | no                                 |
+| `update_plan` | The model keeps a checklist for a multi-step task. The chat shows it under the call with ✔ done, ▶ current and ○ pending; the plan card above the input box shows the latest one | no                                 |
 | `save_note`   | Only while LlamaC Loop is on: the model saves a finding, carried word for word into every later session             | no                                 |
 | `read_note`   | Only while LlamaC Loop is on: the full text of saved notes from earlier sessions, by number (older ones are shown by their first line) | no                                 |
 | `screenshot`  | The model sees the screen or one window (by title). Only for vision models; the image is downscaled to 1280 px wide | **always**, even with auto-approve |
@@ -517,6 +520,7 @@ src/
   highlight.h       syntax highlighter
   codeblocks.h      code blocks, Copy/Download links (footer bar)
   markdown.h        Markdown renderer
+  toolview.h        tool call lines (label, live status animation) and the diff card of file changes
   render.h          thinking and tool-result blocks, streaming (word reveal, fade), render_all
   storage.h         data directory, persistence
   conv_list.h       sidebar list and search, loop task groups, row drawing
@@ -540,6 +544,7 @@ src/
   copilot.h         copilot mode: tray icon, global hotkey, floating panel
   update.h          app update: check at start, download, swap llamac.exe, restart
   conv_ui.h         chat list mouse and keys, selecting several chats, deleting, list menu
+  planview.h        the plan card above the input box (latest update_plan checklist)
   evalrun.h         --run test mode for the task runner (developer builds only)
   main_window.h     window procedure, layout, context gauge, WinMain
   compact.h         chat compression (tool-result stubs, streaming summary)
@@ -550,7 +555,7 @@ src/
   checkpoint.h      file checkpoints for rewinding a chat
   modelstats.h      per-model statistics and characters-per-token calibration
 tests/
-  textops_tests.c   whitespace-tolerant edit, log folding, diff, BM25, compare_lines
+  textops_tests.c   whitespace-tolerant edit, log folding, diff (approval preview and the chat's diff card), BM25, compare_lines
   request_tests.c   request building: stubs, reminder, fitting, logprobs, prefill, tool images, OpenAI-compatible mode
   docs_tests.c      inflate, PDF / DOCX / XLSX text (fixtures from make_doc_fixtures.py)
   skills_tests.c    SKILL.md front matter

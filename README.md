@@ -52,6 +52,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 - Files are backed up before each change, so going back to an earlier message can restore them.
 - MCP servers, Agent Skills, guides and AGENTS.md are supported.
 - A research helper investigates a question on its own and hands back a short report.
+- You see the work as it happens: each tool call is one short line ("Read src/app.c", "Run npm test") with a spinner and a timer while it runs, then a check mark or a cross. Every file change shows as a colored diff, and the model's task plan stays pinned above the input box.
 - **LlamaC Loop** carries tasks that are far bigger than the model's context window.
 
 ### Memory and knowledge
@@ -132,6 +133,12 @@ With tools on, the model decides by itself when to read a file, search, make a c
 | None     | no tools                                                                |
 
 **Choose tools...** in the same menu switches single tools off and shows what each one costs per message. A tool outside the current set, or switched off, is refused even if the model asks for it.
+
+**Seeing what the model does:**
+
+- **Tool calls** appear as short lines such as **Read** `calc.py` · lines 1-400 or **Run** `npm test`. While a call runs it shows a spinner and a timer; then it shows ✓ (done), ✗ (error) or ⊘ (you denied it), and how long it took.
+- **File changes** appear as a diff: the file name with the number of added and removed lines, then the changed lines in red and green with line numbers. The words that changed inside a line are highlighted more strongly. A long diff shows its first 40 lines; click **Show N more lines** for the rest. Diffs stay visible when **Show reasoning blocks** is off, and they are saved with the chat. The model never sees them, so they cost no context.
+- **The plan:** when the model keeps a checklist (`update_plan`), it is pinned above the input box with a progress bar. The step in progress is highlighted, and finished steps are checked off. Click the header to fold the card, or **x** to hide it until the plan changes. A finished plan from an earlier task goes away by itself.
 
 **Useful extras:**
 

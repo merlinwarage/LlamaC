@@ -288,9 +288,10 @@ static void keep_end(ScrollKeep *k)
     }
 }
 static void re_nl(void) { re_add("\n", 1, cFg, 0, FACE); }
+static COLORREF re_codebg = CLR_INVALID; /* set: re_code (and so highlight) uses this background (toolview.h diff rows) */
 static void re_code(const char *s, size_t n, COLORREF fg, DWORD eff)
 {
-    re_bg = cCodeBg;
+    re_bg = re_codebg != CLR_INVALID ? re_codebg : cCodeBg;
     re_add(s, n, fg, eff, MONO);
     re_bg = CLR_INVALID;
 }

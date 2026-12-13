@@ -848,14 +848,14 @@ static void tx_diff_line(SB *o, char tag, const TxLine *l)
         sb_puts(o, " ...");
     sb_putc(o, '\n');
 }
-static char *tx_diff(const char *a, const char *b, size_t cap)
+/* the line operations turning A into B: ops[k] ' ' keep, '-' delete, '+' add; ai / bi = the line index on each side
+   (-1 where none). Common prefix / suffix are trimmed; the middle gets an LCS table when it is small enough, else it
+   is all removed + added. Returns the count; the caller frees the three arrays. */
+static int tx_diff_ops(const TxLine *A, int na, const TxLine *B, int nb, char **pops, int **pai, int **pbi)
 {
-    int na, nb, p = 0, sa, sb2;
-    TxLine *A = tx_lines(a, &na), *B = tx_lines(b, &nb);
-    SB o = {0};
-    char *ops = NULL; /* ' ' keep, '-' del, '+' add */
-    int nops = 0;
-    int *ai = NULL, *bi = NULL;
+    int p = 0, sa, sb2, nops = 0;
+    char *ops;
+    int *ai, *bi;
     while (p < na && p < nb && A[p].n == B[p].n && !memcmp(A[p].s, B[p].s, A[p].n))
         p++;
     sa = na;
@@ -907,6 +907,41 @@ static char *tx_diff(const char *a, const char *b, size_t cap)
         for (int i = sa; i < na; i++)
             ops[nops] = ' ', ai[nops] = i, bi[nops++] = sb2 + (i - sa);
     }
+    *pops = ops;
+    *pai = ai;
+    *pbi = bi;
+    return nops;
+}
+/* the hunk ending at the change run that starts at i: changes closer than gap kept lines join one hunk;
+   returns the end (exclusive) of the last change in it */
+static int tx_hunk_end(const char *ops, int nops, int i, int gap)
+{
+    int e = i;
+    for (;;)
+    {
+        int q = e, r;
+        while (q < nops && ops[q] != ' ')
+            q++;
+        e = q;
+        r = q;
+        while (r < nops && ops[r] == ' ' && r - q < gap)
+            r++;
+        if (r < nops && ops[r] != ' ' && r - q < gap)
+        {
+            e = r;
+            continue;
+        }
+        return e;
+    }
+}
+static char *tx_diff(const char *a, const char *b, size_t cap)
+{
+    int na, nb;
+    TxLine *A = tx_lines(a, &na), *B = tx_lines(b, &nb);
+    SB o = {0};
+    char *ops = NULL; /* ' ' keep, '-' del, '+' add */
+    int *ai = NULL, *bi = NULL;
+    int nops = tx_diff_ops(A, na, B, nb, &ops, &ai, &bi);
     /* hunks with 2 lines of context */
     {
         int i = 0, adds = 0, dels = 0;
@@ -921,25 +956,7 @@ static char *tx_diff(const char *a, const char *b, size_t cap)
             if (i >= nops)
                 break;
             s = i - 2 < 0 ? 0 : i - 2;
-            e = i;
-            for (;;)
-            { /* extend while the next change is within 4 kept lines */
-                int q = e;
-                while (q < nops && ops[q] != ' ')
-                    q++;
-                e = q;
-                {
-                    int r = q;
-                    while (r < nops && ops[r] == ' ' && r - q < 5)
-                        r++;
-                    if (r < nops && ops[r] != ' ' && r - q < 5)
-                    {
-                        e = r;
-                        continue;
-                    }
-                }
-                break;
-            }
+            e = tx_hunk_end(ops, nops, i, 5); /* extend while the next change is within 4 kept lines */
             e = e + 2 > nops ? nops : e + 2;
             {
                 int la = -1, lb = -1;
@@ -968,6 +985,84 @@ static char *tx_diff(const char *a, const char *b, size_t cap)
     free(A);
     free(B);
     return o.p ? o.p : xstrdup("(no changes)\n");
+}
+/* A diff for the chat's diff view (Node.diff, render.h): "path\n", "+A -D flags\n" (flags: n new file, d deleted, t cut
+   at cap), then unified hunks "@@ -a,n +b,m @@" with ' ' / '-' / '+' lines and ctx lines of context. Lines are kept
+   whole up to 2000 bytes (the view wraps them). A CR before a line end is dropped. Exact counts even when cut. */
+static char *tx_udiff(const char *path, const char *a, const char *b, int ctx, size_t cap, int isnew, int isdel)
+{
+    int na, nb, nops, adds = 0, dels = 0, cut = 0;
+    TxLine *A = tx_lines(a, &na), *B = tx_lines(b, &nb);
+    char *ops = NULL;
+    int *ai = NULL, *bi = NULL;
+    SB h = {0}, o = {0};
+    if (!*a)
+        na = 0; /* an empty side has no lines (tx_lines gives one empty line) */
+    if (!*b)
+        nb = 0;
+    if (na && nb && !A[na - 1].n && !B[nb - 1].n)
+        na--, nb--; /* both end with a line break: not a line of its own */
+    else
+    {
+        if (na && !A[na - 1].n && na > 1)
+            na--;
+        if (nb && !B[nb - 1].n && nb > 1)
+            nb--;
+    }
+    nops = tx_diff_ops(A, na, B, nb, &ops, &ai, &bi);
+    for (int q = 0; q < nops; q++)
+        adds += ops[q] == '+', dels += ops[q] == '-';
+    for (int i = 0; i < nops;)
+    {
+        int s, e, la = 0, lb = 0, ca = 0, cb = 0;
+        while (i < nops && ops[i] == ' ')
+            i++;
+        if (i >= nops)
+            break;
+        if (o.n >= cap)
+        {
+            cut = 1;
+            break;
+        }
+        s = i - ctx < 0 ? 0 : i - ctx;
+        e = tx_hunk_end(ops, nops, i, 2 * ctx + 1);
+        e = e + ctx > nops ? nops : e + ctx;
+        for (int q = s; q < e; q++)
+        {
+            if (ai[q] >= 0 && !ca++)
+                la = ai[q];
+            if (bi[q] >= 0 && !cb++)
+                lb = bi[q];
+        }
+        if (!ca) /* only additions: the line they follow (0 = the top) */
+            for (int q = s - 1; q >= 0 && !la; q--)
+                if (ai[q] >= 0)
+                    la = ai[q] + 1;
+        if (!cb)
+            for (int q = s - 1; q >= 0 && !lb; q--)
+                if (bi[q] >= 0)
+                    lb = bi[q] + 1;
+        sb_printf(&o, "@@ -%d,%d +%d,%d @@\n", ca ? la + 1 : la, ca, cb ? lb + 1 : lb, cb);
+        for (int q = s; q < e; q++)
+        {
+            const TxLine *l = ops[q] == '+' ? &B[bi[q]] : &A[ai[q]];
+            sb_putc(&o, ops[q]);
+            sb_add(&o, l->s, tx_cut(l->s, l->n, 2000));
+            sb_putc(&o, '\n');
+        }
+        i = e;
+    }
+    sb_puts(&h, path ? path : "");
+    sb_printf(&h, "\n+%d -%d %s%s%s\n", adds, dels, isnew ? "n" : "", isdel ? "d" : "", cut ? "t" : "");
+    if (o.n)
+        sb_add(&h, o.p, o.n);
+    free(o.p);
+    free(ops);
+    free(ai);
+    free(bi);
+    free(A);
+    free(B);
+    return h.p;
 }
 
 /* ---------- BM25 keyword relevance (memory digest and memory_search) ---------- */

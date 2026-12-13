@@ -59,6 +59,9 @@ typedef struct
                            "llamacLoopNotes", never sent */
     char *remind;       /* user: the Reminder setting as it was sent with this message (saved as "llamacRemind"); sent
                            with it in every later request too, so the cached prompt stays the same (NULL = none) */
+    char *diff;         /* tool result of a file change: what it changed (textops.h tx_udiff, made when the tool ran);
+                           shown as the diff card (render.h), saved as "llamacDiff", never sent to the model */
+    int diff_open;      /* diff card of a long diff opened by a click (memory only) */
     int fitm;           /* tool result: what request fitting did to it last time (request.h fit_plan): 0 sent, 1 stub,
                            2 clipped to fitcap. Memory only; reused so the cached prefix stays the same */
     size_t fitcap;
@@ -164,6 +167,7 @@ static void conv_free(Conv *c)
         free(n->model);
         free(n->remind);
         free(n->xnotes);
+        free(n->diff);
         for (int k = 0; k < n->ntk; k++)
             free(n->tk[k].alts);
         free(n->tk);

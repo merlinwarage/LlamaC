@@ -85,6 +85,42 @@ static void t_diff(void)
     free(d);
 }
 
+static void t_udiff(void)
+{
+    char *d = tx_udiff("a.c", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n", "1\n2\n3\n4\nFIVE\n6\n7\n8\n9\n10\n", 3, 48000, 0, 0);
+    CHECK(!strncmp(d, "a.c\n+1 -1 \n", 11));
+    CHECK(strstr(d, "@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+FIVE\n 6\n 7\n 8\n") != NULL);
+    free(d);
+    d = tx_udiff("n.txt", "", "x\ny\n", 3, 48000, 1, 0); /* a new file: only additions, from the top */
+    CHECK(!strncmp(d, "n.txt\n+2 -0 n\n@@ -0,0 +1,2 @@\n+x\n+y\n", 36));
+    free(d);
+    d = tx_udiff("s", "a\r\nb\r\n", "a\r\nb\r\n", 3, 48000, 0, 0); /* no change: header only, CR dropped */
+    CHECK(!strcmp(d, "s\n+0 -0 \n"));
+    free(d);
+    /* two changes far apart: two hunks; close ones: one */
+    {
+        SB a = {0}, b = {0};
+        for (int i = 1; i <= 40; i++)
+        {
+            sb_printf(&a, "line %d\n", i);
+            sb_printf(&b, i == 5 || i == 30 ? "LINE %d\n" : "line %d\n", i);
+        }
+        d = tx_udiff("p", sbs(&a), sbs(&b), 3, 48000, 0, 0);
+        CHECK(strstr(d, "@@ -2,7 +2,7 @@") != NULL);
+        CHECK(strstr(d, "@@ -27,7 +27,7 @@") != NULL);
+        free(d);
+        d = tx_udiff("p", sbs(&a), sbs(&b), 3, 10, 0, 0); /* cut after the first hunk: counts stay exact */
+        CHECK(!strncmp(d, "p\n+2 -2 t\n", 10));
+        CHECK(strstr(d, "@@ -27") == NULL);
+        free(d);
+        free(a.p);
+        free(b.p);
+    }
+    d = tx_udiff("del", "x\ny\n", "", 3, 48000, 0, 1);
+    CHECK(strstr(d, "+0 -2 d\n@@ -1,2 +0,0 @@\n-x\n-y\n") != NULL);
+    free(d);
+}
+
 static void t_bm25(void)
 {
     const char *docs[] = {"Prefers PowerShell over Bash for Windows scripts", "Works on the LlamaC native Win32 client in C",
@@ -383,6 +419,7 @@ int main(void)
     t_ws_replace();
     t_fold();
     t_diff();
+    t_udiff();
     t_bm25();
     printf("%d checks, %d failed\n", runs, fails);
     return fails != 0;

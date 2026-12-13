@@ -101,6 +101,8 @@ static void layout(void)
     skac_follow(); /* the "/name" popup follows the input box */
     if (g_cp_on)
     { /* the composer and the chat view are in the copilot panel */
+        if (hPlan)
+            ShowWindow(hPlan, SW_HIDE); /* not in the panel */
         cp_relayout();
         return;
     }
@@ -151,7 +153,18 @@ static void layout(void)
     int statusH = 20, actH = 30, boxH = g_boxH;
     int yStatus = H - statusH - 6, yBox = yStatus - 8 - boxH, yRow = yBox + boxH - DOCK_H, yAct = yBox - 8 - actH;
     g_ydock = yAct - 7;
-    MoveWindow(hChat, x0, 60 + CHAT_TOP_GAP, Wr, g_ydock - 60 - CHAT_TOP_GAP, TRUE); /* a gap below the header line */
+    {
+        int ph = pv_height(); /* planview.h: the plan card sits at the bottom of the chat area, in the column */
+        if (ph && g_ydock - ph - 70 - CHAT_TOP_GAP < 120)
+            ph = 0; /* a very low window: no room */
+        MoveWindow(hChat, x0, 60 + CHAT_TOP_GAP, Wr, g_ydock - 60 - CHAT_TOP_GAP - (ph ? ph + 12 : 0), TRUE); /* a gap below the header line */
+        if (hPlan)
+        {
+            if (ph)
+                MoveWindow(hPlan, left - 6, g_ydock - ph - 8, cw + 12, ph, TRUE);
+            ShowWindow(hPlan, ph ? SW_SHOWNA : SW_HIDE);
+        }
+    }
     {
         int m = (Wr - cw) / 2;
         SendMessageW(hChat, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(m, m));
@@ -331,6 +344,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         SendMessageW(hChat, EM_SETBKGNDCOLOR, 0, (LPARAM)cBg);
         SetWindowSubclass(hChat, ChatSub, 2, 0);
         SendMessageW(hChat, EM_SETUNDOLIMIT, 0, 0);
+        plan_create(h);
         hInput = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_INPUT, hi, NULL);
         oldInput = (WNDPROC)SetWindowLongPtrW(hInput, GWLP_WNDPROC, (LONG_PTR)InputProc);
         hStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_STATUS, hi, NULL); /* actions.h draw_status */
@@ -972,6 +986,17 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     *res++ = 0;
                     int t = node_add(genConv, genConv->leaf, ROLE_TOOL);
                     Node *tn = &genConv->n[t];
+                    if (!strncmp(res, "\x02" "DIFF ", 6))
+                    { /* the diff of a file change (tools.h): "\x02DIFF <len>\n<diff>" before the result */
+                        char *e = NULL;
+                        unsigned long dl = strtoul(res + 6, &e, 10);
+                        if (e && *e == '\n' && strlen(e + 1) >= dl)
+                        {
+                            free(tn->diff);
+                            tn->diff = xstrndup(e + 1, dl);
+                            res = e + 1 + dl;
+                        }
+                    }
                     if (!strncmp(res, "\x01IMAGE ", 7) && strchr(res, '\n'))
                     { /* screenshot: the image is attached to the tool result */
                         char *nl2 = strchr(res, '\n');
@@ -1043,6 +1068,11 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             else if (g->kind == 9)
             {
                 set_status(g->text);
+            }
+            else if (g->kind == 17)
+            { /* a tool call started / ended (tools.h tool_state_post): the call line shows it at once */
+                tstate_note(g->text);
+                tanim_tick(g_act_frame);
             }
             else if (g->kind == 10 && !strcmp(g->text, "!cancelled"))
             { /* Stop, or the user's message went first: not a failure, may run again later */

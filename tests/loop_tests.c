@@ -540,6 +540,7 @@ static void t_io_elided(void)
     c->n[t].elided = 2;
     t = call(c, t, "read_file", "{\"path\":\"b\"}");
     c->n[t].elided = 1;
+    setstr(&c->n[t].diff, "b\n+1 -0 n\n@@ -0,0 +1,1 @@\n+\"quoted\"\ttab\n"); /* the diff card's data */
     conv_json(&s, c);
     o = json_parse(s.p);
     d = conv_from_json(o, 0);
@@ -547,6 +548,7 @@ static void t_io_elided(void)
     CHECK(d && !strcmp(d->n[u].att[0].data, "passage")); /* the text itself is kept in the file */
     CHECK(d && d->n[3].elided == 2 && d->n[5].elided == 1);
     CHECK(d && d->n[u].remind && !strcmp(d->n[u].remind, "Be brief.") && !d->n[3].remind); /* stored reminder */
+    CHECK(d && d->n[5].diff && !strcmp(d->n[5].diff, c->n[t].diff) && !d->n[3].diff); /* the diff survives, only where set */
     j_free(o);
     free(s.p);
     conv_free(c);

@@ -93,6 +93,7 @@ static int act_tick(void)
 {
     if (!act_on())
     {
+        tanim_tick(g_act_frame);              /* the call lines show how their calls ended */
         InvalidateRect(hStatus, NULL, FALSE); /* plain text again */
         InvalidateRect(hList, NULL, FALSE);   /* the bar back to normal */
         return 0;
@@ -100,6 +101,7 @@ static int act_tick(void)
     g_act_frame++;
     InvalidateRect(hStatus, NULL, FALSE);
     list_pulse_paint();
+    tanim_tick(g_act_frame);
     return 1;
 }
 /* WM_DRAWITEM of the status line */

@@ -35,6 +35,7 @@
 #include "src/highlight.h"
 #include "src/codeblocks.h"
 #include "src/markdown.h"
+#include "src/toolview.h" /* tool call lines (live status) and the diff card of file changes */
 #include "src/render.h"
 #include "src/storage.h"
 #include "src/checkpoint.h" /* file checkpoints for rewinding a chat */
@@ -63,5 +64,6 @@
 #include "src/copilot.h"     /* tray, hotkey, floating panel */
 #include "src/update.h"      /* app update from the GitHub releases */
 #include "src/conv_ui.h"     /* sidebar: task groups, marks, deleting */
+#include "src/planview.h"     /* the plan card above the composer */
 #include "src/evalrun.h"     /* --run test mode (developer builds) */
 #include "src/main_window.h"

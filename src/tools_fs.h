@@ -1690,6 +1690,87 @@ static char *fs_summarize(J *a)
     }
 }
 
+/* ---------- the chat's diff view (Node.diff) ----------
+   fs_snap takes the file a change tool is about to write (as it is before the call), fs_snap_diff compares it with
+   the file after the call: the diff of what really happened (CRLF, fuzzy matches, appends), not of the arguments.
+   Text files up to FS_SNAP_MAX only; NULL = nothing to show (an error, no change, binary, too large). */
+#define FS_SNAP_MAX (2u << 20)
+#define FS_DIFF_CAP 32000
+typedef struct
+{
+    wchar_t p[MAX_PATH];
+    char *path, *old;
+    int had, del;
+} FsSnap;
+static char *fs_snap_read(const wchar_t *p, int *had)
+{
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    size_t len = 0;
+    unsigned char *b;
+    *had = 0;
+    if (!GetFileAttributesExW(p, GetFileExInfoStandard, &fa) || (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        return NULL;
+    *had = 1;
+    if (fa.nFileSizeHigh || fa.nFileSizeLow > FS_SNAP_MAX)
+        return NULL;
+    b = read_file(p, &len);
+    if (b && fs_has_nul(b, len))
+    {
+        free(b);
+        return NULL;
+    }
+    if (b && len >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF)
+        memmove(b, b + 3, len - 2); /* the BOM is not a change worth showing */
+    return b ? (char *)b : xstrdup("");
+}
+static void *fs_snap(const char *tool, J *a)
+{
+    const char *path = j_str(j_get(a, !strcmp(tool, "copy_lines") ? "to" : "path"));
+    FsSnap *s;
+    if (!path || !*path || (strcmp(tool, "write_file") && strcmp(tool, "edit_file") && strcmp(tool, "multi_edit") &&
+                            strcmp(tool, "copy_lines") && strcmp(tool, "delete_file")))
+        return NULL;
+    s = (FsSnap *)calloc(1, sizeof *s);
+    if (fs_resolve(path, s->p))
+    {
+        free(s);
+        return NULL;
+    }
+    s->path = xstrdup(path);
+    s->old = fs_snap_read(s->p, &s->had);
+    s->del = !strcmp(tool, "delete_file");
+    if (s->had && !s->old)
+    { /* binary or too large: no diff */
+        free(s->path);
+        free(s);
+        return NULL;
+    }
+    return s;
+}
+static char *fs_snap_diff(void *snap, const char *res)
+{
+    FsSnap *s = (FsSnap *)snap;
+    char *now = NULL, *d = NULL;
+    int has = 0;
+    if (!s)
+        return NULL;
+    if (res && strncmp(res, "Error", 5) && strncmp(res, "The user denied", 15) && strncmp(res, "Not run", 7))
+    {
+        now = fs_snap_read(s->p, &has);
+        if (!has || now) /* gone (deleted), or a readable text file */
+        {
+            const char *a = s->old ? s->old : "", *b = now ? now : "";
+            if (strcmp(a, b))
+                d = tx_udiff(s->path, a, b, 3, FS_DIFF_CAP, !s->had, s->del && !has);
+        }
+    }
+    free(now);
+    free(s->old);
+    free(s->path);
+    free(s);
+    return d;
+}
+
 static char *fs_preview(const char *tool, J *a)
 {
     const char *path = j_str(j_get(a, "path"));
