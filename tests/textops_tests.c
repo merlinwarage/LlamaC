@@ -116,6 +116,26 @@ static void t_udiff(void)
         free(a.p);
         free(b.p);
     }
+    { /* a long file (middle over the full LCS table): edits far apart stay two small hunks (band LCS) */
+        SB a = {0}, b = {0};
+        for (int i = 1; i <= 4000; i++)
+        {
+            sb_printf(&a, "row %d\n", i);
+            if (i == 10)
+                sb_puts(&b, "new A\nnew B\n"); /* 2 inserted: the rest of B is shifted */
+            if (i == 3990)
+                sb_puts(&b, "CHANGED\n");
+            else
+                sb_printf(&b, "row %d\n", i);
+        }
+        d = tx_udiff("big", sbs(&a), sbs(&b), 3, 48000, 0, 0);
+        CHECK(!strncmp(d, "big\n+3 -1 \n", 11));
+        CHECK(strstr(d, "@@ -7,6 +7,8 @@\n") != NULL);
+        CHECK(strstr(d, "@@ -3987,7 +3989,7 @@\n row 3987\n row 3988\n row 3989\n-row 3990\n+CHANGED\n") != NULL);
+        free(d);
+        free(a.p);
+        free(b.p);
+    }
     d = tx_udiff("del", "x\ny\n", "", 3, 48000, 0, 1);
     CHECK(strstr(d, "+0 -2 d\n@@ -1,2 +0,0 @@\n-x\n-y\n") != NULL);
     free(d);

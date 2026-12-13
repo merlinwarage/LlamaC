@@ -26,6 +26,17 @@ static Conv *g_pv_conv;
 static int g_pv_cnt = -1, g_pv_leaf = -1;
 static const char *g_pv_tc;
 static HFONT g_pv_fstrike;
+static int g_pv_wacc, g_pv_down; /* wheel delta not yet scrolled (touchpads send small steps); a press on the header */
+typedef struct
+{ /* a drawn icon that does not move (pending, done, paused): drawn once per state and colours */
+    char st;
+    int dark;
+    COLORREF bg, acc, dim;
+    HBITMAP bm;
+} PvIcon;
+#define PV_ICONS 8
+static PvIcon g_pv_ic[PV_ICONS];
+static int g_pv_icn;
 
 static int pv_done(void)
 {
@@ -174,11 +185,30 @@ static void pv_pen_line(HDC dc, int x1, int y1, int x2, int y2)
 static void pv_icon(HDC dc, int cx, int cy, char st, double age, double ang, COLORREF bg)
 {
     const int S = 18, K = 4, B = S * K;
-    HDC m = CreateCompatibleDC(dc);
-    HBITMAP bm = CreateCompatibleBitmap(dc, B, B), ob = (HBITMAP)SelectObject(m, bm);
-    HBRUSH bb = CreateSolidBrush(bg);
+    int still = st == ' ' || (st == '~' && ang < 0) || (st == 'x' && (age < 0 || age >= PV_POP_MS)); /* not while its row flashes (bg changes) */
+    HDC m;
+    HBITMAP bm, ob;
+    HBRUSH bb;
     RECT r = {0, 0, B, B};
     double c = B / 2.0, rad = B * 0.40;
+    if (still)
+        for (int i = 0; i < g_pv_icn; i++)
+        {
+            PvIcon *e = &g_pv_ic[i];
+            if (e->st == st && e->dark == G.dark && e->bg == bg && e->acc == cAccent && e->dim == cDim)
+            {
+                HDC t = CreateCompatibleDC(dc);
+                HGDIOBJ o = SelectObject(t, e->bm);
+                BitBlt(dc, cx - S / 2, cy - S / 2, S, S, t, 0, 0, SRCCOPY);
+                SelectObject(t, o);
+                DeleteDC(t);
+                return;
+            }
+        }
+    m = CreateCompatibleDC(dc);
+    bm = CreateCompatibleBitmap(dc, B, B);
+    ob = (HBITMAP)SelectObject(m, bm);
+    bb = CreateSolidBrush(bg);
     FillRect(m, &r, bb);
     DeleteObject(bb);
     if (st == 'x')
@@ -235,9 +265,33 @@ static void pv_icon(HDC dc, int cx, int cy, char st, double age, double ang, COL
         }
         SelectObject(m, obr);
     }
-    SetStretchBltMode(dc, HALFTONE);
-    SetBrushOrgEx(dc, 0, 0, NULL);
-    StretchBlt(dc, cx - S / 2, cy - S / 2, S, S, m, 0, 0, B, B, SRCCOPY);
+    if (still)
+    { /* keep the shrunk icon: the card repaints at 60 fps while a step runs, only the spinner changes */
+        PvIcon *e = &g_pv_ic[g_pv_icn < PV_ICONS ? g_pv_icn++ : (int)(GetTickCount() % PV_ICONS)];
+        HDC t = CreateCompatibleDC(dc);
+        HGDIOBJ o;
+        if (e->bm)
+            DeleteObject(e->bm);
+        e->st = st;
+        e->dark = G.dark;
+        e->bg = bg;
+        e->acc = cAccent;
+        e->dim = cDim;
+        e->bm = CreateCompatibleBitmap(dc, S, S);
+        o = SelectObject(t, e->bm);
+        SetStretchBltMode(t, HALFTONE);
+        SetBrushOrgEx(t, 0, 0, NULL);
+        StretchBlt(t, 0, 0, S, S, m, 0, 0, B, B, SRCCOPY);
+        BitBlt(dc, cx - S / 2, cy - S / 2, S, S, t, 0, 0, SRCCOPY);
+        SelectObject(t, o);
+        DeleteDC(t);
+    }
+    else
+    {
+        SetStretchBltMode(dc, HALFTONE);
+        SetBrushOrgEx(dc, 0, 0, NULL);
+        StretchBlt(dc, cx - S / 2, cy - S / 2, S, S, m, 0, 0, B, B, SRCCOPY);
+    }
     SelectObject(m, ob);
     DeleteObject(bm);
     DeleteDC(m);
@@ -434,12 +488,16 @@ static LRESULT CALLBACK PlanProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_SETCURSOR:
         SetCursor(LoadCursorW(NULL, g_pv_hot ? IDC_HAND : IDC_ARROW));
         return TRUE;
+    case WM_LBUTTONDOWN:
+        g_pv_down = GET_Y_LPARAM(l) < PV_HEAD;
+        return 0;
     case WM_LBUTTONUP:
     {
         RECT rc;
         GetClientRect(h, &rc);
-        if (GET_Y_LPARAM(l) >= PV_HEAD)
-            return 0;
+        if (GET_Y_LPARAM(l) >= PV_HEAD || !g_pv_down)
+            return 0; /* a press that began elsewhere (a drag ending here) is not a click */
+        g_pv_down = 0;
         if (GET_X_LPARAM(l) >= rc.right - 36)
         {
             g_pv_hide_sig = g_pv_sig;
@@ -455,7 +513,11 @@ static LRESULT CALLBACK PlanProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_MOUSEWHEEL:
         if (g_pv_open && g_pvn > PV_MAXROWS)
         {
-            int s = g_pv_scroll - GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA;
+            int s, k;
+            g_pv_wacc += GET_WHEEL_DELTA_WPARAM(w);
+            k = g_pv_wacc / WHEEL_DELTA; /* whole notches; a touchpad's small steps add up */
+            g_pv_wacc -= k * WHEEL_DELTA;
+            s = g_pv_scroll - k;
             if (s < 0)
                 s = 0;
             if (s > g_pvn - PV_MAXROWS)

@@ -848,9 +848,65 @@ static void tx_diff_line(SB *o, char tag, const TxLine *l)
         sb_puts(o, " ...");
     sb_putc(o, '\n');
 }
+/* LCS of A[p..p+m) and B[p..p+n) appended to ops at *pk. Over TX_LCS_CELLS the table covers only a band of diagonals
+   around the corner-to-corner path (two edits far apart in a long file keep a diff of two hunks instead of "every line
+   removed and added again"); 0 = no band fits or no memory (the caller lists all '-' then all '+'). */
+#define TX_LCS_CELLS 4000000LL
+static int tx_lcs(const TxLine *A, const TxLine *B, int p, int m, int n, char *ops, int *ai, int *bi, int *pk)
+{
+    int full = (long long)m * n <= TX_LCS_CELLS, lo = -m, hi = n, W = n + 1, k = *pk, i = 0, j = 0;
+    unsigned short *T;
+    if (!full)
+    {
+        int dmin = n < m ? n - m : 0, dmax = n > m ? n - m : 0;
+        long long K = (TX_LCS_CELLS / (m + 1) - (dmax - dmin) - 1) / 2;
+        if (K < 16 || (m < n ? m : n) > 65535) /* a table value is at most min(m, n) */
+            return 0;
+        lo = dmin - (int)K;
+        hi = dmax + (int)K;
+        W = hi - lo + 1;
+    }
+    T = (unsigned short *)calloc((size_t)(m + 1) * (size_t)W, sizeof *T);
+    if (!T)
+        return 0;
+#define TX_IN(i, j) ((j) >= 0 && (j) <= n && (j) - (i) >= lo && (j) - (i) <= hi)
+#define TX_T(i, j) T[(size_t)(i) * (size_t)W + (size_t)(full ? (j) : (j) - (i) - lo)]
+#define TX_EQ(i, j) (A[p + (i)].n == B[p + (j)].n && !memcmp(A[p + (i)].s, B[p + (j)].s, A[p + (i)].n))
+    for (int r = m - 1; r >= 0; r--)
+    {
+        int j0 = r + lo < 0 ? 0 : r + lo, j1 = r + hi > n - 1 ? n - 1 : r + hi;
+        for (int c = j1; c >= j0; c--)
+        {
+            int dn = TX_IN(r + 1, c) ? TX_T(r + 1, c) : 0, rt = TX_IN(r, c + 1) ? TX_T(r, c + 1) : 0;
+            TX_T(r, c) = TX_EQ(r, c) ? (unsigned short)(TX_T(r + 1, c + 1) + 1) : (unsigned short)(dn > rt ? dn : rt);
+        }
+    }
+    while (i < m || j < n)
+    {
+        int cd = i < m && TX_IN(i + 1, j), cr = j < n && TX_IN(i, j + 1);
+        if (i < m && j < n && TX_EQ(i, j))
+            ops[k] = ' ', ai[k] = p + i, bi[k++] = p + j, i++, j++;
+        else if (cd && (!cr || TX_T(i + 1, j) >= TX_T(i, j + 1))) /* deletions first */
+            ops[k] = '-', ai[k] = p + i, bi[k++] = -1, i++;
+        else if (cr)
+            ops[k] = '+', ai[k] = -1, bi[k++] = p + j, j++;
+        else
+            break; /* cannot happen: one move always stays in the band */
+    }
+    for (; i < m; i++)
+        ops[k] = '-', ai[k] = p + i, bi[k++] = -1;
+    for (; j < n; j++)
+        ops[k] = '+', ai[k] = -1, bi[k++] = p + j;
+#undef TX_IN
+#undef TX_T
+#undef TX_EQ
+    free(T);
+    *pk = k;
+    return 1;
+}
 /* the line operations turning A into B: ops[k] ' ' keep, '-' delete, '+' add; ai / bi = the line index on each side
-   (-1 where none). Common prefix / suffix are trimmed; the middle gets an LCS table when it is small enough, else it
-   is all removed + added. Returns the count; the caller frees the three arrays. */
+   (-1 where none). Common prefix / suffix are trimmed, the middle goes through tx_lcs (all removed + added when
+   even a band does not fit). Returns the count; the caller frees the three arrays. */
 static int tx_diff_ops(const TxLine *A, int na, const TxLine *B, int nb, char **pops, int **pai, int **pbi)
 {
     int p = 0, sa, sb2, nops = 0;
@@ -869,35 +925,7 @@ static int tx_diff_ops(const TxLine *A, int na, const TxLine *B, int nb, char **
         bi = (int *)malloc((size_t)total * sizeof(int));
         for (int i = 0; i < p; i++)
             ops[nops] = ' ', ai[nops] = i, bi[nops++] = i;
-        if ((long long)m * n <= 4000000LL && m > 0 && n > 0)
-        {
-            unsigned short *T = (unsigned short *)calloc((size_t)(m + 1) * (size_t)(n + 1), sizeof(unsigned short));
-#define TT(i, j) T[(size_t)(i) * (size_t)(n + 1) + (size_t)(j)]
-            for (int i = m - 1; i >= 0; i--)
-                for (int j = n - 1; j >= 0; j--)
-                {
-                    const TxLine *x = &A[p + i], *y = &B[p + j];
-                    if (x->n == y->n && !memcmp(x->s, y->s, x->n))
-                        TT(i, j) = (unsigned short)(TT(i + 1, j + 1) + 1);
-                    else
-                        TT(i, j) = TT(i + 1, j) > TT(i, j + 1) ? TT(i + 1, j) : TT(i, j + 1);
-                }
-            {
-                int i = 0, j = 0;
-                while (i < m || j < n)
-                {
-                    if (i < m && j < n && A[p + i].n == B[p + j].n && !memcmp(A[p + i].s, B[p + j].s, A[p + i].n))
-                        ops[nops] = ' ', ai[nops] = p + i, bi[nops++] = p + j, i++, j++;
-                    else if (i < m && (j >= n || TT(i + 1, j) >= TT(i, j + 1))) /* deletions first */
-                        ops[nops] = '-', ai[nops] = p + i, bi[nops++] = -1, i++;
-                    else
-                        ops[nops] = '+', ai[nops] = -1, bi[nops++] = p + j, j++;
-                }
-            }
-#undef TT
-            free(T);
-        }
-        else
+        if (!(m > 0 && n > 0 && tx_lcs(A, B, p, m, n, ops, ai, bi, &nops)))
         {
             for (int i = 0; i < m; i++)
                 ops[nops] = '-', ai[nops] = p + i, bi[nops++] = -1;

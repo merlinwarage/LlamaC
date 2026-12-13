@@ -1762,6 +1762,11 @@ static char *fs_snap_diff(void *snap, const char *res)
             const char *a = s->old ? s->old : "", *b = now ? now : "";
             if (strcmp(a, b))
                 d = tx_udiff(s->path, a, b, 3, FS_DIFF_CAP, !s->had, s->del && !has);
+            if (d && !strstr(d, "\n@@ "))
+            { /* only line endings or the final line break changed: no card (it would be empty) */
+                free(d);
+                d = NULL;
+            }
         }
     }
     free(now);

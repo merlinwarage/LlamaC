@@ -16,16 +16,18 @@ typedef struct
     char id[64];
     char st; /* 's' running, 'o' done, 'x' error, 'd' denied */
     double t0, t1;
+    const Conv *c; /* the chat and assistant message it ran for: a server may reuse ids ("0", "1" in every reply), */
+    int node;      /* another message's call must not show this state */
 } TState;
 #define TSTATE_MAX 256
 static TState g_ts[TSTATE_MAX];
 static int g_ts_n, g_ts_pos;
-static TState *tstate_get(const char *id)
+static TState *tstate_find(const char *id, const Conv *c, int node)
 {
     if (!id || !*id)
         return NULL;
     for (int i = 0; i < g_ts_n; i++)
-        if (!strcmp(g_ts[i].id, id))
+        if (g_ts[i].c == c && g_ts[i].node == node && !strcmp(g_ts[i].id, id))
             return &g_ts[i];
     return NULL;
 }
@@ -43,7 +45,7 @@ static void tstate_note(const char *msg)
         n = sizeof id - 1;
     memcpy(id, t + 1, n);
     id[n] = 0;
-    s = tstate_get(id);
+    s = tstate_find(id, genConv, genNode); /* the runner works for the message being generated */
     if (msg[0] == 's')
     {
         if (!s)
@@ -53,6 +55,8 @@ static void tstate_note(const char *msg)
             if (g_ts_n < TSTATE_MAX)
                 g_ts_n++;
             snprintf(s->id, sizeof s->id, "%s", id);
+            s->c = genConv;
+            s->node = genNode;
         }
         s->st = 's';
         s->t0 = qpc_ms();
@@ -251,6 +255,7 @@ static void tv_label(const char *nm, J *a, SB *verb, SB *tgt, SB *det)
 typedef struct
 {
     LONG g, ta, tb, ts; /* status glyph, target range, time slot */
+    int node;           /* the assistant message of the call */
     char id[64];
     char last;          /* state shown last */
     int fin;
@@ -291,9 +296,10 @@ static char tv_res_state(const char *res)
     return 'o';
 }
 /* state of a call: 'p' waiting, 's' running, 'o' / 'x' / 'd' ended, '-' never ran (stopped) */
+static int tv_rnode(void) { return g_rpath ? g_rpath[g_rpi] : -1; } /* the message whose calls are rendered */
 static char tv_state(const char *id, int live, double *ms)
 {
-    TState *s = tstate_get(id);
+    TState *s = tstate_find(id, cur, tv_rnode());
     Node *r = tv_result(id);
     *ms = s && s->t1 > s->t0 ? s->t1 - s->t0 : -1;
     if (s && s->st != 's')
@@ -424,6 +430,7 @@ static void tv_call_line(const char *id, const char *nm, J *a, int live, const c
         e->tb = tb;
         e->ts = ts;
         e->last = st;
+        e->node = tv_rnode();
         snprintf(e->id, sizeof e->id, "%s", id ? id : "");
     }
     free(v.p);
@@ -463,7 +470,7 @@ static int tanim_tick(int frame)
     for (int i = 0; i < g_nta; i++)
     {
         TAnim *e = &g_ta[i];
-        TState *s = tstate_get(e->id);
+        TState *s = tstate_find(e->id, cur, e->node);
         char st = s ? s->st : 'p';
         wchar_t gw[2];
         if (e->fin || e->g >= len)
@@ -714,11 +721,11 @@ static void tv_diff_card(const char *diff, int node)
 {
     const char *nl = strchr(diff, '\n'), *nl2, *p, *lang;
     char path[400], line2[64], flags[8] = "", hdr[600];
-    int adds = 0, dels = 0, nd = 0, cap = 0, w = code_cols(), tot = w + 2, nw = 2, maxln = 0, nrows = 0;
+    int adds = 0, dels = 0, nd = 0, cap = 0, w = code_cols(), tot = w + 2, nw = 2, maxln = 0;
     DLine *L = NULL;
     if (!nl)
         return;
-    snprintf(path, sizeof path, "%.*s", (int)(nl - diff) > 399 ? 399 : (int)(nl - diff), diff);
+    snprintf(path, sizeof path, "%.*s", (int)tx_cut(diff, (size_t)(nl - diff), 399), diff);
     nl2 = strchr(nl + 1, '\n');
     if (!nl2)
         return;
@@ -797,12 +804,27 @@ static void tv_diff_card(const char *diff, int node)
         nw++; /* digits of the largest line number, at least 2 */
     { /* header bar: pencil, file, badges, +a -d at the right */
         const char *badge = strchr(flags, 'n') ? "  new file" : strchr(flags, 'd') ? "  deleted" : "";
-        size_t pl = strlen(path), maxp;
-        int used;
+        int used, maxc = tot > 40 ? tot - 24 - (int)strlen(badge) : 16;
         COLORREF hb = cCodeHdr;
-        maxp = (size_t)(tot > 40 ? tot - 24 - (int)strlen(badge) : 16);
-        if (pl > maxp)
-            snprintf(hdr, sizeof hdr, " \xE2\x80\xA6%s", path + pl - maxp + 1);
+        if (tv_cols(path) > maxc)
+        { /* keep the end of the path, cut at a character (UTF-8 boundary), by display columns (CJK names are wider) */
+            const char *q = path + strlen(path);
+            int c = 1; /* the ellipsis */
+            while (q > path)
+            {
+                const char *b = q - 1;
+                size_t len;
+                int cw;
+                while (b > path && ((unsigned char)*b & 0xC0) == 0x80)
+                    b--;
+                cw = u8_cw((const unsigned char *)b, (size_t)(q - b), &len);
+                if (c + cw > maxc)
+                    break;
+                c += cw;
+                q = b;
+            }
+            snprintf(hdr, sizeof hdr, " \xE2\x80\xA6%s", q);
+        }
         else
             snprintf(hdr, sizeof hdr, " %s", path);
         /* only characters of the code font in the bar: a fallback font's glyph has an unknown width, and the bar must
@@ -864,7 +886,6 @@ static void tv_diff_card(const char *diff, int node)
                 continue;
             }
             tv_row(&L[i], nw, w, lang);
-            nrows++;
         }
         if (strchr(flags, 't'))
         {
@@ -880,7 +901,6 @@ static void tv_diff_card(const char *diff, int node)
                 set_hidden(t->a, t->b + 1, 1);
         }
     }
-    (void)nrows;
     free(L);
 }
 

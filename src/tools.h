@@ -21,6 +21,8 @@ static char *fs_preview(const char *tool, J *args);              /* tools_fs.h: 
 static void *fs_snap(const char *tool, J *args);                 /* tools_fs.h: the file before a change */
 static char *fs_snap_diff(void *snap, const char *res);          /* tools_fs.h: what the change did (Node.diff) */
 static __declspec(thread) char *t_tool_diff; /* the diff of the last file change this thread ran (the runner takes it) */
+static __declspec(thread) const char *t_tool_id; /* the call id the runner is running on this thread (call lines) */
+static void tool_state_post(const char *id, int ended, const char *res); /* below */
 static char *fs_run_cmd(const char *cmd, const char *cwdrel, int tmo, int need_shell); /* tools_fs.h */
 static char *guide_call(J *args);                                /* below */
 static char *skill_call(J *args);                                /* skills.h */
@@ -591,6 +593,7 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
     }
     {
         int ok;
+        DWORD t0 = GetTickCount();
         if (fixed && a)
         {
             SB fa = {0};
@@ -605,6 +608,8 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
             j_free(a);
             return xstrdup("The user denied this tool call.");
         }
+        if (!sub && t_tool_id && GetTickCount() - t0 > 250)
+            tool_state_post(t_tool_id, 0, NULL); /* the user approved: the call line's time starts now */
     }
     if (t.kind == 0 && !strcmp(t.rname, "get_datetime"))
         res = date_call();
@@ -841,7 +846,9 @@ static DWORD WINAPI tool_runner(LPVOID arg)
             post_msg(9, st);
             snprintf(g_cp_tcid, sizeof g_cp_tcid, "%s", ids[i] ? ids[i] : "");
             tool_state_post(ids[i], 0, NULL);
+            t_tool_id = ids[i];
             res[i] = tool_execute(nms[i], ars[i]);
+            t_tool_id = NULL;
             dif[i] = t_tool_diff;
             t_tool_diff = NULL;
             tool_state_post(ids[i], 1, res[i]);
