@@ -234,6 +234,7 @@ typedef struct
     int compat;
     char *models, *props; /* response bodies, NULL = failed */
     char err[400];        /* why the model list failed */
+    int quiet;            /* a server check (srv_check): applied and reported only when something changed */
 } ModelsJob;
 static volatile LONG g_models_gen;
 static void models_fetch(ModelsJob *j)
@@ -356,51 +357,186 @@ static DWORD WINAPI models_thread(LPVOID arg)
         models_job_free(j); /* window gone */
     return 0;
 }
-static ModelsJob *models_job_new(void)
+static ModelsJob *models_job_new(int quiet)
 {
     ModelsJob *j = (ModelsJob *)calloc(1, sizeof *j);
     if (!j)
         return NULL;
+    j->quiet = quiet;
     j->gen = InterlockedIncrement(&g_models_gen);
     snprintf(j->url, sizeof j->url, "%s", G.url);
     snprintf(j->key, sizeof j->key, "%s", G.key);
     j->compat = cfg_compat(&G);
     return j;
 }
-/* WM_APP_MODELS: only the newest refresh is applied */
-static void models_done(ModelsJob *j)
+/* ---------- server watch ----------
+   llama-server can be restarted with another model or context size at any time. A send checks the server first when
+   the last check is older than SRV_SEND_MS (actions.h do_send waits for it: a few ms on a LAN, connect timeout 1.5 s),
+   so compression and fitting use the real n_ctx; activating the window and a failed request check too. A check that
+   finds nothing changed applies nothing and says nothing (the model box is not rebuilt). While the server cannot be
+   reached (connection error or 5xx, e.g. "Loading model"), it is asked again after 3, 6, 12, 24, then every 30 s. */
+#define SRV_TIMER 7         /* main window timer: the next retry */
+#define SRV_SEND_MS 15000   /* a send checks first when the last check is older */
+#define SRV_ACTIVE_MS 60000 /* activating the window checks when the last check is older */
+static int g_srv_ok;        /* the last check reached the server */
+static DWORD g_srv_t;       /* GetTickCount of the last check that reached it */
+static unsigned long long g_srv_sig; /* what was applied: model ids, n_ctx, slots, model path, template, modalities */
+static int g_srv_retry;     /* seconds of the retry scheduled now (0 = none) */
+static char g_srv_err[200]; /* why the last check failed */
+static char g_srv_note[600]; /* "The server changed: ..." of the last check (a waiting send shows it again over "Generating") */
+static unsigned long long srv_fnv(unsigned long long h, const char *s)
 {
-    if (j && j->gen == g_models_gen)
-        models_apply(j);
-    models_job_free(j);
+    for (; s && *s; s++)
+        h = (h ^ (unsigned char)*s) * 1099511628211ULL;
+    return (h ^ 0xFF) * 1099511628211ULL; /* a separator: "ab"+"c" differs from "a"+"bc" */
 }
-/* refresh in the background; the status line says where it connects */
-static void refresh_models(void)
+/* not the bodies themselves: llama-server's /v1/models has "created" = the time of the request */
+static unsigned long long models_sig(const ModelsJob *j)
 {
-    ModelsJob *j = models_job_new();
-    HANDLE h;
-    char st[400];
-    Url u;
-    char *host;
-    if (!j)
+    unsigned long long h = 1469598103934665603ULL;
+    char nb[64];
+    J *r = json_parse(j->models), *d = j_get(r, "data");
+    for (J *m = d ? d->child : NULL; m; m = m->next)
+        h = srv_fnv(h, j_str(j_get(m, "id")));
+    j_free(r);
+    if (j->props)
+    {
+        J *p = json_parse(j->props), *mod = j_get(p, "modalities");
+        snprintf(nb, sizeof nb, "%d/%d/%d/%d", (int)j_num(j_get(j_get(p, "default_generation_settings"), "n_ctx"), 0),
+                 (int)j_num(j_get(p, "total_slots"), 0), mod && j_get(mod, "vision") && j_get(mod, "vision")->num != 0,
+                 mod && j_get(mod, "audio") && j_get(mod, "audio")->num != 0);
+        h = srv_fnv(h, nb);
+        h = srv_fnv(h, j_str(j_get(p, "model_path")));
+        h = srv_fnv(h, j_str(j_get(p, "chat_template")));
+        j_free(p);
+    }
+    return h;
+}
+/* connection errors and 5xx come back by themselves; a 4xx (wrong key, wrong path) or a bad URL does not */
+static int srv_retryable(const char *err)
+{
+    if (!strncmp(err, "invalid server URL", 18))
+        return 0;
+    return strncmp(err, "HTTP ", 5) != 0 || !strncmp(err, "HTTP 5", 6);
+}
+static void srv_retry_stop(void)
+{
+    if (g_srv_retry)
+        KillTimer(hMain, SRV_TIMER);
+    g_srv_retry = 0;
+}
+static void srv_retry_next(void)
+{
+    g_srv_retry = !g_srv_retry ? 3 : g_srv_retry >= 15 ? 30 : g_srv_retry * 2;
+    SetTimer(hMain, SRV_TIMER, (UINT)g_srv_retry * 1000, NULL);
+}
+static void srv_result(ModelsJob *j)
+{
+    int was = g_srv_ok, compat = j->compat;
+    char st[600];
+    g_srv_note[0] = 0;
+    if (j->models)
+    {
+        unsigned long long sig = models_sig(j);
+        int on = g_nctx;
+        char om[sizeof G.model];
+        g_srv_ok = 1;
+        g_srv_t = GetTickCount();
+        g_srv_err[0] = 0;
+        srv_retry_stop();
+        if (j->quiet && was && sig == g_srv_sig)
+            return; /* nothing changed: the model box and the status line stay as they are */
+        memcpy(om, G.model, sizeof om);
+        models_apply(j);
+        if (j->quiet && was && g_srv_sig)
+        { /* the server changed under us: say what changed (models_apply's status says the rest) */
+            SB t = {0};
+            if (strcmp(om, G.model))
+                sb_printf(&t, "model %.120s -> %.120s", om[0] ? om : "(none)", G.model[0] ? G.model : "(none)");
+            if (!compat && on != g_nctx)
+                sb_printf(&t, "%sn_ctx %d -> %d", t.n ? ", " : "", on, g_nctx);
+            snprintf(st, sizeof st, "The server changed%s%s - the next request uses the new settings.", t.n ? ": " : " (model list or template)",
+                     t.n ? t.p : "");
+            free(t.p);
+            set_status(st);
+            snprintf(g_srv_note, sizeof g_srv_note, "%s", st);
+        }
+        g_srv_sig = sig;
         return;
-    host = url_parse(j->url, "", &u) ? u_from(u.host) : NULL;
-    snprintf(st, sizeof st, "Connecting to %.200s ...", host ? host : j->url);
-    free(host);
-    set_status(st);
-    h = CreateThread(NULL, 0, models_thread, j, 0, NULL);
+    }
+    g_srv_ok = 0;
+    snprintf(g_srv_err, sizeof g_srv_err, "%s", j->err[0] ? j->err : "no answer");
+    if (!j->quiet || !was)
+        models_apply(j); /* as before: the model box is emptied, the status says why */
+    if (srv_retryable(g_srv_err))
+    {
+        srv_retry_next();
+        snprintf(st, sizeof st, "Server not reachable (%.200s) - trying again in %d s. Settings > Server URL if this goes on.", g_srv_err, g_srv_retry);
+        set_status(st);
+    }
+    else if (j->quiet && was)
+    { /* it answered, but refused (wrong key, path): the model box stays, the status says why */
+        snprintf(st, sizeof st, "Server check failed: %.300s", g_srv_err);
+        set_status(st);
+    }
+}
+/* WM_APP_MODELS: only the newest refresh is applied; 1 = this was it (a send waiting for the check may go on) */
+static int models_done(ModelsJob *j)
+{
+    int newest = j && j->gen == g_models_gen;
+    if (newest)
+        srv_result(j);
+    models_job_free(j);
+    return newest;
+}
+static void models_start(ModelsJob *j)
+{
+    HANDLE h = CreateThread(NULL, 0, models_thread, j, 0, NULL);
     if (h)
         CloseHandle(h);
     else
     { /* no thread: do it here, as before */
         models_fetch(j);
-        models_done(j);
+        PostMessageW(hMain, WM_APP_MODELS, 0, (LPARAM)j); /* the same path as the thread (a waiting send goes on) */
     }
+}
+/* refresh in the background; the status line says where it connects */
+static void refresh_models(void)
+{
+    ModelsJob *j = models_job_new(0);
+    char st[400];
+    Url u;
+    char *host;
+    if (!j)
+        return;
+    srv_retry_stop(); /* a refresh by hand (or after Settings) starts the retries over */
+    host = url_parse(j->url, "", &u) ? u_from(u.host) : NULL;
+    snprintf(st, sizeof st, "Connecting to %.200s ...", host ? host : j->url);
+    free(host);
+    set_status(st);
+    models_start(j);
+}
+/* a quiet check: nothing is shown unless the server changed or cannot be reached */
+static void srv_check(void)
+{
+    ModelsJob *j = models_job_new(1);
+    if (!j)
+        return;
+    if (g_srv_retry)
+        KillTimer(hMain, SRV_TIMER); /* this check is the retry; its result schedules the next one */
+    models_start(j);
+}
+/* llama-server only (an API's model list is long and does not change under a chat), never in a --run test */
+static int srv_check_due(DWORD age_ms)
+{
+    if (cfg_compat(&G) || g_ev_on)
+        return 0;
+    return !g_srv_ok || GetTickCount() - g_srv_t > age_ms;
 }
 /* the same, waiting for the answer (developer tool test mode needs n_ctx before it runs a tool) */
 static void refresh_models_sync(void)
 {
-    ModelsJob *j = models_job_new();
+    ModelsJob *j = models_job_new(0);
     if (!j)
         return;
     models_fetch(j);

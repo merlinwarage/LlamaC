@@ -38,6 +38,8 @@ static LRESULT CALLBACK InputProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (skac_key(m, w))
         return 0; /* the "/name" skill popup took the key (skills.h) */
+    if (ak_input_key(m, w))
+        return 0; /* the approval / question card took it: Enter answers, Esc denies (askview.h) */
     if (m == WM_KEYDOWN && w == VK_ESCAPE && g_cp_on)
     { /* Esc hides the copilot panel */
         cp_hide();
@@ -102,7 +104,7 @@ static void layout(void)
     if (g_cp_on)
     { /* the composer and the chat view are in the copilot panel */
         if (hPlan)
-            ShowWindow(hPlan, SW_HIDE); /* not in the panel */
+            ShowWindow(hPlan, SW_HIDE); /* not in the panel (the question card is: copilot.h cp_layout) */
         cp_relayout();
         return;
     }
@@ -125,13 +127,14 @@ static void layout(void)
     }
     SetRect(&rcHead, x0, 0, W, 60);
     {
-        const int ids[] = {IDC_REFRESH, IDC_SET, IDC_TEMPLATE, IDC_IMP, IDC_EXP, IDC_CP_FLOAT, IDC_UPDATE};
-        const int wd[] = {38, 88, 84, 76, 76, 84, 80};
+        /* right to left: the cog (menu: Settings, Export, Import, Template), Copilot, Update, refresh next to the model */
+        const int ids[] = {IDC_SET, IDC_CP_FLOAT, IDC_UPDATE, IDC_REFRESH};
+        const int wd[] = {38, 84, 80, 38};
         int x = W - 14;
         /* Copilot: back to the floating panel, only in copilot mode; Update: only when a newer release was found */
         ShowWindow(B(IDC_CP_FLOAT), G.copilot ? SW_SHOW : SW_HIDE);
         ShowWindow(B(IDC_UPDATE), g_upd_have ? SW_SHOW : SW_HIDE);
-        for (int i = 0; i < 7; i++)
+        for (int i = 0; i < 4; i++)
         {
             if ((ids[i] == IDC_CP_FLOAT && !G.copilot) || (ids[i] == IDC_UPDATE && !g_upd_have))
                 continue;
@@ -153,15 +156,22 @@ static void layout(void)
     int statusH = 20, actH = 30, boxH = g_boxH;
     int yStatus = H - statusH - 6, yBox = yStatus - 8 - boxH, yRow = yBox + boxH - DOCK_H, yAct = yBox - 8 - actH;
     g_ydock = yAct - 7;
-    {
-        int ph = pv_height(); /* planview.h: the plan card sits at the bottom of the chat area, in the column */
-        if (ph && g_ydock - ph - 70 - CHAT_TOP_GAP < 120)
+    { /* at the bottom of the chat area, in the column: the approval / question card (askview.h) right above the dock,
+         the plan card (planview.h) above it */
+        int ah = ak_measure(cw + 12, g_ydock - 60 - CHAT_TOP_GAP - 140), agap = ah ? ah + 12 : 0, ph = pv_height();
+        if (ph && g_ydock - ph - agap - 70 - CHAT_TOP_GAP < 120)
             ph = 0; /* a very low window: no room */
-        MoveWindow(hChat, x0, 60 + CHAT_TOP_GAP, Wr, g_ydock - 60 - CHAT_TOP_GAP - (ph ? ph + 12 : 0), TRUE); /* a gap below the header line */
+        MoveWindow(hChat, x0, 60 + CHAT_TOP_GAP, Wr, g_ydock - 60 - CHAT_TOP_GAP - (ph ? ph + 12 : 0) - agap, TRUE); /* a gap below the header line */
+        if (hAsk)
+        {
+            if (ah)
+                MoveWindow(hAsk, left - 6, g_ydock - ah - 8, cw + 12, ah, TRUE);
+            ShowWindow(hAsk, ah ? SW_SHOWNA : SW_HIDE);
+        }
         if (hPlan)
         {
             if (ph)
-                MoveWindow(hPlan, left - 6, g_ydock - ph - 8, cw + 12, ph, TRUE);
+                MoveWindow(hPlan, left - 6, g_ydock - agap - ph - 8, cw + 12, ph, TRUE);
             ShowWindow(hPlan, ph ? SW_SHOWNA : SW_HIDE);
         }
     }
@@ -307,6 +317,32 @@ static void paint_main(HWND h)
     paint_gauge(dc);
     EndPaint(h, &ps);
 }
+/* the header's cog: Settings, Export, Import, Template (they were four buttons) */
+static void act_cog(void)
+{
+    HWND b = B(IDC_SET);
+    HMENU m = CreatePopupMenu();
+    RECT br;
+    int cmd;
+    AppendMenuW(m, MF_STRING, IDC_SET, L"Settings...");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING | (cur ? 0 : MF_GRAYED), IDC_EXP, L"Export this chat...");
+    AppendMenuW(m, MF_STRING | (busy ? MF_GRAYED : 0), IDC_IMP, busy ? L"Import chats...  (after the reply)" : L"Import chats...");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING | (cur && !cfg_compat(&G) ? 0 : MF_GRAYED), IDC_TEMPLATE,
+                cfg_compat(&G) ? L"Prompt template  (llama-server only)" : L"Prompt template");
+    GetWindowRect(b, &br);
+    cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_RIGHTALIGN | TPM_TOPALIGN, br.right, br.bottom + 2, 0, hMain, NULL);
+    DestroyMenu(m);
+    if (cmd == IDC_SET)
+        show_settings();
+    else if (cmd == IDC_EXP)
+        act_export();
+    else if (cmd == IDC_IMP)
+        act_import();
+    else if (cmd == IDC_TEMPLATE)
+        act_template();
+}
 static int g_insizemove; /* inside the move/size loop: WM_EXITSIZEMOVE re-renders once at the end */
 static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -345,6 +381,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         SetWindowSubclass(hChat, ChatSub, 2, 0);
         SendMessageW(hChat, EM_SETUNDOLIMIT, 0, 0);
         plan_create(h);
+        ak_create(h);
         hInput = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_INPUT, hi, NULL);
         oldInput = (WNDPROC)SetWindowLongPtrW(hInput, GWLP_WNDPROC, (LONG_PTR)InputProc);
         hStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_STATUS, hi, NULL); /* actions.h draw_status */
@@ -359,14 +396,28 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         SendMessageW(hSearch, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(2, 2));
         SendMessageW(hInput, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(4, 4));
         mkbtn(h, L"+  New chat", IDC_NEW);
-        mkbtn(h, L"Export", IDC_EXP);
-        mkbtn(h, L"Import", IDC_IMP);
-        mkbtn(h, L"Template", IDC_TEMPLATE);
-        main_tip(mkbtn(h, L"Copilot", IDC_CP_FLOAT), "Back to the floating copilot panel (the hotkey does the same)");
-        main_tip(mkbtn(h, L"Update", IDC_UPDATE), "A newer LlamaC is available: see what is new and update (replaces llamac.exe and README.md, then restarts)");
+        mkbtn(h, L"Copilot", IDC_CP_FLOAT);
+        mkbtn(h, L"Update", IDC_UPDATE);
         ShowWindow(B(IDC_UPDATE), SW_HIDE);
-        mkbtn(h, L"Settings", IDC_SET);
-        mkbtn(h, L"\u21BB", IDC_REFRESH);
+        { /* the cog: Segoe Fluent Icons (Windows 11) or MDL2 Assets (Windows 10) "Setting" glyph, else the Unicode gear */
+            static const wchar_t *const faces[] = {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"};
+            HDC dc = GetDC(h);
+            for (int i = 0; i < 2 && !hFontIcon; i++)
+            {
+                wchar_t got[LF_FACESIZE] = L"";
+                HFONT f = CreateFontW(-16, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, faces[i]);
+                HGDIOBJ o = SelectObject(dc, f);
+                GetTextFaceW(dc, LF_FACESIZE, got);
+                SelectObject(dc, o);
+                if (!wcscmp(got, faces[i]))
+                    hFontIcon = f;
+                else
+                    DeleteObject(f);
+            }
+            ReleaseDC(h, dc);
+            mkbtn(h, hFontIcon ? L"\uE713" : L"\u2699", IDC_SET);
+        }
+        mkbtn(h, hFontIcon ? L"\uE72C" : L"\u21BB", IDC_REFRESH); /* Fluent / MDL2 "Refresh", like the cog */
         mkbtn(h, L"Regenerate", IDC_REGEN);
         mkbtn(h, L"Edit last", IDC_EDIT);
         mkbtn(h, L"Edit reply", IDC_EDITREPLY);
@@ -402,6 +453,11 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (G.dark)
                 SetWindowTheme(g_mtt, L"DarkMode_Explorer", NULL);
         }
+        /* header tips (main_tip needs g_mtt: set here, after it exists) */
+        main_tip(B(IDC_CP_FLOAT), "Back to the floating copilot panel (the hotkey does the same)");
+        main_tip(B(IDC_UPDATE), "A newer LlamaC is available: see what is new and update (replaces llamac.exe and README.md, then restarts)");
+        main_tip(B(IDC_SET), "Settings, export or import a chat, prompt template");
+        main_tip(B(IDC_REFRESH), "Reconnect: read the model list and the server's properties again");
         main_tip(B(IDC_ATTACH), "Attach files: images, audio, text, PDF, DOCX, XLSX. You can also drop files here or paste with Ctrl+V. With attachments waiting, a click lists them: remove one or all, or add more.");
         main_tip(B(IDC_SEND), "Send (Enter). Shift+Enter starts a new line. While the model works this is Stop, and Enter queues your message.");
         main_tip(B(IDC_DELC), "Delete this chat (Ctrl+Shift+D). To delete several: Ctrl+click or Shift+click them in the list "
@@ -430,8 +486,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         return 0;
     }
-    case WM_APP_ASK: /* ask_user from the tool runner thread (it waits in SendMessage) */
-        ask_user_ui((AskReq *)l);
+    case WM_APP_ASK: /* a tool thread waits for an approval or an answer, or stopped waiting (askview.h) */
+        ak_sync();
         return 0;
     case WM_APP_KB:
         set_status((const char *)l);
@@ -441,7 +497,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         upd_msg(w, l);
         return 0;
     case WM_APP_MODELS:
-        models_done((ModelsJob *)l);
+        if (models_done((ModelsJob *)l) && g_srv_wait)
+            srv_wait_end(); /* a send waited for this server check */
         upd_after_models(); /* "Updated from ..." once after an update */
         think_btn_update(); /* the levels the model offers may have changed */
         return 0;
@@ -481,6 +538,10 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             render_all(); /* maximize / restore / snap: no move-size loop, but the column width changed (while a
                              reply streams, the render_all at its end picks the new width up) */
         return 0;
+    case WM_ACTIVATEAPP:
+        if (w && !busy && g_srv_ok && srv_check_due(SRV_ACTIVE_MS))
+            srv_check(); /* back to LlamaC after a while: the server may have been restarted with another model */
+        break;
     case WM_ENTERSIZEMOVE:
         g_insizemove = 1;
         return 0;
@@ -653,7 +714,10 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             act_import();
             break;
         case IDC_SET:
-            show_settings();
+            if (l == (LPARAM)B(IDC_SET))
+                act_cog(); /* the cog button: a menu */
+            else
+                show_settings(); /* posted by code (copilot tray menu, Ctrl+,) */
             break;
         case IDC_UPDATE:
             upd_dialog();
@@ -842,6 +906,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     keep_end(&k);
                 }
                 set_status(g->text);
+                if (!g_stop && !cfg_compat(&G) && !g_ev_on)
+                    srv_check(); /* restarted, another model, a smaller context? (silent when nothing changed) */
             }
             else if (g->kind == 4)
             {
@@ -1228,6 +1294,11 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             sc_tick(); /* the glide kills its own timer when it ends */
         else if (w == 9)
             ev_tick(); /* --run test mode */
+        else if (w == SRV_TIMER)
+        { /* the server could not be reached: ask again (srv_result schedules the next try) */
+            KillTimer(h, SRV_TIMER);
+            srv_check();
+        }
         else if (w == 6)
         {
             if (!act_tick())
@@ -1370,6 +1441,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show)
     timeBeginPeriod(1);
     while (GetMessageW(&msg, NULL, 0, 0) > 0)
     {
+        if (ak_loop_key(&msg))
+            continue; /* Alt+Y / A / N, Alt+1..8, Esc for the approval / question card (askview.h) */
         if (!TranslateAcceleratorW(w, hAcc, &msg))
         {
             TranslateMessage(&msg);

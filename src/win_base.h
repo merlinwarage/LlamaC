@@ -126,6 +126,7 @@ static HFONT hFontS;   /* 13 px: the actions row */
 static HFONT hFontI;   /* 17 px semibold: composer glyphs (+, T, M) */
 static HFONT hFontXS;  /* 10 px semibold: count badges */
 static HFONT hFontSym; /* Segoe UI Symbol: arrows and the stop square */
+static HFONT hFontIcon; /* Segoe Fluent Icons / MDL2 Assets (the header's cog), NULL when neither is installed */
 static HACCEL hAcc;
 static HBRUSH hbrBg, hbrPanel, hbrSurf;
 static COLORREF cBg, cPanel, cSurf, cBorder, cFg, cDim, cAccent, cUser, cAsst, cCode, cCodeBg, cErr = RGB(248, 113, 113);

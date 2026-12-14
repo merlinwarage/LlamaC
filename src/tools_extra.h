@@ -210,96 +210,39 @@ static char *read_note_call(J *a)
     return o.p;
 }
 
-/* ---------- ask_user: a question with optional choices, answered in a dialog ----------
-   The tool runs on the runner thread; the dialog must run on the UI thread, so the request is sent there. */
-typedef struct
-{
-    const char *question;
-    const char *opts[8];
-    int nopt;
-    char *answer; /* malloc'ed; NULL = no answer */
-} AskReq;
-#define WM_APP_ASK (WM_APP + 3)
-static char *ask_text(const wchar_t *title, const wchar_t *okLabel, const char *init); /* actions.h */
-/* UI thread */
-static void ask_user_ui(AskReq *r)
-{
-    HMODULE cc = GetModuleHandleW(L"comctl32.dll");
-    PFN_TDI fn = cc ? (PFN_TDI)GetProcAddress(cc, "TaskDialogIndirect") : NULL;
-    TASKDIALOG_BUTTON btn[9];
-    wchar_t *labels[9];
-    wchar_t *wq = w_from(r->question);
-    int nb = 0, pressed = 0;
-    r->answer = NULL;
-    for (int i = 0; i < r->nopt; i++)
-    {
-        labels[nb] = w_from(r->opts[i]);
-        btn[nb].nButtonID = 3000 + i;
-        btn[nb].pszButtonText = labels[nb];
-        nb++;
-    }
-    labels[nb] = w_from("Write my own answer...");
-    btn[nb].nButtonID = 2999;
-    btn[nb].pszButtonText = labels[nb];
-    nb++;
-    if (fn)
-    {
-        TASKDIALOGCONFIG tc;
-        memset(&tc, 0, sizeof tc);
-        tc.cbSize = sizeof tc;
-        tc.hwndParent = owner_wnd();
-        tc.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
-        tc.pszWindowTitle = L"llamac - the model asks";
-        tc.pszMainInstruction = L"The model has a question";
-        tc.pszContent = wq;
-        tc.cButtons = (UINT)nb;
-        tc.pButtons = btn;
-        tc.nDefaultButton = r->nopt ? 3000 : 2999;
-        tc.pszMainIcon = MAKEINTRESOURCEW(-3);
-        if (FAILED(fn(&tc, &pressed, NULL, NULL)))
-            pressed = 2999;
-    }
-    else
-        pressed = 2999;
-    if (pressed >= 3000 && pressed < 3000 + r->nopt)
-        r->answer = xstrdup(r->opts[pressed - 3000]);
-    else if (pressed == 2999)
-    {
-        SB t = {0};
-        wchar_t title[200];
-        _snwprintf(title, 200, L"Your answer to: %.150ls", wq);
-        title[199] = 0;
-        r->answer = ask_text(title, L"Send answer", sbs(&t));
-        if (r->answer && !*r->answer)
-        {
-            free(r->answer);
-            r->answer = NULL;
-        }
-    }
-    for (int i = 0; i < nb; i++)
-        free(labels[i]);
-    free(wq);
-}
+/* ---------- ask_user: a question with optional choices, answered on the question card ----------
+   The tool runs on the runner thread and waits (tools.h ak_wait); the card (askview.h) offers the choices, and Enter in
+   the composer sends what was typed there as the answer. */
 static char *ask_call(J *a)
 {
-    AskReq r;
+    AskCard c;
     J *op = j_get(a, "options");
+    const char *q = j_str(j_get(a, "question"));
     SB o = {0};
-    memset(&r, 0, sizeof r);
-    r.question = j_str(j_get(a, "question"));
-    if (!r.question || !*r.question)
+    int r;
+    if (!q || !*q)
         return xstrdup("Error: 'question' is required");
-    for (J *e = op && op->t == J_ARR ? op->child : NULL; e && r.nopt < 8; e = e->next)
-        if (j_str(e) && *j_str(e))
-            r.opts[r.nopt++] = j_str(e);
     if (g_ev_on) /* automatic test run: nobody to ask */
         return xstrdup("The user is not available to answer. Continue with your best judgment and say what you assumed.");
-    SendMessageW(hMain, WM_APP_ASK, 0, (LPARAM)&r); /* blocks until the dialog is closed */
-    if (!r.answer)
-        return xstrdup("The user closed the question without answering. Continue with your best judgment and say what you assumed.");
-    sb_puts(&o, "The user answered: ");
-    sb_puts(&o, r.answer);
-    free(r.answer);
+    memset(&c, 0, sizeof c);
+    c.kind = AK_QUESTION;
+    snprintf(c.title, sizeof c.title, "The model asks");
+    c.body = xstrdup(q);
+    for (J *e = op && op->t == J_ARR ? op->child : NULL; e && c.nopt < AK_MAXOPT; e = e->next)
+        if (j_str(e) && *j_str(e))
+            c.opts[c.nopt++] = xstrdup(j_str(e));
+    r = ak_wait(&c);
+    if (r != AK_NONE && c.answer && *c.answer)
+    {
+        sb_puts(&o, "The user answered: ");
+        sb_puts(&o, c.answer);
+    }
+    else
+        sb_puts(&o, "The user closed the question without answering. Continue with your best judgment and say what you assumed.");
+    free(c.body);
+    free(c.answer);
+    for (int i = 0; i < c.nopt; i++)
+        free(c.opts[i]);
     return o.p;
 }
 

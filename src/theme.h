@@ -258,7 +258,7 @@ static void draw_btn(DRAWITEMSTRUCT *d)
     rrect(dc, &r, 14, bg, ln);
     wchar_t t[64];
     GetWindowTextW(d->hwndItem, t, 64);
-    SelectObject(dc, id == IDC_NEW || id == IDC_SEND ? hFontB : hFont);
+    SelectObject(dc, id == IDC_NEW || id == IDC_SEND ? hFontB : (id == IDC_SET || id == IDC_REFRESH) && hFontIcon ? hFontIcon : id == IDC_SET ? hFontSym : hFont);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, fg);
     DrawTextW(dc, t, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);

@@ -749,6 +749,11 @@ static void queue_att_to_pend(void)
 }
 static int skill_attach(Node *u, const char *text); /* skills.h: "/name" attaches a skill */
 static int g_send_mid; /* the next do_send joins a running task between tool rounds (main_window.h kind 8) */
+/* a send waits for the server check (http.h srv_check_due): Send shows Stop meanwhile; the text stays in the box until
+   the check answers, then do_send runs again (g_send_nocheck) - or, when the server cannot be reached, nothing is
+   sent and the text stays there */
+static int g_srv_wait, g_send_nocheck;
+static Conv *g_srv_wait_conv;
 static int kb_attach(Conv *c, int u, const char *text); /* kb_ui.h: matching passages of the knowledge folder */
 /* called whenever the app becomes idle */
 static void queue_flush(void)
@@ -769,7 +774,9 @@ static void queue_flush(void)
     queue_att_to_pend();
     free(g_queue_text);
     g_queue_text = NULL;
+    g_send_nocheck = 1; /* the box is put back right after: this send cannot wait (the reply just came anyway) */
     do_send();
+    g_send_nocheck = 0;
     pend_clear(); /* normally empty: do_send copied and cleared them */
     memcpy(pend, mine, sizeof(Att) * (size_t)nmine);
     npend = nmine;
@@ -783,6 +790,13 @@ static void do_send(void)
 {
     if (busy)
     {
+        if (g_srv_wait)
+        { /* Stop while the server is checked: the message was not sent, it is still in the box */
+            g_srv_wait = 0;
+            set_busy(0);
+            set_status("Cancelled: the message is still in the box.");
+            return;
+        }
         if (g_wait_gen)
         {
             g_wait_gen = 0;
@@ -809,6 +823,16 @@ static void do_send(void)
     if (!*t && !npend)
     {
         free(txt);
+        return;
+    }
+    if (!g_send_mid && !g_send_nocheck && srv_check_due(SRV_SEND_MS))
+    { /* llama-server may have been restarted with another model or context size: read /props first */
+        free(txt);
+        g_srv_wait = 1;
+        g_srv_wait_conv = cur;
+        set_busy(1);
+        set_status("Checking the server ...");
+        srv_check();
         return;
     }
     int u = node_add(cur, cur->leaf, ROLE_USER);
@@ -841,6 +865,32 @@ static void do_send(void)
     free(txt);
     refresh_list();
     start_gen(u);
+}
+/* WM_APP_MODELS of the newest check while a send waits for it */
+static void srv_wait_end(void)
+{
+    char st[400];
+    g_srv_wait = 0;
+    set_busy(0);
+    if (cur != g_srv_wait_conv)
+    {
+        set_status("Not sent: another chat was opened meanwhile. The message is still in the box.");
+        return;
+    }
+    if (!g_srv_ok)
+    {
+        if (g_srv_retry)
+            snprintf(st, sizeof st, "Server not reachable (%.200s) - the message is still in the box. Trying again in %d s.", g_srv_err, g_srv_retry);
+        else
+            snprintf(st, sizeof st, "Server check failed (%.250s) - the message is still in the box.", g_srv_err);
+        set_status(st);
+        return;
+    }
+    g_send_nocheck = 1;
+    do_send();
+    g_send_nocheck = 0;
+    if (g_srv_note[0] && busy)
+        set_status(g_srv_note); /* over "Generating...": it stays until the reply's own status replaces it */
 }
 static void act_regen(void)
 {

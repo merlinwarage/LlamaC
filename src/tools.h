@@ -272,109 +272,153 @@ static char *tools_schema_build(void)
     return tools_schema_filter(tool_in_set);
 }
 
+/* ---------- the question card: tool approvals and ask_user ----------
+   A tool thread fills an AskCard and waits; the UI thread shows it docked above the composer (askview.h) and answers.
+   The UI copies what it shows, and writes the answer only under g_ak_lk while g_ak still points at the card, so the
+   thread may give up (Stop) and free the card at any time. Before, these were TaskDialogs: modal, and owned by a
+   window on another thread. */
+typedef HRESULT(WINAPI *PFN_TDI)(const TASKDIALOGCONFIG *, int *, int *, BOOL *); /* update.h still uses TaskDialogs */
+enum
+{
+    AK_APPROVE = 1,
+    AK_QUESTION = 2
+};
+enum
+{
+    AK_NONE = -1, /* no answer (Stop, closed) */
+    AK_DENY = 0,
+    AK_ONCE = 1,
+    AK_ALWAYS = 2,
+    AK_TYPED = 100 /* question: the text typed in the composer */
+};
+#define AK_MAXOPT 8
+typedef struct
+{
+    int kind;
+    char title[240]; /* "Run this command?" */
+    char sub[400];   /* the line under it: the tool, a warning */
+    int warn;        /* sub in the warning colour */
+    char *body;      /* the command, the diff preview, the arguments, or the question */
+    int mono;        /* body in the code font; "+ " / "- " lines coloured like a diff */
+    char *opts[AK_MAXOPT];
+    int nopt;
+    int choice;   /* the answer: AK_* or an option index */
+    char *answer; /* question: the chosen or typed text (malloc'ed) */
+    HANDLE ev;
+    LONG id;
+} AskCard;
+static AskCard *g_ak;                   /* the card shown; NULL = none */
+static SRWLOCK g_ak_lk = SRWLOCK_INIT;  /* g_ak and the answer fields */
+static SRWLOCK g_ak_one = SRWLOCK_INIT; /* one card at a time (a tool thread holds it while it waits) */
+static volatile LONG g_ak_seq;
+#define WM_APP_ASK (WM_APP + 3) /* wParam 1: a card is waiting, 0: it went (main_window.h -> askview.h ak_sync) */
+/* tool thread: shows the card and waits for the answer; Stop (g_stop) ends the wait with AK_NONE */
+static int ak_wait(AskCard *c)
+{
+    int r;
+    if (!hMain || !IsWindow(hMain))
+        return AK_NONE; /* --tool test mode: no window */
+    AcquireSRWLockExclusive(&g_ak_one);
+    c->ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    c->choice = AK_NONE;
+    c->answer = NULL;
+    c->id = InterlockedIncrement(&g_ak_seq);
+    AcquireSRWLockExclusive(&g_ak_lk);
+    g_ak = c;
+    ReleaseSRWLockExclusive(&g_ak_lk);
+    PostMessageW(hMain, WM_APP_ASK, 1, 0);
+    while (c->ev && WaitForSingleObject(c->ev, 100) == WAIT_TIMEOUT)
+        if (g_stop)
+            break;
+    AcquireSRWLockExclusive(&g_ak_lk);
+    g_ak = NULL;
+    r = c->choice;
+    ReleaseSRWLockExclusive(&g_ak_lk);
+    PostMessageW(hMain, WM_APP_ASK, 0, 0);
+    if (c->ev)
+        CloseHandle(c->ev);
+    ReleaseSRWLockExclusive(&g_ak_one);
+    return r;
+}
+
 /* ---------- approval ---------- */
-typedef HRESULT(WINAPI *PFN_TDI)(const TASKDIALOGCONFIG *, int *, int *, BOOL *);
 static int ask_approval(const Tool *t, const char *args, int *always)
 {
-    SB c = {0};
-    size_t al = strlen(args);
-    int allow = 0, done = 0;
+    AskCard c;
+    int r;
+    J *aj = json_parse(args);
     *always = 0;
-    sb_puts(&c, "Tool: ");
-    sb_puts(&c, t->name);
-    if (t->kind)
-        sb_puts(&c, "   (MCP server)");
-    else if (!strcmp(t->rname, "run_command"))
-        sb_puts(&c, "   (RUNS A SHELL COMMAND AS YOU - not sandboxed)");
-    else
-        sb_puts(&c, "   (file access)");
+    memset(&c, 0, sizeof c);
+    c.kind = AK_APPROVE;
+    if (g_ev_on)
+    { /* automatic test run: nobody to ask */
+        j_free(aj);
+        return 0;
+    }
     if (!t->kind && !strcmp(t->rname, "run_command"))
     {
-        J *aj = json_parse(args);
         const char *cm = j_str(j_get(aj, "command")), *cw = j_str(j_get(aj, "cwd"));
-        sb_puts(&c, "\n\nCommand:\n");
-        sb_puts(&c, cm ? cm : "(missing)");
-        sb_puts(&c, "\n\nStarts in (relative to the file-tools root): ");
-        sb_puts(&c, cw && *cw ? cw : ".");
-        j_free(aj);
+        snprintf(c.title, sizeof c.title, "Run this command?");
+        snprintf(c.sub, sizeof c.sub, "run_command in %.200s  \xC2\xB7  runs as you, not sandboxed", cw && *cw ? cw : "the root folder");
+        c.warn = 1;
+        c.body = xstrdup(cm ? cm : "(no command given)");
+        c.mono = 1;
     }
     else if (!t->kind && !strcmp(t->rname, "screenshot"))
     {
-        J *aj = json_parse(args);
         const char *wn = j_str(j_get(aj, "window"));
-        sb_puts(&c, "\n\nThe model wants to see ");
+        SB b = {0};
+        snprintf(c.title, sizeof c.title, "Show the model a screenshot?");
+        snprintf(c.sub, sizeof c.sub, "The image goes to the model and is saved in this chat: check that nothing confidential is visible");
+        c.warn = 1;
         if (wn && *wn)
-        {
-            sb_puts(&c, "the window whose title contains \"");
-            sb_puts(&c, wn);
-            sb_puts(&c, "\".");
-        }
+            sb_printf(&b, "The window whose title contains \"%s\".", wn);
         else
-            sb_puts(&c, "your whole primary screen.");
-        sb_puts(&c, "\n\nThe image is sent to the model and saved in this chat. Check that nothing confidential is visible.");
-        j_free(aj);
+            sb_puts(&b, "Your whole primary screen.");
+        c.body = b.p;
     }
     else if (!t->kind && (!strcmp(t->rname, "edit_file") || !strcmp(t->rname, "write_file") || !strcmp(t->rname, "delete_file") || !strcmp(t->rname, "multi_edit")))
-    { /* show what would change instead of raw JSON */
-        J *aj = json_parse(args);
+    { /* what would change, instead of raw JSON */
         const char *pth = j_str(j_get(aj, "path"));
         char *pv = aj ? fs_preview(t->rname, aj) : NULL;
-        sb_puts(&c, "\n\nFile: ");
-        sb_puts(&c, pth ? pth : "(missing)");
-        sb_puts(&c, "\n\n");
-        sb_puts(&c, pv ? pv : "(no preview)");
-        free(pv);
-        j_free(aj);
+        snprintf(c.title, sizeof c.title, "%s %.200s?", !strcmp(t->rname, "delete_file") ? "Delete" : !strcmp(t->rname, "write_file") ? "Write" : "Edit",
+                 pth ? pth : "(no path given)");
+        snprintf(c.sub, sizeof c.sub, "%s  \xC2\xB7  file access%s", t->rname,
+                 pv && !strncmp(pv, "WARNING", 7) ? "" : "  \xC2\xB7  a checkpoint is kept first (Edit last offers to restore)");
+        c.body = pv ? pv : xstrdup("(no preview)");
+        c.mono = 1;
     }
     else
     {
-        sb_puts(&c, "\n\nArguments:\n");
-        if (al > 1200)
+        size_t al = strlen(args);
+        const char *us = t->kind ? strstr(t->name, "__") : NULL;
+        if (t->kind)
         {
-            al = 1200;
-            while (al && ((unsigned char)args[al] & 0xC0) == 0x80)
-                al--;
+            snprintf(c.title, sizeof c.title, "Run %.150s?", us ? us + 2 : t->name);
+            snprintf(c.sub, sizeof c.sub, "MCP server %.*s", us ? (int)(us - t->name) : (int)strlen(t->name), t->name);
         }
-        sb_add(&c, args, al);
-        if (al < strlen(args))
-            sb_puts(&c, "\n...");
-    }
-    wchar_t *wc = w_from(sbs(&c));
-    free(c.p);
-    HMODULE cc = GetModuleHandleW(L"comctl32.dll");
-    PFN_TDI fn = cc ? (PFN_TDI)GetProcAddress(cc, "TaskDialogIndirect") : NULL;
-    if (fn)
-    {
-        TASKDIALOG_BUTTON btn[3] = {{1001, L"Allow once"}, {1002, L"Always allow this tool (until restart)"}, {1003, L"Deny"}};
-        TASKDIALOGCONFIG tc;
-        int pressed = 0;
-        memset(&tc, 0, sizeof tc);
-        tc.cbSize = sizeof tc;
-        tc.hwndParent = owner_wnd();
-        tc.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
-        tc.pszWindowTitle = L"llamac - tool call";
-        tc.pszMainInstruction = L"The model wants to run a tool";
-        tc.pszContent = wc;
-        tc.cButtons = 3;
-        tc.pButtons = btn;
-        tc.nDefaultButton = 1003;
-        tc.pszMainIcon = MAKEINTRESOURCEW(-3);
-        if (SUCCEEDED(fn(&tc, &pressed, NULL, NULL)))
+        else
         {
-            done = 1;
-            if (pressed == 1001)
-                allow = 1;
-            else if (pressed == 1002)
-            {
-                allow = 1;
-                *always = 1;
-            }
+            snprintf(c.title, sizeof c.title, "Run %.150s?", t->name);
+            snprintf(c.sub, sizeof c.sub, "%s  \xC2\xB7  file access", t->name);
         }
+        if (al > 8000)
+            al = tx_cut(args, al, 8000);
+        c.body = (char *)malloc(al + 32);
+        if (c.body)
+        {
+            memcpy(c.body, args, al);
+            strcpy(c.body + al, al < strlen(args) ? "\n..." : "");
+        }
+        c.mono = 1;
     }
-    if (!done)
-        allow = (MessageBoxW(owner_wnd(), wc, L"llamac - allow this tool call?", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST) == IDYES);
-    free(wc);
-    return allow;
+    j_free(aj);
+    r = ak_wait(&c);
+    free(c.body);
+    free(c.answer);
+    if (r == AK_ALWAYS)
+        *always = 1;
+    return r == AK_ONCE || r == AK_ALWAYS;
 }
 static int tool_allowed(const Tool *t, const char *args)
 {

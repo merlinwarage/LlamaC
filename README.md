@@ -43,7 +43,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 - Keep typing while the model works: your message joins the task at its next step.
 - Attach images, audio, text files, PDF, Word and Excel documents by drag and drop, by pasting, or with the **+** button.
 - Code blocks are syntax-highlighted and have **Copy** and **Download** buttons.
-- Search your chats, and import or export them in the llama.cpp WebUI format.
+- Search your chats, and import or export them in the llama.cpp WebUI format (cog menu at the top right).
 - Optionally shade the words the model was unsure about, and continue from one of its alternatives.
 
 ### Agent work
@@ -80,7 +80,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
     ```bat
     llama-server -m model.gguf --port 8080 --jinja
     ```
-3. Run `llamac.exe`, open **Settings**, and enter the server address, for example `http://127.0.0.1:8080`.
+3. Run `llamac.exe`, open **Settings** (the cog at the top right), and enter the server address, for example `http://127.0.0.1:8080`.
 4. Pick the model in the list at the top of the window, and start chatting.
 
 ## Using a cloud API
@@ -112,7 +112,8 @@ More: [OpenAI-compatible APIs in the reference](docs/reference.md#openai-compati
 With tools on, the model decides by itself when to read a file, search, make a change or run a command. You stay in control:
 
 - **Reading tools** run without asking.
-- **Changing tools** (write, edit, move, delete) and **commands** show an approval dialog with a preview of the change: **Allow once**, **Always allow this tool**, or **Deny**.
+- **Changing tools** (write, edit, move, delete) and **commands** ask first. A card above the input box shows the command or a colored preview of the change: **Allow once** (`Alt+Y`), **Always allow** this tool until LlamaC restarts (`Alt+A`), or **Deny** (`Alt+N` or `Esc`). **Stop** also denies.
+- **Questions from the model** (`ask_user`) appear in the same place. Click an answer (or press `Alt+1`...), or type your own in the input box and press `Enter`. `Esc` closes the question without an answer.
 - **Screenshots** always ask, even with auto-approve.
 
 **To set it up** (Settings > Tools & memory):
@@ -264,6 +265,8 @@ LlamaC checks GitHub for a new release when it starts (you can turn this off in 
 | `Ctrl+V`                      | Paste text, a screenshot, or files copied in Explorer        |
 | `Ctrl+Shift+Space`            | Copilot mode: show or hide the panel (change it in Settings) |
 | `Ctrl+F` in Settings          | Search settings                                              |
+| `Alt+Y` / `Alt+A` / `Alt+N`   | Approval card: allow once / always allow / deny (`Esc` too)  |
+| `Alt+1` ... `Alt+8`           | Question card: pick that answer                              |
 
 ## Privacy and safety
 
@@ -278,6 +281,7 @@ LlamaC checks GitHub for a new release when it starts (you can turn this off in 
 
 ## Troubleshooting
 
+- **"Server not reachable":** LlamaC keeps trying again by itself (after 3, 6, 12, 24 s, then every 30 s) and connects as soon as the server answers. A message you send meanwhile stays in the input box. If the server was restarted with another model or context size, LlamaC notices before your next message and uses the new values.
 - **The model never uses tools:** start llama-server with `--jinja`, and use a model that supports tool calling.
 - **Long chats are not compressed with a cloud API:** set **Context limit** in Settings > Context & compression.
 - **A cloud API rejects a parameter:** clear that sampling field in Settings.

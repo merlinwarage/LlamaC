@@ -166,7 +166,19 @@ static POINT cp_anchor_pt(void)
     pt.y = G.cpup ? G.cpy - 1 : G.cpy;
     return pt;
 }
-static int cp_collapsed_h(void) { return CP_HDR + g_boxH + CP_PAD; }
+/* the approval / question card (askview.h) between the composer and the chat view, + its gap; 0 = none */
+static int cp_ask_h(void)
+{
+    RECT rc = {0, 0, G.cpw, 0};
+    int h;
+    if (!ak_on())
+        return 0;
+    if (hPanel)
+        GetClientRect(hPanel, &rc);
+    h = ak_measure(rc.right - 2 * CP_PAD + 8, AK_CP_MAXH);
+    return h ? h + CP_GAP : 0;
+}
+static int cp_collapsed_h(void) { return CP_HDR + g_boxH + CP_PAD + cp_ask_h(); }
 static int cp_max_chat(const RECT *wk)
 {
     int m = (wk->bottom - wk->top) * 65 / 100 - cp_collapsed_h();
@@ -236,7 +248,7 @@ static int cp_btn_w(HWND b)
 static void cp_layout(void)
 {
     RECT rc;
-    int W, left = CP_PAD, cw, yBox, x;
+    int W, left = CP_PAD, cw, yBox, x, akg;
     skac_follow(); /* the panel moves or grows: the "/name" popup follows the input box */
     if (!hPanel || !g_cp_on)
         return;
@@ -257,17 +269,24 @@ static void cp_layout(void)
         MoveWindow(hStatus, 82, (CP_HDR - 18) / 2, x - 8 - 82 > 0 ? x - 8 - 82 : 0, 18, FALSE);
     }
     g_colw = W - 2 - 28; /* the same whether collapsed or not: expanding must not force a full re-render */
+    akg = cp_ask_h(); /* the question card sits between the composer and the chat view */
     if (g_cp_chatH)
     {
-        int chatTop = G.cpup ? CP_HDR : CP_HDR + g_boxH + CP_GAP;
-        yBox = G.cpup ? CP_HDR + g_cp_chatH + CP_GAP : CP_HDR;
+        int chatTop = G.cpup ? CP_HDR : CP_HDR + g_boxH + CP_GAP + akg;
+        yBox = G.cpup ? CP_HDR + g_cp_chatH + CP_GAP + akg : CP_HDR;
         MoveWindow(hChat, 1, chatTop, W - 2, g_cp_chatH, FALSE);
     }
     else
     { /* collapsed: parked below the client area (clipped). ShowWindow(SW_HIDE) would not last: render_all's
          WM_SETREDRAW TRUE sets WS_VISIBLE again */
-        yBox = CP_HDR;
+        yBox = CP_HDR + (G.cpup ? akg : 0);
         MoveWindow(hChat, 1, rc.bottom + 4, W - 2, 140, FALSE);
+    }
+    if (hAsk)
+    {
+        if (akg)
+            MoveWindow(hAsk, left - 4, G.cpup ? yBox - akg : yBox + g_boxH + CP_GAP, cw + 8, akg - CP_GAP, FALSE);
+        ShowWindow(hAsk, akg ? SW_SHOWNA : SW_HIDE);
     }
     SendMessageW(hChat, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(14, 14));
     { /* composer: the same arrangement as in the main window, the input grows upwards */
@@ -524,7 +543,7 @@ static void cp_create(void)
 /* the controls that move between the main window and the panel */
 static void cp_move(HWND to)
 {
-    HWND c[] = {hChat, hInput, hStatus, B(IDC_ATTACH), B(IDC_THINKBTN), B(IDC_TOOLSBTN), B(IDC_SKILLSBTN), B(IDC_MCPBTN), B(IDC_SEND)};
+    HWND c[] = {hChat, hInput, hStatus, B(IDC_ATTACH), B(IDC_THINKBTN), B(IDC_TOOLSBTN), B(IDC_SKILLSBTN), B(IDC_MCPBTN), B(IDC_SEND), hAsk};
     for (int i = 0; i < (int)(sizeof c / sizeof c[0]); i++)
         if (c[i])
             SetParent(c[i], to);
