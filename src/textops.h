@@ -697,6 +697,47 @@ static void tx_cmp_report(SB *o, const TxLine *a, int an, int a1, const TxLine *
     free(d);
 }
 
+/* ---------- exact edit ---------- */
+/* the line break used where text has a match at hit: the first one from hit on, else the last one before it.
+   1 = CRLF, 0 = LF or none */
+static int tx_eol_at(const char *text, const char *hit)
+{
+    const char *n = strchr(hit, '\n');
+    if (!n)
+        for (n = hit; n > text && n[-1] != '\n'; n--)
+            ;
+    if (n && *n != '\n')
+        n = n > text ? n - 1 : NULL;
+    return n && n > text && n[-1] == '\r';
+}
+/* text with the first (or, all, every) exact occurrence of so replaced by sn. sn's line breaks are written like the
+   one at that place in text, so a CRLF file stays CRLF when new_text has more lines than old_text. *first = offset
+   of the first replacement in the result, (size_t)-1 when so does not occur. Never NULL. */
+static char *tx_replace(const char *text, const char *so, const char *sn, int all, size_t *first)
+{
+    SB o = {0};
+    const char *q = text, *hit;
+    size_t ol = strlen(so);
+    *first = (size_t)-1;
+    while (ol && (hit = strstr(q, so)) != NULL)
+    {
+        int crlf = tx_eol_at(text, hit);
+        sb_add(&o, q, (size_t)(hit - q));
+        if (*first == (size_t)-1)
+            *first = o.n;
+        for (const char *s = sn; *s; s++)
+            if (*s == '\n')
+                sb_puts(&o, crlf ? "\r\n" : "\n");
+            else if (!(*s == '\r' && s[1] == '\n'))
+                sb_putc(&o, *s);
+        q = hit + ol;
+        if (!all)
+            break;
+    }
+    sb_puts(&o, q);
+    return o.p ? o.p : xstrdup("");
+}
+
 /* ---------- whitespace-tolerant edit ----------
    Used when old_text does not occur exactly. Lines are compared ignoring indentation, trailing spaces and the
    width of inner whitespace; blank lines at the start and end of old_text are ignored. new_text is re-indented by

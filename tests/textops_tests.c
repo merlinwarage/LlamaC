@@ -646,8 +646,31 @@ static void t_numbered(void)
     CHECK(!strcmp(sbs(&o), "     1\tx\n     2\t\n"));
     free(o.p);
 }
+static void t_replace(void)
+{ /* new_text's line breaks follow the file at the matched place */
+    size_t f;
+    char *r = tx_replace("a\r\nb\r\nc\r\n", "b", "x\ny\nz", 0, &f);
+    CHECK(!strcmp(r, "a\r\nx\r\ny\r\nz\r\nc\r\n") && f == 3);
+    free(r);
+    r = tx_replace("a\nb\nc", "b", "x\r\ny", 0, &f); /* CRLF in new_text, LF file */
+    CHECK(!strcmp(r, "a\nx\ny\nc"));
+    free(r);
+    r = tx_replace("a\r\nb", "b", "x\ny", 0, &f); /* last line: the break before it counts */
+    CHECK(!strcmp(r, "a\r\nx\r\ny"));
+    free(r);
+    r = tx_replace("one", "one", "x\ny", 0, &f); /* no break in the file: LF */
+    CHECK(!strcmp(r, "x\ny") && f == 0);
+    free(r);
+    r = tx_replace("a\nk\r\nk\n", "k", "p\nq", 1, &f); /* mixed file: per place */
+    CHECK(!strcmp(r, "a\np\r\nq\r\np\nq\n"));
+    free(r);
+    r = tx_replace("abc", "zz", "y", 1, &f);
+    CHECK(!strcmp(r, "abc") && f == (size_t)-1);
+    free(r);
+}
 int main(void)
 {
+    t_replace();
     t_numbered();
     t_fences();
     t_glob();

@@ -799,15 +799,13 @@ static char *fs_edit(J *a)
         free(b);
         return fs_err("binary file (it contains NUL bytes): not edited");
     }
-    char *o2 = NULL, *n2 = NULL;
+    char *o2 = NULL;
     const char *so = oldt, *sn = newt;
     int cnt = fs_count((char *)b, so);
     if (!cnt && strstr((char *)b, "\r\n") && strchr(oldt, '\n'))
     {
         o2 = fs_crlf(oldt);
-        n2 = fs_crlf(newt);
         so = o2;
-        sn = n2;
         cnt = fs_count((char *)b, so);
     }
     char *res = NULL;
@@ -876,21 +874,10 @@ static char *fs_edit(J *a)
     }
     else
     {
+        size_t first_off;
         SB o = {0};
-        size_t ol = strlen(so);
-        const char *q = (char *)b, *hit;
-        size_t first_off = (size_t)-1;
-        while ((hit = strstr(q, so)) != NULL)
-        {
-            sb_add(&o, q, (size_t)(hit - q));
-            if (first_off == (size_t)-1)
-                first_off = o.n;
-            sb_puts(&o, sn);
-            q = hit + ol;
-            if (!all)
-                break;
-        }
-        sb_puts(&o, q);
+        o.p = tx_replace((char *)b, so, sn, all, &first_off);
+        o.n = strlen(o.p);
         cp_record(p);
         if (write_atomic(p, sbs(&o), o.n) || write_file(p, sbs(&o), o.n))
         {
@@ -924,7 +911,6 @@ static char *fs_edit(J *a)
     }
     free(b);
     free(o2);
-    free(n2);
     return res;
 }
 
@@ -1433,8 +1419,8 @@ static char *fs_run(J *a)
 /* one edit on text: exact (also with CRLF line ends), else ignoring whitespace. New text, or NULL with err. */
 static char *fs_apply_one(const char *text, const char *oldt, const char *newt, int all, int *line, int *fuzzy, char *err, size_t es)
 {
-    char *o2 = NULL, *n2 = NULL, *res = NULL;
-    const char *so = oldt, *sn = newt;
+    char *o2 = NULL, *res = NULL;
+    const char *so = oldt;
     int cnt;
     *fuzzy = 0;
     *line = 0;
@@ -1447,30 +1433,16 @@ static char *fs_apply_one(const char *text, const char *oldt, const char *newt, 
     if (!cnt && strstr(text, "\r\n") && strchr(oldt, '\n'))
     {
         o2 = fs_crlf(oldt);
-        n2 = fs_crlf(newt);
         so = o2;
-        sn = n2;
         cnt = fs_count(text, so);
     }
     if (cnt > 1 && !all)
         snprintf(err, es, "old_text matches %d places; add surrounding lines or set replace_all", cnt);
     else if (cnt)
     {
-        SB o = {0};
-        const char *q = text, *hit;
-        size_t ol = strlen(so);
-        while ((hit = strstr(q, so)) != NULL)
-        {
-            sb_add(&o, q, (size_t)(hit - q));
-            if (!*line)
-                *line = tx_line_of(sbs(&o), o.n);
-            sb_puts(&o, sn);
-            q = hit + ol;
-            if (!all)
-                break;
-        }
-        sb_puts(&o, q);
-        res = o.p ? o.p : xstrdup("");
+        size_t first;
+        res = tx_replace(text, so, newt, all, &first);
+        *line = tx_line_of(res, first);
     }
     else
     {
@@ -1490,7 +1462,6 @@ static char *fs_apply_one(const char *text, const char *oldt, const char *newt, 
         }
     }
     free(o2);
-    free(n2);
     return res;
 }
 /* what fs_multi_apply did per edit (for the result): line when applied, lines added (new - old), fuzzy match */
