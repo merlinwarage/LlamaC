@@ -90,8 +90,50 @@ static int tx_first_line_hint(const char *hay, const char *needle)
     }
     return 0;
 }
-/* grep one buffer. "rel:LINE: text" for matches, "rel-LINE- text" for context, "--" between groups. Returns matching lines. */
-static int tx_grep_buf(SB *out, const char *rel, const char *buf, size_t len, Rx *rx, int ctx, int max_matches)
+/* scope labels: the named definitions of a source file with their line ranges (built by tx_scope_build, below) */
+typedef struct
+{
+    int first, last;
+    char name[80];
+} TxScopeE;
+typedef struct
+{
+    TxScopeE *e;
+    int n;
+} TxScope;
+static void tx_scope_free(TxScope *S)
+{
+    free(S->e);
+    S->e = NULL;
+    S->n = 0;
+}
+/* "Outer.inner" of the definitions whose range holds line ln, into buf; 0 when the line is in none */
+static int tx_scope_of(const TxScope *S, int ln, char *buf, size_t cap)
+{
+    size_t k = 0;
+    if (!cap)
+        return 0;
+    buf[0] = 0;
+    if (!S)
+        return 0;
+    for (int i = 0; i < S->n && S->e[i].first <= ln; i++)
+        if (ln <= S->e[i].last)
+        {
+            size_t L = strlen(S->e[i].name);
+            if (k + L + 2 >= cap)
+                break;
+            if (k)
+                buf[k++] = '.';
+            memcpy(buf + k, S->e[i].name, L);
+            k += L;
+            buf[k] = 0;
+        }
+    return k > 0;
+}
+/* grep one buffer. "rel:LINE: text" for matches ("rel:LINE [Scope.name]: text" with sc), "rel-LINE- text" for
+   context, "--" between groups. sc: scope labels for the hits, or NULL. Returns matching lines (0 with a
+   "not searched" line when memory runs out). */
+static int tx_grep_buf(SB *out, const char *rel, const char *buf, size_t len, Rx *rx, int ctx, int max_matches, const TxScope *sc)
 {
     int nl = 1, matches = 0, last = 0, k = 0;
     size_t *st;
@@ -105,11 +147,21 @@ static int tx_grep_buf(SB *out, const char *rel, const char *buf, size_t len, Rx
             nl++;
     st = (size_t *)malloc(((size_t)nl + 1) * sizeof(size_t));
     hit = (char *)calloc((size_t)nl + 1, 1);
+    if (!st || !hit)
+    { /* out of memory: one named file may be up to 1 GB (9 bytes per line here) */
+        free(st);
+        free(hit);
+        sb_printf(out, "%s: not searched: too many lines for the memory available\n", rel);
+        return 0;
+    }
     st[0] = 0;
     for (size_t i = 0; i < len; i++)
         if (buf[i] == '\n')
             st[++k] = i + 1;
-    st[nl] = len + 1;
+    if (len && buf[len - 1] == '\n')
+        nl--; /* the final break ends the last line (as read_file counts): no empty "line" after it as context or match */
+    else
+        st[nl] = len + 1;
     for (int i = 0; i < nl && matches < max_matches; i++)
     {
         size_t L = st[i + 1] - 1 - st[i];
@@ -129,15 +181,24 @@ static int tx_grep_buf(SB *out, const char *rel, const char *buf, size_t len, Rx
                 show = 1;
         if (!show)
             continue;
-        if (last && i > last)
-            sb_puts(out, "--\n");
+        if (ctx && last && i > last)
+            sb_puts(out, "--\n"); /* separates context groups; without context every line is its own hit */
         {
             size_t L = st[i + 1] - 1 - st[i], c;
             if (L && buf[st[i] + L - 1] == '\r')
                 L--;
             c = tx_cut(buf + st[i], L, 300);
             sb_puts(out, rel);
-            sb_printf(out, hit[i] ? ":%d: " : "-%d- ", i + 1);
+            if (hit[i] && sc)
+            {
+                char lb[200];
+                if (tx_scope_of(sc, i + 1, lb, sizeof lb))
+                    sb_printf(out, ":%d [%s]: ", i + 1, lb);
+                else
+                    sb_printf(out, ":%d: ", i + 1);
+            }
+            else
+                sb_printf(out, hit[i] ? ":%d: " : "-%d- ", i + 1);
             sb_add(out, buf + st[i], c);
             if (c < L)
                 sb_puts(out, " ...");
@@ -1191,15 +1252,14 @@ static int tx_sym_name_ok(const char *n)
             return 0;
     return 1;
 }
-/* compiles the definition patterns for this name into rx[SYM_NRX]; 0 on failure */
-static int tx_sym_compile(Rx *rx, const char *name)
+/* compiles the definition patterns into rx[SYM_NRX] with nm (a regex) as the name; 0 on failure */
+static int tx_sym_compile_rx(Rx *rx, const char *nm)
 {
-    char nm[220], pat[1200];
-    size_t k = 0;
+    char pat[1200];
     static const char *const P[SYM_NRX] = {
         /* keyword definitions: def/class/struct/function/fn/func/type/const/let/var..., with modifiers */
         "^\\s*(?:(?:export|default|public|private|protected|internal|static|abstract|final|async|pub(?:\\([a-z]+\\))?|unsafe|inline|extern|virtual|override|sealed|partial|open|data|declare|typedef)\\s+)*"
-        "(?:def|class|struct|union|enum|interface|trait|type|typedef|function\\*?|func|fn|module|namespace|record|object|impl|macro_rules!|let|const|var|val|module_function)\\s+\\*?\\s*%s\\b",
+        "(?:def|class|struct|union|enum|interface|trait|type|typedef|function\\*?|func|fn|fun|module|mod|namespace|record|object|impl|macro_rules!|let|const|var|val|module_function)\\s+\\*?\\s*%s\\b",
         /* C preprocessor */
         "^\\s*#\\s*define\\s+%s\\b",
         /* C-like function or method: a type, then the name and "(" (calls have no type before them) */
@@ -1211,13 +1271,6 @@ static int tx_sym_compile(Rx *rx, const char *name)
         /* Go methods, JS/TS assignments of functions */
         "^\\s*(?:func\\s*\\([^)]*\\)\\s*%s\\s*\\(|(?:this\\.|exports\\.|module\\.exports\\.)?%s\\s*[:=]\\s*(?:async\\s+)?(?:function\\b|\\([^)]*\\)\\s*=>|[A-Za-z_$][\\w$]*\\s*=>))",
     };
-    for (const char *p = name; *p && k < sizeof nm - 2; p++)
-    {
-        if (*p == '$')
-            nm[k++] = '\\';
-        nm[k++] = *p;
-    }
-    nm[k] = 0;
     for (int i = 0; i < SYM_NRX; i++)
     {
         snprintf(pat, sizeof pat, P[i], nm, nm);
@@ -1231,8 +1284,22 @@ static int tx_sym_compile(Rx *rx, const char *name)
     }
     return 1;
 }
-/* 0 = no definition, 1 = definition, 2 = declaration only (a C prototype ending in ';') */
-static int tx_sym_line(Rx *rx, const char *s, size_t n)
+/* compiles the definition patterns for this name into rx[SYM_NRX]; 0 on failure */
+static int tx_sym_compile(Rx *rx, const char *name)
+{
+    char nm[220];
+    size_t k = 0;
+    for (const char *p = name; *p && k < sizeof nm - 2; p++)
+    {
+        if (*p == '$')
+            nm[k++] = '\\';
+        nm[k++] = *p;
+    }
+    nm[k] = 0;
+    return tx_sym_compile_rx(rx, nm);
+}
+/* 0 = no definition, 1 = definition, 2 = declaration only (a C prototype ending in ';'); *which = the pattern */
+static int tx_sym_line_ex(Rx *rx, const char *s, size_t n, int *which)
 {
     static const char *const ctl[] = {"if", "for", "while", "switch", "return", "else", "case", "do", "sizeof", "catch", "new",
                                       "throw", "await", "yield", "print", "assert", "goto", "delete", "echo", NULL};
@@ -1251,9 +1318,425 @@ static int tx_sym_line(Rx *rx, const char *s, size_t n)
         {
             while (e && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r'))
                 e--;
+            *which = i;
             return (i == 2 && e && s[e - 1] == ';') ? 2 : 1;
         }
     return 0;
+}
+static int tx_sym_line(Rx *rx, const char *s, size_t n)
+{
+    int w;
+    return tx_sym_line_ex(rx, s, n, &w);
+}
+
+/* ---------- outline: every definition in a source file with its line range (find_symbol without a name) ----------
+   No parser: the find_symbol patterns with any name, nesting from indentation. A definition is listed when every
+   block around it is a container (class, struct, impl, namespace ...), so statements and locals inside functions are
+   skipped. A range ends at the last code line before the next line indented as far or less, or at that line when it
+   closes the block ("}", "end"). Approximate by design: the caller says so. */
+typedef struct
+{
+    Rx sym[SYM_NRX], cont, transp, pydef, label, var;
+} TxOutRx;
+static void tx_out_free(TxOutRx *R)
+{
+    for (int i = 0; i < SYM_NRX; i++)
+        rx_free(&R->sym[i]);
+    rx_free(&R->cont);
+    rx_free(&R->transp);
+    rx_free(&R->pydef);
+    rx_free(&R->label);
+    rx_free(&R->var);
+}
+static int tx_out_init(TxOutRx *R)
+{
+    memset(R, 0, sizeof *R);
+    if (!tx_sym_compile_rx(R->sym, "[A-Za-z_$][\\w$]*(?:::~?[A-Za-z_$][\\w$]*)*")) /* C++ "int Box::size()" too */
+        return 0;
+    if (rx_compile(&R->cont, /* blocks whose members are listed too; "(" = a function returning a struct */
+                   "^\\s*(?:(?:export|default|public|private|protected|internal|static|abstract|final|sealed|partial|open|data|declare|typedef|pub(?:\\([a-z]+\\))?|unsafe)\\s+)*"
+                   "(?:class|struct|union|interface|trait|impl|namespace|module|mod|object|record|extension)\\b[^(]*$", 0) &&
+        rx_compile(&R->transp, "^\\s*(?:extern\\s+\"C(?:\\+\\+)?\"|namespace|export(?:\\s+default)?)\\s*\\{", 0) &&
+        rx_compile(&R->pydef, "^\\s*(?:async\\s+)?(?:def|class)\\s+[A-Za-z_]", 0) &&
+        rx_compile(&R->label, "^\\s*[A-Za-z_]\\w*(?:\\s+[A-Za-z_]\\w*)?\\s*:\\s*$", 0) && /* public:  cleanup:  else: */
+        rx_compile(&R->var, "^\\s*(?:(?:export|public|private|protected|static|pub|readonly|declare)\\s+)*(?:const|let|var|val)\\s", 0))
+        return 1;
+    tx_out_free(R);
+    return 0;
+}
+/* moves the lexer state *st over one line: 0 code, 1 block comment, 2 """ string, 3 ''' string, 4 `template`.
+   py: '#' starts a comment (elsewhere it is a preprocessor line, which may open a block comment) */
+static void tx_out_scan(const char *s, size_t n, int *st, int py)
+{
+    size_t i = 0;
+    while (i < n)
+    {
+        char c = s[i];
+        if (*st == 1)
+        {
+            if (c == '*' && i + 1 < n && s[i + 1] == '/')
+                *st = 0, i++;
+            i++;
+            continue;
+        }
+        if (*st == 2 || *st == 3)
+        {
+            char q = *st == 2 ? '"' : '\'';
+            if (c == '\\')
+                i++;
+            else if (c == q && i + 2 < n && s[i + 1] == q && s[i + 2] == q)
+                *st = 0, i += 2;
+            i++;
+            continue;
+        }
+        if (*st == 4)
+        {
+            if (c == '\\')
+                i++;
+            else if (c == '`')
+                *st = 0;
+            i++;
+            continue;
+        }
+        if ((py && c == '#') || (c == '/' && i + 1 < n && s[i + 1] == '/'))
+            return; /* comment to the end of the line */
+        if (c == '/' && i + 1 < n && s[i + 1] == '*')
+            *st = 1, i++;
+        else if ((c == '"' || c == '\'') && i + 2 < n && s[i + 1] == c && s[i + 2] == c)
+            *st = c == '"' ? 2 : 3, i += 2;
+        else if (c == '`')
+            *st = 4;
+        else if (c == '"' || c == '\'')
+            for (i++; i < n && s[i] != c; i++)
+                if (s[i] == '\\')
+                    i++;
+        i++;
+    }
+}
+typedef struct
+{
+    int first, last, depth, decl;
+    const char *s, *s2; /* the definition line; s2: the closing line of "typedef struct { ... } Name;" */
+    size_t n, n2;
+} TxOutE;
+typedef struct
+{
+    int ind, line, kind, ent, semi; /* kind 1: container or transparent block; semi: the line ended in ';' */
+    const char *s;
+    size_t n;
+} TxOutK;
+/* 1 when the next non-blank line from t + i starts with '{' (GNU style "name(args)" then "{") */
+static int tx_out_brace_next(const char *t, size_t i, size_t n)
+{
+    while (i < n && (t[i] == ' ' || t[i] == '\t' || t[i] == '\r' || t[i] == '\n'))
+        i++;
+    return i < n && t[i] == '{';
+}
+static int tx_out_add(TxOutE **E, int *ne, int *cap, int maxe, int *cut, int first, int last, int depth)
+{
+    if (*ne >= maxe)
+    {
+        *cut = 1;
+        return -1;
+    }
+    if (*ne == *cap)
+    {
+        int nc = *cap ? *cap * 2 : 64;
+        TxOutE *x = (TxOutE *)realloc(*E, (size_t)nc * sizeof **E);
+        if (!x)
+        { /* out of memory: keep what was found, as at the entry limit */
+            *cut = 1;
+            return -1;
+        }
+        *E = x, *cap = nc;
+    }
+    memset(&(*E)[*ne], 0, sizeof **E);
+    (*E)[*ne].first = first;
+    (*E)[*ne].last = last;
+    (*E)[*ne].depth = depth;
+    return (*ne)++;
+}
+/* the definitions of t[0..n) in line order (*pe, malloc'd, pointing into t). py: Python rules (def / class only).
+   At most maxe entries (*cut = 1 when more were found). Returns the number of entries; *nlines = the text's line
+   count (as read_file counts). */
+static int tx_out_collect(TxOutRx *R, const char *t, size_t n, int py, int maxe, TxOutE **pe, int *nlines, int *cut)
+{
+    TxOutE *E = NULL;
+    TxOutK K[128];
+    int ne = 0, cap = 0, nk = 0, st = 0, ln = 0, last = 0, cont = 0, defent = -1, deco = 0, decoind = -1;
+    size_t i = 0;
+    *cut = 0;
+    while (i < n)
+    {
+        const char *s = t + i, *nl = (const char *)memchr(s, '\n', n - i), *a;
+        size_t L = nl ? (size_t)(nl - s) : n - i, k, m;
+        int st0 = st, wascont = cont, ind = 0, closer, blocked = 0, depth = 0, kind = 0, ent = -1, havepop = 0;
+        TxOutK popped = {0};
+        i += L + 1;
+        ln++;
+        if (L && s[L - 1] == '\r')
+            L--;
+        tx_out_scan(s, L, &st, py);
+        while (L && (s[L - 1] == ' ' || s[L - 1] == '\t'))
+            L--;
+        cont = L && s[L - 1] == '\\';
+        for (k = 0; k < L && (s[k] == ' ' || s[k] == '\t'); k++)
+            ind += s[k] == '\t' ? 4 : 1;
+        a = s + k;
+        m = L - k;
+        if (st0 == 1)
+            continue; /* inside a block comment */
+        if (st0 || wascont)
+        { /* inside a multi-line string, or a continued line ('\\' at the end of the one before) */
+            last = ln;
+            if (wascont && defent >= 0)
+                E[defent].last = ln;
+            continue;
+        }
+        defent = -1;
+        if (!m || (m >= 2 && a[0] == '/' && (a[1] == '/' || a[1] == '*')))
+            continue;
+        if (a[0] == '#')
+        { /* comment, preprocessor or attribute: no nesting change; a #define outside any function is listed */
+            int w;
+            if (py || !tx_sym_line_ex(R->sym, s, L, &w) || w != 1)
+                continue;
+            for (int j = 0; j < nk; j++)
+                if (K[j].kind == 0 && !K[j].semi)
+                    blocked = 1;
+                else if (K[j].kind == 1 && K[j].ent >= 0)
+                    depth++;
+            if (!blocked && (defent = tx_out_add(&E, &ne, &cap, maxe, cut, ln, ln, depth)) >= 0)
+                E[defent].s = a, E[defent].n = m;
+            continue;
+        }
+        if (a[0] == ')' || a[0] == ']' || a[0] == '{')
+        { /* the rest of a signature, or an opening brace on its own line */
+            last = ln;
+            continue;
+        }
+        if (a[m - 1] == ':' && !(py && rx_search(&R->pydef, s, L)) && rx_search(&R->label, s, L))
+            continue; /* labels and access specifiers (public:) sit at the block's own indentation */
+        closer = a[0] == '}' || (m >= 3 && !strncmp(a, "end", 3) && (m == 3 || strchr(");,", a[3]))); /* Ruby, Lua */
+        while (nk && K[nk - 1].ind >= ind)
+        {
+            TxOutK *q = &K[--nk];
+            if (q->ent >= 0)
+                E[q->ent].last = (closer && q->ind == ind) ? ln : last > E[q->ent].last ? last : E[q->ent].last;
+            if (q->ind == ind)
+                popped = *q, havepop = 1;
+        }
+        last = ln;
+        for (int j = 0; j < nk; j++)
+            if (K[j].kind == 0)
+                blocked = 1;
+            else if (K[j].ent >= 0)
+                depth++;
+        if (closer)
+        { /* "} Name;" closing an anonymous typedef struct: listed from its opening line */
+            int w;
+            if (!blocked && !py && havepop && tx_sym_line_ex(R->sym, s, L, &w) && w == 4)
+            {
+                if (popped.ent >= 0)
+                    E[popped.ent].s2 = a, E[popped.ent].n2 = m;
+                else if ((ent = tx_out_add(&E, &ne, &cap, maxe, cut, popped.line, ln, depth)) >= 0)
+                    E[ent].s = popped.s, E[ent].n = popped.n, E[ent].s2 = a, E[ent].n2 = m;
+            }
+            ent = -1;
+            if (a[m - 1] != '{' || nk == 128)
+                continue; /* "} else {" opens a block of its own */
+        }
+        else if (!blocked)
+        {
+            int def = 0, ctn = 0, w = -1;
+            if (py)
+            {
+                def = rx_search(&R->pydef, s, L);
+                ctn = def && !strncmp(a, "class", 5);
+            }
+            else
+            {
+                def = tx_sym_line_ex(R->sym, s, L, &w);
+                if (def && w == 3 && a[m - 1] != '{' && !tx_out_brace_next(t, i, n))
+                    def = 0; /* "init()" is a call unless a body follows: GNU style C, class methods */
+                ctn = rx_search(&R->cont, s, L);
+                if (!def && !ctn && rx_search(&R->transp, s, L))
+                    kind = 1; /* extern "C" {, namespace { */
+            }
+            /* members: methods, not fields ("const char *name;", "struct Node *next;"); C++ prototypes stay */
+            if ((def || ctn) && !(depth && (rx_search(&R->var, s, L) || (a[m - 1] == ';' && w != 2))) &&
+                (ent = tx_out_add(&E, &ne, &cap, maxe, cut, (deco && decoind == ind) ? deco : ln, ln, depth)) >= 0)
+            {
+                E[ent].s = a, E[ent].n = m;
+                E[ent].decl = def == 2 && strncmp(a, "typedef", 7);
+                if (ctn)
+                    kind = 1;
+            }
+        }
+        if (a[0] == '@')
+        { /* decorators and annotations belong to the definition below them */
+            if (!deco)
+                deco = ln, decoind = ind;
+        }
+        else
+            deco = 0;
+        if (nk < 128)
+        {
+            TxOutK *q = &K[nk++];
+            q->ind = ind, q->line = ln, q->kind = kind, q->ent = ent, q->semi = a[m - 1] == ';', q->s = a, q->n = m;
+        }
+    }
+    while (nk)
+    {
+        TxOutK *q = &K[--nk];
+        if (q->ent >= 0 && last > E[q->ent].last)
+            E[q->ent].last = last;
+    }
+    *pe = E;
+    *nlines = ln;
+    return ne;
+}
+/* appends the outline of t[0..n) to o: "L<first>-<last>: <definition line>" ("L<n>: " for one line), members two
+   spaces deeper per level, every line after pre. Arguments and result as tx_out_collect. */
+static int tx_outline(TxOutRx *R, SB *o, const char *t, size_t n, int py, const char *pre, int maxe, int *nlines, int *cut)
+{
+    TxOutE *E = NULL;
+    int ne = tx_out_collect(R, t, n, py, maxe, &E, nlines, cut);
+    for (int j = 0; j < ne; j++)
+    {
+        TxOutE *x = &E[j];
+        size_t c = tx_cut(x->s, x->n, x->s2 ? 80 : 160);
+        sb_puts(o, pre);
+        for (int d = 0; d < x->depth; d++)
+            sb_puts(o, "  ");
+        if (x->first == x->last)
+            sb_printf(o, "L%d: ", x->first);
+        else
+            sb_printf(o, "L%d-%d: ", x->first, x->last);
+        sb_add(o, x->s, c);
+        if (c < x->n)
+            sb_puts(o, " ...");
+        if (x->s2)
+        {
+            size_t c2 = tx_cut(x->s2, x->n2, 80);
+            sb_puts(o, " ... ");
+            sb_add(o, x->s2, c2);
+        }
+        sb_puts(o, x->decl ? "  (declaration)\n" : "\n");
+    }
+    free(E);
+    return ne;
+}
+
+/* ---------- scope labels: "SalesReport.rows" for a line (grep hits, edit and read results) ---------- */
+static int tx_name_ch(int c) { return isalnum(c) || c == '_' || c == '$'; }
+/* the defined name of an outline entry's line: after a naming keyword (class X, def x, fn x, type X), else the last
+   identifier before "(", "=", "{", ":", "[" ... ("static int kb_search(" -> kb_search, "int Box::size()" ->
+   Box::size, "func (s *Server) Serve(" -> Serve). Empty when none is found. */
+static void tx_out_name(const TxOutE *x, char *buf, size_t cap)
+{
+    static const char *const KW[] = {"class", "struct", "union", "enum", "interface", "trait", "impl", "namespace", "module",
+                                     "mod", "object", "record", "type", "def", "function", "fn", "fun", "func", "extension", NULL};
+    const char *s = x->s2 ? x->s2 : x->s, *e = s + (x->s2 ? x->n2 : x->n), *kwn = NULL, *last = NULL;
+    size_t kwl = 0, lastl = 0;
+    int afterkw = 0, cstruct = 0, prevfunc = 0;
+    buf[0] = 0;
+    if (!cap)
+        return;
+    if (x->s2 || *s == '#')
+    { /* "} Name;" closing a typedef, "#define NAME" */
+        if (*s == '#')
+            for (s++; s < e && (*s == ' ' || *s == '\t'); s++)
+                ;
+        s += (*s == 'd' && e - s >= 6 && !strncmp(s, "define", 6)) ? 6 : 0;
+        while (s < e && !tx_name_ch((unsigned char)*s))
+            s++;
+        last = s;
+        while (s < e && tx_name_ch((unsigned char)*s))
+            s++;
+        lastl = (size_t)(s - last);
+    }
+    else
+        while (s < e)
+        {
+            unsigned char c = (unsigned char)*s;
+            if (c == ' ' || c == '\t' || c == '*' || c == '&')
+                s++;
+            else if (c == '<')
+            { /* generics: Task<int>, impl<'a> */
+                int d = 0;
+                do
+                    d += *s == '<' ? 1 : *s == '>' ? -1 : 0;
+                while (++s < e && d > 0);
+            }
+            else if (tx_name_ch(c) || c == '~')
+            {
+                const char *b = s;
+                int k;
+                while (s < e && (tx_name_ch((unsigned char)*s) || *s == '~' || (*s == ':' && s + 1 < e && s[1] == ':')))
+                    s += (*s == ':') ? 2 : 1;
+                for (k = 0; KW[k] && !((size_t)(s - b) == strlen(KW[k]) && !strncmp(b, KW[k], strlen(KW[k]))); k++)
+                    ;
+                if (KW[k])
+                {
+                    afterkw = 1;
+                    cstruct = k >= 1 && k <= 3; /* struct / union / enum before "(" are a C return type */
+                    prevfunc = !strcmp(KW[k], "func");
+                    continue;
+                }
+                if (afterkw && !kwn)
+                    kwn = b, kwl = (size_t)(s - b);
+                afterkw = prevfunc = 0;
+                last = b, lastl = (size_t)(s - b);
+            }
+            else if (c == '(' && (prevfunc || (lastl == 3 && !strncmp(last, "pub", 3))))
+            { /* Go receiver: func (s *Server) Serve( ; Rust pub(crate) */
+                int d = 0;
+                do
+                    d += *s == '(' ? 1 : *s == ')' ? -1 : 0;
+                while (++s < e && d > 0);
+                prevfunc = 0;
+            }
+            else
+            {
+                if (kwn && !(c == '(' && cstruct))
+                    last = kwn, lastl = kwl;
+                kwn = NULL;
+                break;
+            }
+        }
+    if (kwn)
+        last = kwn, lastl = kwl;
+    if (last && lastl)
+    {
+        if (lastl >= cap)
+            lastl = cap - 1;
+        memcpy(buf, last, lastl);
+        buf[lastl] = 0;
+    }
+}
+/* the definitions of t[0..n) with their names and ranges; 0 when there are none (S stays empty) */
+static int tx_scope_build(TxOutRx *R, const char *t, size_t n, int py, TxScope *S)
+{
+    TxOutE *E = NULL;
+    int nl, cut, ne = tx_out_collect(R, t, n, py, 1 << 20, &E, &nl, &cut);
+    S->e = NULL;
+    S->n = 0;
+    if (ne > 0 && (S->e = (TxScopeE *)malloc((size_t)ne * sizeof *S->e)) != NULL)
+    {
+        for (int i = 0; i < ne; i++)
+        {
+            tx_out_name(&E[i], S->e[S->n].name, sizeof S->e[S->n].name);
+            if (S->e[S->n].name[0])
+            {
+                S->e[S->n].first = E[i].first;
+                S->e[S->n].last = E[i].last;
+                S->n++;
+            }
+        }
+    }
+    free(E);
+    return S->n;
 }
 
 /* Settings search: 1 when every word of q (split at blanks) occurs in hay, ASCII case ignored; an empty q matches */

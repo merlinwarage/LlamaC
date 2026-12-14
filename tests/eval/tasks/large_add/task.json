@@ -1,0 +1,3 @@
+{
+  "prompt": "In reports.py, add a method row_count(self) to every class that has a rows() method. It returns how many items rows() yields. Do not change anything else."
+}

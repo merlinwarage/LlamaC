@@ -1,0 +1,3 @@
+{
+  "prompt": "Invoices paid one day after their due date still get the 2% early-payment discount; only invoices paid on or before the due date should get it. Find and fix the bug in ledger.py."
+}

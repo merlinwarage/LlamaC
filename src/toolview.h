@@ -128,6 +128,13 @@ static void tv_label(const char *nm, J *a, SB *verb, SB *tgt, SB *det)
         }
         return;
     }
+    if (!strcmp(nm, "find_symbol") && !(tv_s(a, "name") && *tv_s(a, "name")))
+    { /* without a name: the outline of a file or folder */
+        const char *pth = tv_s(a, "path");
+        sb_puts(verb, "Outline");
+        tv_val(tgt, pth && *pth ? pth : ".", 160);
+        return;
+    }
     if (!strcmp(nm, "grep") || !strcmp(nm, "search_files"))
     {
         const char *pat = tv_s(a, "pattern"), *q = tv_s(a, "query"), *pth = tv_s(a, "path"), *inc = tv_s(a, "include");

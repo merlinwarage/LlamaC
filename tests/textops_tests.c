@@ -207,6 +207,213 @@ static void t_symbols(void)
     CHECK(tx_sym_name_ok("$scope"));
 }
 
+/* find_symbol without a name: the outline of one file */
+static void out_check(const char *src, int py, const char *want, int want_lines)
+{
+    TxOutRx R;
+    SB o = {0};
+    int nl = 0, cut = 0;
+    CHECK(tx_out_init(&R));
+    tx_outline(&R, &o, src, strlen(src), py, "", 100, &nl, &cut);
+    if (strcmp(sbs(&o), want) || nl != want_lines)
+        printf("  outline (%d lines):\n%s  want (%d lines):\n%s", nl, sbs(&o), want_lines, want);
+    CHECK(!strcmp(sbs(&o), want));
+    CHECK(nl == want_lines && !cut);
+    tx_out_free(&R);
+    free(o.p);
+}
+static void scope_check(const char *src, int py, int ln, const char *want)
+{
+    TxOutRx R;
+    TxScope S;
+    char b[200];
+    CHECK(tx_out_init(&R));
+    tx_scope_build(&R, src, strlen(src), py, &S);
+    tx_scope_of(&S, ln, b, sizeof b);
+    if (strcmp(b, want))
+        printf("  scope of line %d: got \"%s\", want \"%s\"\n", ln, b, want);
+    CHECK(!strcmp(b, want));
+    tx_scope_free(&S);
+    tx_out_free(&R);
+}
+static void t_outline(void)
+{
+    TxOutRx R;
+    SB o = {0};
+    int nl, cut;
+    out_check("/* header */\n"
+              "#include <stdio.h>\n"
+              "#define MAXN 10\n"
+              "#define SQ(x) \\\n"
+              "    ((x) * (x))\n"
+              "typedef struct\n"
+              "{\n"
+              "    const char *name;\n"
+              "    struct Item *next;\n"
+              "} Item;\n"
+              "static int helper(int a);\n"
+              "\n"
+              "static int helper(int a)\n"
+              "{\n"
+              "    const int k = 2;\n"
+              "#ifdef DEBUG\n"
+              "    printf(\"x /* \");\n"
+              "#endif\n"
+              "    return a * k;\n"
+              "}\n"
+              "\n"
+              "/* old\n"
+              "int fake(void) {\n"
+              "*/\n"
+              "int main(int argc,\n"
+              "         char **argv)\n"
+              "{\n"
+              "    init();\n"
+              "cleanup:\n"
+              "    return 0;\n"
+              "}\n",
+              0,
+              "L3: #define MAXN 10\n"
+              "L4-5: #define SQ(x) \\\n"
+              "L6-10: typedef struct ... } Item;\n"
+              "L11: static int helper(int a);  (declaration)\n"
+              "L13-20: static int helper(int a)\n"
+              "L25-31: int main(int argc,\n",
+              31);
+    out_check("import os\n"
+              "\n"
+              "@dataclass\n"
+              "class Item(Base):\n"
+              "    \"\"\"Doc.\n"
+              "\n"
+              "def not_this(): pass\n"
+              "    \"\"\"\n"
+              "    name: str = ''\n"
+              "\n"
+              "    @property\n"
+              "    def size(self):\n"
+              "        def inner():\n"
+              "            return 1\n"
+              "        return inner()\n"
+              "\n"
+              "    async def load(self,\n"
+              "                   path):\n"
+              "        pass\n"
+              "\n"
+              "# comment\n"
+              "def main():\n"
+              "    x = '''\n"
+              "text at column 0\n"
+              "'''\n"
+              "    return x\n"
+              "\n"
+              "if __name__ == '__main__':\n"
+              "    main()\n",
+              1,
+              "L3-19: class Item(Base):\n"
+              "  L11-15: def size(self):\n"
+              "  L17-19: async def load(self,\n"
+              "L22-26: def main():\n",
+              29);
+    out_check("import x from 'y'\n"
+              "export const API = 'u'\n"
+              "export class Store {\n"
+              "  constructor(a) {\n"
+              "    this.a = a\n"
+              "  }\n"
+              "  async load() {\n"
+              "    const t = `\n"
+              "}\n"
+              "`\n"
+              "    return t\n"
+              "  }\n"
+              "}\n"
+              "function helper(x) {\n"
+              "  return x\n"
+              "}\n"
+              "init()\n"
+              "const onClick = async (e) => {\n"
+              "  go(e)\n"
+              "}\n",
+              0,
+              "L2: export const API = 'u'\n"
+              "L3-13: export class Store {\n"
+              "  L4-6: constructor(a) {\n"
+              "  L7-12: async load() {\n"
+              "L14-16: function helper(x) {\n"
+              "L18-20: const onClick = async (e) => {\n",
+              20);
+    out_check("namespace app {\n"
+              "class Box : public Base {\n"
+              "public:\n"
+              "    Box();\n"
+              "    int size() const;\n"
+              "private:\n"
+              "    int n_;\n"
+              "};\n"
+              "int Box::size() const\n"
+              "{\n"
+              "    return n_;\n"
+              "}\n"
+              "}\n",
+              0,
+              "L1: namespace app {\n"
+              "L2-8: class Box : public Base {\n"
+              "  L5: int size() const;  (declaration)\n"
+              "L9-12: int Box::size() const\n",
+              13);
+    out_check("package main\r\n"
+              "type Server struct {\r\n"
+              "\tAddr string\r\n"
+              "}\r\n"
+              "func (s *Server) Serve() error {\r\n"
+              "\treturn nil\r\n"
+              "}",
+              0,
+              "L2-4: type Server struct {\n"
+              "L5-7: func (s *Server) Serve() error {\n",
+              7);
+    out_check("Plain text, no code here.\nJust words.\n", 0, "", 2);
+    out_check("#define A 1 /* x\n   y: z */\nint f(void);\n", 0, "L1: #define A 1 /* x\nL3: int f(void);  (declaration)\n", 3);
+    /* scope labels: the defined name per language, nesting, lines outside every definition */
+    scope_check("class Item(Base):\n    def size(self):\n        return 1\n\ndef main():\n    pass\n", 1, 3, "Item.size");
+    scope_check("class Item(Base):\n    def size(self):\n        return 1\n\ndef main():\n    pass\n", 1, 5, "main");
+    scope_check("class Item(Base):\n    def size(self):\n        return 1\n\ndef main():\n    pass\n", 1, 4, "");
+    scope_check("int Box::size() const\n{\n    return n_;\n}\n", 0, 3, "Box::size");
+    scope_check("func (s *Server) Serve() error {\n\treturn nil\n}\n", 0, 2, "Serve");
+    scope_check("impl<'a> Client<'a> {\n    pub(crate) fn run(&self) {\n        go();\n    }\n}\n", 0, 3, "Client.run");
+    scope_check("typedef struct\n{\n    int n;\n} Item;\n", 0, 3, "Item");
+    scope_check("struct Foo *make_foo(void)\n{\n    return 0;\n}\n", 0, 3, "make_foo");
+    scope_check("export const onClick = async (e) => {\n  go(e)\n}\n", 0, 2, "onClick");
+    scope_check("export class Store {\n  async load(): Promise<void> {\n    x()\n  }\n}\n", 0, 3, "Store.load");
+    scope_check("#define SQ(x) \\\n    ((x) * (x))\n", 0, 2, "SQ");
+    scope_check("namespace App {\n    public class Repo {\n        public static async Task<int> Save(string path)\n        {\n"
+                "            return 1;\n        }\n    }\n}\n", 0, 5, "App.Repo.Save");
+    { /* grep hits carry the label, context lines do not */
+        const char *src = "class Item(Base):\n    def size(self):\n        return 1\n";
+        TxScope S;
+        Rx rx;
+        CHECK(tx_out_init(&R));
+        tx_scope_build(&R, src, strlen(src), 1, &S);
+        CHECK(rx_compile(&rx, "return", 0));
+        tx_grep_buf(&o, "f.py", src, strlen(src), &rx, 1, 10, &S);
+        CHECK(!strcmp(sbs(&o), "f.py-2-     def size(self):\nf.py:3 [Item.size]:         return 1\n"));
+        if (strcmp(sbs(&o), "f.py-2-     def size(self):\nf.py:3 [Item.size]:         return 1\n"))
+            printf("  grep with scope:\n%s", sbs(&o));
+        rx_free(&rx);
+        tx_scope_free(&S);
+        tx_out_free(&R);
+        free(o.p);
+        o.p = NULL, o.n = o.cap = 0;
+    }
+    /* the entry limit */
+    CHECK(tx_out_init(&R));
+    tx_outline(&R, &o, "int a(void);\nint b(void);\nint c(void);\n", 39, 0, "  ", 2, &nl, &cut);
+    CHECK(cut && !strcmp(sbs(&o), "  L1: int a(void);  (declaration)\n  L2: int b(void);  (declaration)\n"));
+    tx_out_free(&R);
+    free(o.p);
+}
+
 /* compare_lines core: a and b as text ('\n' separated, a final break optional); b may hold several parts split at '|' */
 static int g_whole; /* compare as if no source range was given */
 static char *cmp_run(const char *a, int a1, const char *b, int maxrep)
@@ -437,6 +644,7 @@ int main(void)
     t_has_words();
     t_compare();
     t_symbols();
+    t_outline();
     t_ws_replace();
     t_fold();
     t_diff();

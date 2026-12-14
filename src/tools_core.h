@@ -1212,4 +1212,18 @@ static int tc_schema_check(J *schema, J *args, SB *err, int *fixed)
     return bad;
 }
 
+/* run_command: 1 when the command has a line break followed by more text. cmd.exe /c reads only the first line and
+   drops the rest without an error, so `python -c "<newline>..."` ran nothing and printed nothing (exit 0): eval runs
+   2026-12-14 lost 3-6 rounds per task probing why. Trailing line breaks and blank lines are harmless. */
+static int tc_cmd_multiline(const char *cmd)
+{
+    const char *nl = cmd ? strpbrk(cmd, "\r\n") : NULL;
+    if (!nl)
+        return 0;
+    for (; *nl; nl++)
+        if (!isspace((unsigned char)*nl))
+            return 1;
+    return 0;
+}
+
 #endif /* LLAMAC_TOOLS_CORE_H */

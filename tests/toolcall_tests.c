@@ -356,8 +356,18 @@ static void t_numbers(void)
     free(o.p);
     j_free(j);
 }
+static void t_cmd_multiline(void)
+{ /* cmd.exe /c runs only the first line of a command */
+    CHECK(!tc_cmd_multiline("dir /b"));
+    CHECK(!tc_cmd_multiline("python test.py\n"));
+    CHECK(!tc_cmd_multiline("git status\r\n  \n"));
+    CHECK(!tc_cmd_multiline(NULL));
+    CHECK(tc_cmd_multiline("python -c \"\nimport os\nprint(os.getcwd())\""));
+    CHECK(tc_cmd_multiline("cd src\r\nbuild.bat"));
+}
 int main(void)
 {
+    t_cmd_multiline();
     t_lazy_plan();
     t_schema();
     t_json_err();

@@ -633,6 +633,13 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
         write_file(debug_path, args, strlen(args));
         return tool_badargs_msg(t.name, args); /* nothing would run: no approval needed */
     }
+    if (t.kind == 0 && !strcmp(t.rname, "run_command") && a && tc_cmd_multiline(j_str(j_get(a, "command"))))
+    { /* refused before the approval: cmd.exe would run the first line only and drop the rest silently */
+        j_free(a);
+        return xstrdup("Error: run_command runs ONE line: cmd.exe drops everything after the first line break, without an error. "
+                       "Nothing was run. Put it on one line (python -c \"import x; print(x.y)\", cmd1 && cmd2), "
+                       "or save longer code to a file and run the file (python check.py).");
+    }
     {
         int ok;
         DWORD t0 = GetTickCount();

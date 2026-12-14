@@ -248,6 +248,46 @@ static int fs_binary(const unsigned char *b, size_t len)
             return 1;
     return 0;
 }
+/* a source file the outline and the scope labels understand (by extension); *py = Python rules */
+static int fs_code_ext(const wchar_t *fn, int *py)
+{
+    static const wchar_t *const X[] = {L"c", L"h", L"cc", L"cpp", L"cxx", L"hpp", L"hh", L"hxx", L"inl", L"cs", L"java",
+                                       L"js", L"jsx", L"mjs", L"cjs", L"ts", L"tsx", L"mts", L"cts", L"go", L"rs", L"php",
+                                       L"kt", L"kts", L"swift", L"scala", L"m", L"mm", L"rb", L"lua", L"dart", NULL};
+    const wchar_t *d = wcsrchr(fn, L'.');
+    *py = d && !wcschr(d, L'\\') && (!_wcsicmp(d, L".py") || !_wcsicmp(d, L".pyw") || !_wcsicmp(d, L".pyi"));
+    if (!d || *py || wcschr(d, L'\\'))
+        return *py;
+    for (int i = 0; X[i]; i++)
+        if (!_wcsicmp(d + 1, X[i]))
+            return 1;
+    return 0;
+}
+#define FS_SCOPE_MAX (4u * 1024 * 1024) /* no labels for bigger files (~10 ms per MB, on every page or edit) */
+/* scope labels for the text of file fn (textops.h tx_scope_build); 0 and an empty S for other files.
+   R: compiled patterns to use (a grep over many files), or NULL to compile them for this call */
+static int fs_scope_rx(TxOutRx *R, const wchar_t *fn, const char *t, size_t n, TxScope *S)
+{
+    TxOutRx own;
+    int py, k = 0;
+    S->e = NULL;
+    S->n = 0;
+    if (n > FS_SCOPE_MAX || !fs_code_ext(fn, &py) || (!R && !tx_out_init(R = &own)))
+        return 0;
+    k = tx_scope_build(R, t, n, py, S);
+    if (R == &own)
+        tx_out_free(&own);
+    return k;
+}
+static int fs_scope(const wchar_t *fn, const char *t, size_t n, TxScope *S) { return fs_scope_rx(NULL, fn, t, n, S); }
+/* " (in Scope.name)" for line ln of S, or "" */
+static void fs_scope_note(const TxScope *S, int ln, char *buf, size_t cap)
+{
+    char lb[200];
+    buf[0] = 0;
+    if (tx_scope_of(S, ln, lb, sizeof lb))
+        snprintf(buf, cap, " (in %s)", lb);
+}
 /* a NUL anywhere (memchr runs at memory speed). The tools that write or compare use this: they treat the text as a
    C string, and a NUL after the first 8 KB made edit_file / multi_edit write the file back cut at it. */
 static int fs_has_nul(const unsigned char *b, size_t len)
@@ -399,6 +439,15 @@ static char *fs_read(J *a)
             n--;
     }
     SB s = {0};
+    char where[240] = "";
+    if (off > 1)
+    { /* a window into a source file: say which definition it starts in (eval runs grepped "^class" to find out) */
+        TxScope sc;
+        char lb[200];
+        if (fs_scope(p, t, strlen(t), &sc) && tx_scope_of(&sc, off, lb, sizeof lb))
+            snprintf(where, sizeof where, ", starting in %s", lb);
+        tx_scope_free(&sc);
+    }
     if (j_get(a, "line_numbers") && j_get(a, "line_numbers")->num != 0)
         tx_numbered(&s, st, n, off > 1 ? off : 1);
     else
@@ -407,14 +456,14 @@ static char *fs_read(J *a)
         sb_puts(&s, "\n[truncated at 100000 characters; use offset/limit to read further]");
     else if (lim > 0 && *en)
     {
-        sb_printf(&s, "\n[%s lines %d-%d of %d; use offset/limit to read further", paged || lcap ? "showing" : "read",
-                  off > 1 ? off : 1, (off > 1 ? off : 1) + lim - 1, total);
+        sb_printf(&s, "\n[%s lines %d-%d of %d%s; use offset/limit to read further", paged || lcap ? "showing" : "read",
+                  off > 1 ? off : 1, (off > 1 ? off : 1) + lim - 1, total, where);
         if (lcap)
             sb_printf(&s, ". LlamaC Loop: at most %d lines per read - save what you need from them before reading on", lim);
         sb_putc(&s, ']');
     }
     else if (off > 1 || lim > 0)
-        sb_printf(&s, "\n[lines %d-%d of %d: end of file]", off > 1 ? off : 1, total, total);
+        sb_printf(&s, "\n[lines %d-%d of %d%s: end of file]", off > 1 ? off : 1, total, total, where);
     free(b);
     return s.p ? s.p : xstrdup("(empty file)");
 }
@@ -732,15 +781,19 @@ static char *fs_edit(J *a)
             if (write_atomic(p, nt, strlen(nt)) || write_file(p, nt, strlen(nt)))
             {
                 SB m = {0};
-                char *rel = fs_rel(p);
+                char *rel = fs_rel(p), note[240];
                 int added = 1;
+                TxScope sc;
                 for (const char *z = newt; *z; z++)
                     added += *z == '\n';
                 if (added > 20)
                     added = 20;
+                fs_scope(p, nt, strlen(nt), &sc);
+                fs_scope_note(&sc, wline, note, sizeof note);
+                tx_scope_free(&sc);
                 sb_printf(&m, "Replaced %d occurrence(s) in ", wcnt);
                 sb_puts(&m, rel);
-                sb_printf(&m, " (matched ignoring whitespace differences; indentation adjusted to the file). Result around line %d:\n", wline);
+                sb_printf(&m, " (matched ignoring whitespace differences; indentation adjusted to the file). Result around line %d%s:\n", wline, note);
                 tx_snippet(&m, nt, wline - 2, wline + added + 1);
                 free(rel);
                 res = m.p;
@@ -802,16 +855,20 @@ static char *fs_edit(J *a)
         if (write_atomic(p, sbs(&o), o.n) || write_file(p, sbs(&o), o.n))
         {
             SB m = {0};
-            char *rel = fs_rel(p);
+            char *rel = fs_rel(p), note[240];
             int line = tx_line_of(sbs(&o), first_off == (size_t)-1 ? 0 : first_off), added = 1;
+            TxScope sc;
             for (const char *z = sn; *z; z++)
                 if (*z == '\n')
                     added++;
             if (added > 20)
                 added = 20;
+            fs_scope(p, sbs(&o), o.n, &sc);
+            fs_scope_note(&sc, line, note, sizeof note);
+            tx_scope_free(&sc);
             sb_printf(&m, "Replaced %d occurrence(s) in ", all ? cnt : 1);
             sb_puts(&m, rel);
-            sb_printf(&m, ". Result around line %d:\n", line);
+            sb_printf(&m, ". Result around line %d%s:\n", line, note);
             tx_snippet(&m, sbs(&o), line - 2, line + added + 1);
             free(rel);
             res = m.p;
@@ -885,13 +942,26 @@ static int fs_each(const wchar_t *dir, int depth, FsFileCb cb, void *ctx, int *b
     return go;
 }
 
+/* calls cb once for the file p (a path given as a file instead of a folder) */
+static void fs_each_one(const wchar_t *p, FsFileCb cb, void *ctx)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE fh = FindFirstFileW(p, &fd);
+    if (fh == INVALID_HANDLE_VALUE)
+        return;
+    FindClose(fh);
+    cb(p, &fd, ctx);
+}
+
 typedef struct
 {
     SB out;
     Rx rx;
     wchar_t *inc;
     int ctx, maxm, matches, nfiles;
-    int one; /* path named one file: no size limit beyond read_file's, no include filter */
+    int one;   /* path named one file: no size limit beyond read_file's, no include filter */
+    int rstate; /* scope patterns R: 0 not compiled yet, 1 ready, -1 failed */
+    TxOutRx R;
 } FsGrep;
 static int fs_grep_cb(const wchar_t *full, const WIN32_FIND_DATAW *fd, void *c)
 {
@@ -917,7 +987,23 @@ static int fs_grep_cb(const wchar_t *full, const WIN32_FIND_DATAW *fd, void *c)
             t += 3;
             len -= 3;
         }
-        m = tx_grep_buf(&S->out, rel, t, len, &S->rx, S->ctx, S->maxm - S->matches);
+        TxScope sc = {0};
+        int py;
+        if (fs_code_ext(full, &py))
+        { /* source file: the hits get scope labels; built only when the file has a hit */
+            SB tmp = {0};
+            m = tx_grep_buf(&tmp, rel, t, len, &S->rx, S->ctx, S->maxm - S->matches, NULL);
+            if (m && !S->rstate)
+                S->rstate = tx_out_init(&S->R) ? 1 : -1; /* compiled once per grep, on the first file with a hit */
+            if (m && S->rstate > 0 && fs_scope_rx(&S->R, full, t, len, &sc))
+                m = tx_grep_buf(&S->out, rel, t, len, &S->rx, S->ctx, S->maxm - S->matches, &sc);
+            else if (tmp.n)
+                sb_add(&S->out, tmp.p, tmp.n);
+            tx_scope_free(&sc);
+            free(tmp.p);
+        }
+        else
+            m = tx_grep_buf(&S->out, rel, t, len, &S->rx, S->ctx, S->maxm - S->matches, NULL);
         if (m)
         {
             S->matches += m;
@@ -981,15 +1067,7 @@ static char *fs_grep(J *a)
     if (S.maxm > 500)
         S.maxm = 500;
     if (S.one)
-    {
-        WIN32_FIND_DATAW fd;
-        HANDLE fh = FindFirstFileW(p, &fd);
-        if (fh != INVALID_HANDLE_VALUE)
-        {
-            FindClose(fh);
-            fs_grep_cb(p, &fd, &S);
-        }
-    }
+        fs_each_one(p, fs_grep_cb, &S);
     else
         fs_each(p, 0, fs_grep_cb, &S, &budget);
     if (S.matches >= S.maxm)
@@ -1006,6 +1084,8 @@ static char *fs_grep(J *a)
     free(S.out.p);
     free(S.inc);
     rx_free(&S.rx);
+    if (S.rstate > 0)
+        tx_out_free(&S.R);
     return res;
 }
 
@@ -1373,8 +1453,15 @@ static char *fs_apply_one(const char *text, const char *oldt, const char *newt, 
     free(n2);
     return res;
 }
-/* applies every edit of the "edits" array in order; the new text, or NULL with err naming the failing edit */
-static char *fs_multi_apply(const char *text, J *edits, SB *report, char *err, size_t es)
+/* what fs_multi_apply did per edit (for the result): line when applied, lines added (new - old), fuzzy match */
+typedef struct
+{
+    int line, delta, fuzzy;
+} FsEditAt;
+#define FS_EDIT_REPORT 64
+/* applies every edit of the "edits" array in order; the new text, or NULL with err naming the failing edit.
+   at (optional, FS_EDIT_REPORT entries): per edit where it went; *nat = how many were recorded */
+static char *fs_multi_apply(const char *text, J *edits, FsEditAt *at, int *nat, char *err, size_t es)
 {
     char *cur = xstrdup(text);
     int k = 0;
@@ -1402,8 +1489,16 @@ static char *fs_multi_apply(const char *text, J *edits, SB *report, char *err, s
             free(cur);
             return NULL;
         }
-        if (report)
-            sb_printf(report, "edit %d: line %d%s\n", k + 1, line, fz ? " (matched ignoring whitespace)" : "");
+        if (at && k < FS_EDIT_REPORT)
+        { /* lines the edit added, counted on the texts (exact for whitespace-tolerant matches; replace_all: all occurrences) */
+            int d = 0;
+            for (const char *z = nx; *z; z++)
+                d += *z == '\n';
+            for (const char *z = cur; *z; z++)
+                d -= *z == '\n';
+            at[k].line = line, at[k].delta = d, at[k].fuzzy = fz;
+            *nat = k + 1;
+        }
         free(cur);
         cur = nx;
     }
@@ -1416,7 +1511,8 @@ static char *fs_multi_edit(J *a)
     size_t len;
     unsigned char *b;
     char err[400], *nt;
-    SB rep = {0};
+    FsEditAt at[FS_EDIT_REPORT];
+    int nat = 0;
     if (!path)
         return fs_err("'path' is required");
     if ((e = fs_resolve(path, p)) != NULL)
@@ -1431,31 +1527,53 @@ static char *fs_multi_edit(J *a)
         free(b);
         return fs_err("binary file (it contains NUL bytes): not edited");
     }
-    nt = fs_multi_apply((char *)b, j_get(a, "edits"), &rep, err, sizeof err);
+    nt = fs_multi_apply((char *)b, j_get(a, "edits"), at, &nat, err, sizeof err);
     free(b);
     if (!nt)
-    {
-        free(rep.p);
         return fs_err(err);
-    }
     cp_record(p);
     if (!write_atomic(p, nt, strlen(nt)) && !write_file(p, nt, strlen(nt)))
     {
         snprintf(err, sizeof err, "could not write the file (Win32 error %lu)", (unsigned long)GetLastError());
         free(nt);
-        free(rep.p);
         return fs_err(err);
     }
-    {
+    { /* per edit: its line in the FINAL file (later edits above it moved it), scope and a few lines, so the model
+         sees the result without reading the file again (eval runs re-read or grepped after every multi_edit) */
         SB m = {0};
         char *rel = fs_rel(p);
+        TxScope sc;
+        int shown = 0;
+        J *ed = j_get(a, "edits")->child;
+        fs_scope(p, nt, strlen(nt), &sc);
         sb_puts(&m, "Applied all edits to ");
         sb_puts(&m, rel);
         sb_puts(&m, ":\n");
-        sb_puts(&m, sbs(&rep));
+        for (int k = 0; k < nat; k++, ed = ed ? ed->next : NULL)
+        {
+            int ln = at[k].line, nl = 1;
+            const char *ntx = ed ? j_str(j_get(ed, "new_text")) : NULL;
+            char note[240];
+            for (int j = k + 1; j < nat; j++)
+                if (at[j].line < ln)
+                    ln += at[j].delta;
+            for (const char *z = ntx ? ntx : ""; *z; z++)
+                nl += *z == '\n';
+            fs_scope_note(&sc, ln, note, sizeof note);
+            sb_printf(&m, "edit %d: line %d%s%s", k + 1, ln, note, at[k].fuzzy ? " (matched ignoring whitespace)" : "");
+            if (shown < 60)
+            { /* the new lines with one line before, at most 6 per edit and 60 in all */
+                int to = ln + (nl < 5 ? nl : 5) - 1;
+                sb_puts(&m, ":\n");
+                tx_snippet(&m, nt, ln - 1, to);
+                shown += to - ln + 2;
+            }
+            else
+                sb_putc(&m, '\n');
+        }
+        tx_scope_free(&sc);
         free(rel);
         free(nt);
-        free(rep.p);
         return m.p;
     }
 }
@@ -1468,6 +1586,7 @@ typedef struct
     Rx rx[SYM_NRX];
     const char *name;
     wchar_t *inc;
+    int one; /* path named one file: no include filter, no size limit beyond read_file's */
 } FsSym;
 static int fs_sym_cb(const wchar_t *full, const WIN32_FIND_DATAW *fd, void *c)
 {
@@ -1476,9 +1595,9 @@ static int fs_sym_cb(const wchar_t *full, const WIN32_FIND_DATAW *fd, void *c)
     unsigned char *b;
     if (g_stop)
         return 0;
-    if (S->inc && !PathMatchSpecW(fd->cFileName, S->inc))
+    if (!S->one && S->inc && !PathMatchSpecW(fd->cFileName, S->inc))
         return 1;
-    if (fd->nFileSizeHigh || fd->nFileSizeLow > 2u * 1024 * 1024)
+    if (!S->one && (fd->nFileSizeHigh || fd->nFileSizeLow > 2u * 1024 * 1024))
         return 1;
     b = read_file(full, &len);
     if (!b)
@@ -1524,6 +1643,96 @@ static int fs_sym_cb(const wchar_t *full, const WIN32_FIND_DATAW *fd, void *c)
     free(b);
     return S->matches < S->maxm;
 }
+/* ---------- find_symbol without a name: outline of a file or a folder (textops.h tx_outline) ---------- */
+#define FS_OUT_FILE_MAX 600    /* entries for one file */
+#define FS_OUT_DIR_MAX 400     /* entries for a folder */
+#define FS_OUT_DIR_BYTES 24000 /* a folder's outline stops after the file that passes this */
+typedef struct
+{
+    SB out;
+    TxOutRx R;
+    wchar_t *inc;
+    int one, nfiles, nent, maxe, cut;
+} FsOut;
+static int fs_out_cb(const wchar_t *full, const WIN32_FIND_DATAW *fd, void *c)
+{
+    FsOut *S = (FsOut *)c;
+    size_t len;
+    unsigned char *b;
+    int py, code = fs_code_ext(fd->cFileName, &py);
+    if (g_stop)
+        return 0;
+    if (!S->one && ((S->inc ? !PathMatchSpecW(fd->cFileName, S->inc) : !code) || fd->nFileSizeHigh || fd->nFileSizeLow > 2u * 1024 * 1024))
+        return 1; /* a folder: source files only (unless include says otherwise), as find_symbol skips big files */
+    b = read_file(full, &len);
+    if (!b)
+        return 1;
+    if (!fs_binary(b, len))
+    {
+        SB f = {0};
+        int nl, cut, k = tx_outline(&S->R, &f, (const char *)b, len, py, S->one ? "" : "  ", S->maxe - S->nent, &nl, &cut);
+        if (k)
+        {
+            char *rel = fs_rel(full);
+            sb_printf(&S->out, "%s (%d lines)\n", rel, nl);
+            sb_puts(&S->out, sbs(&f));
+            free(rel);
+            S->nfiles++;
+            S->nent += k;
+        }
+        if (cut || (!S->one && S->out.n > FS_OUT_DIR_BYTES))
+            S->cut = 1;
+        free(f.p);
+    }
+    free(b);
+    return !S->cut;
+}
+static char *fs_outline(J *a)
+{
+    const char *inc = j_str(j_get(a, "include")), *e;
+    wchar_t p[MAX_PATH];
+    FsOut S;
+    int budget = 50000;
+    SB h = {0};
+    if ((e = fs_resolve(j_str(j_get(a, "path")), p)) != NULL)
+        return fs_err(e);
+    if (!fs_isdir(p) && !fs_isfile(p))
+        return fs_err("no such file or folder");
+    memset(&S, 0, sizeof S);
+    if (!tx_out_init(&S.R))
+        return fs_err("could not build the search patterns");
+    if (fs_isdir(p))
+    {
+        S.maxe = FS_OUT_DIR_MAX;
+        S.inc = (inc && *inc) ? w_from(inc) : NULL;
+        fs_each(p, 0, fs_out_cb, &S, &budget);
+    }
+    else
+    {
+        S.one = 1;
+        S.maxe = FS_OUT_FILE_MAX;
+        fs_each_one(p, fs_out_cb, &S);
+    }
+    if (!S.nent)
+        sb_puts(&h, S.one ? "No definitions found in this file (not source code, or a language the outline does not know). "
+                            "read_file pages through it; grep finds lines."
+                          : "No definitions found in the source files here. Name one file as path, or set include for other file types.");
+    else
+    {
+        sb_printf(&h, "%d definition(s)%s. Line ranges are approximate (taken from indentation); read one with read_file "
+                      "offset=<first> limit=<last-first+1>. Members are indented under their class.\n",
+                  S.nent, S.one ? "" : " by file");
+        sb_puts(&h, sbs(&S.out));
+        if (S.cut)
+            sb_puts(&h, S.one ? "[outline cut; find_symbol with a name or grep finds the rest]\n"
+                              : "[outline cut; outline a subfolder or one file, or narrow include]\n");
+    }
+    tx_out_free(&S.R);
+    free(S.inc);
+    free(S.out.p);
+    return h.p;
+}
+
 static char *fs_find_symbol(J *a)
 {
     const char *name = j_str(j_get(a, "name")), *inc = j_str(j_get(a, "include")), *e;
@@ -1531,19 +1740,27 @@ static char *fs_find_symbol(J *a)
     FsSym S;
     int budget = 50000;
     char *res;
+    if (!name || !*name)
+        return fs_outline(a);
     if (!tx_sym_name_ok(name))
         return fs_err("'name' must be one identifier, e.g. parse_args or UserService (no dots or patterns; use grep for those)");
     if ((e = fs_resolve(j_str(j_get(a, "path")), p)) != NULL)
         return fs_err(e);
-    if (!fs_isdir(p))
-        return fs_err("not a directory");
+    if (!fs_isdir(p) && !fs_isfile(p))
+        return fs_err("no such file or folder");
     memset(&S, 0, sizeof S);
     S.name = name;
     S.maxm = 50;
     if (!tx_sym_compile(S.rx, name))
         return fs_err("could not build the search patterns");
     S.inc = (inc && *inc) ? w_from(inc) : NULL;
-    fs_each(p, 0, fs_sym_cb, &S, &budget);
+    if (fs_isdir(p))
+        fs_each(p, 0, fs_sym_cb, &S, &budget);
+    else
+    { /* a file: models pass one as often as a folder (as grep) */
+        S.one = 1;
+        fs_each_one(p, fs_sym_cb, &S);
+    }
     if (!S.out.n)
     {
         SB m = {0};
@@ -1792,7 +2009,7 @@ static char *fs_preview(const char *tool, J *a)
         b = fs_isfile(p) ? read_file(p, &len) : NULL;
         if (!b)
             return xstrdup("(the file cannot be read)");
-        nt = fs_multi_apply((char *)b, j_get(a, "edits"), NULL, err, sizeof err);
+        nt = fs_multi_apply((char *)b, j_get(a, "edits"), NULL, NULL, err, sizeof err);
         if (nt)
         {
             d = tx_diff((char *)b, nt, 3000);
@@ -2253,8 +2470,9 @@ static void fs_register(void)
              "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\",\"description\":\"Regular expression\"},\"path\":{\"type\":\"string\",\"description\":\"Folder to search (with its subfolders) or one file, relative to the root folder. Default: the root.\"},\"include\":{\"type\":\"string\",\"description\":\"File name wildcard(s), e.g. *.c;*.h\"},\"ignore_case\":{\"type\":\"boolean\",\"description\":\"Case-insensitive match. Default false.\"},\"literal\":{\"type\":\"boolean\",\"description\":\"Treat pattern as plain text, not a regex\"},\"context\":{\"type\":\"integer\",\"description\":\"Lines of context around each match, 0-5. Default 0.\"},\"max_results\":{\"type\":\"integer\",\"description\":\"Maximum matching lines. Default 100, max 500.\"}},\"required\":[\"pattern\"]}", 0, 0, "grep", 1, 0);
     tool_add("glob", "Find files by path pattern: * and ? match inside one folder name, ** matches any number of folders. Example: src/**/*.h. A pattern without / matches file names at any depth, e.g. *.c.",
              "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\",\"description\":\"Glob pattern\"},\"path\":{\"type\":\"string\",\"description\":\"Start directory relative to the root folder. Default: the root.\"},\"max_results\":{\"type\":\"integer\",\"description\":\"Default 200, max 500\"}},\"required\":[\"pattern\"]}", 0, 0, "glob", 1, 0);
-    tool_add("find_symbol", "Find where a function, class, type, macro or constant is defined (not its uses). Returns path:line: text. Quicker than grep for finding code.",
-             "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"Exact identifier\"},\"path\":{\"type\":\"string\",\"description\":\"Start directory. Default: the root.\"},\"include\":{\"type\":\"string\",\"description\":\"File wildcard(s), e.g. *.c;*.h\"}},\"required\":[\"name\"]}", 0, 0, "find_symbol", 1, 0);
+    tool_add("find_symbol", "Find where a function, class, type, macro or constant is defined (not its uses). Returns path:line: text. Quicker than grep for finding code. "
+                            "Without name: an outline of a file or folder, every definition with its line range, so you read only the part you need.",
+             "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"Exact identifier. Leave out for an outline of path.\"},\"path\":{\"type\":\"string\",\"description\":\"File or start directory. Default: the root.\"},\"include\":{\"type\":\"string\",\"description\":\"File wildcard(s), e.g. *.c;*.h\"}}}", 0, 0, "find_symbol", 1, 0);
     tool_add("summarize_file", "Summarize a long file (also PDF, DOCX, XLSX) in a separate model call; only the summary enters this conversation, saving context. Use read_file for exact text.",
              "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"focus\":{\"type\":\"string\",\"description\":\"What to pay attention to (optional)\"}},\"required\":[\"path\"]}", 0, 0, "summarize_file", 1, 0);
     tool_add("compare_lines", "Check that copied text is exact, without reading it: compares lines start..end of the source file 'from' "
@@ -2295,7 +2513,7 @@ static void fs_register(void)
     }
     if (G.shell)
     tool_add("run_command", "Run a Windows shell command (cmd.exe) in a folder inside the root folder and return its exit code and output. Use it to build, run tests, run git, etc. The command can reach outside the root folder. Long output keeps its beginning and its end.",
-             "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"Command line, e.g. cargo test or git status\"},\"cwd\":{\"type\":\"string\",\"description\":\"Start folder relative to the root folder. Default: the root.\"},\"timeout_seconds\":{\"type\":\"integer\",\"description\":\"Default 60, max 600. The process tree is killed on timeout.\"}},\"required\":[\"command\"]}", 0, 0, "run_command", 0, 0);
+             "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"One command line, e.g. cargo test or git status. No line breaks: cmd.exe runs the first line only.\"},\"cwd\":{\"type\":\"string\",\"description\":\"Start folder relative to the root folder. Default: the root.\"},\"timeout_seconds\":{\"type\":\"integer\",\"description\":\"Default 60, max 600. The process tree is killed on timeout.\"}},\"required\":[\"command\"]}", 0, 0, "run_command", 0, 0);
 }
 
 #endif /* LLAMAC_TOOLS_FS_H */

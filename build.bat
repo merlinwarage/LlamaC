@@ -1,9 +1,52 @@
 @echo off
-rem Build llamac - run from the "x64 Native Tools Command Prompt for VS 2022" 
+rem Build llamac - run from the "x64 Native Tools Command Prompt for VS 2022", in the repo root.
+rem First compiles and runs the portable tests (tests\*_tests.c, in %TEMP%\llamac-tests); a test that fails or does
+rem not compile stops the build. "build.bat notests" skips them.
 rem /MANIFEST:EMBED puts the manifest (Common Controls v6 from the #pragma in win_base.h, asInvoker) inside the exe,
 rem so tooltips, cue banners and themed controls work wherever the exe is copied - no llamac.exe.manifest needed.
+setlocal
+if /i "%~1"=="notests" goto build
+set "TD=%TEMP%\llamac-tests"
+if not exist "%TD%" mkdir "%TD%"
+echo Running tests...
+for %%T in (textops toolcall request skills kb loop update) do (
+    call :test %%T || exit /b 1
+)
+rem docs_tests reads fixture files that tests\make_doc_fixtures.py writes: skipped when Python does not run
+python tests\make_doc_fixtures.py "%TD%\docfix" >nul 2>nul
+if errorlevel 1 (
+    echo   docs_tests: skipped ^(python tests\make_doc_fixtures.py did not run^)
+) else (
+    call :test docs "%TD%\docfix" || exit /b 1
+)
+echo All tests passed.
+
+:build
 rc /nologo /fo res\llamac.res res\llamac.rc
 if errorlevel 1 exit /b 1
 cl /nologo /O2 /GL /Gy /GF /GS /W3 /utf-8 llamac.c res\llamac.res /link /LTCG /OPT:REF /OPT:ICF /MANIFEST:EMBED "/MANIFESTUAC:level='asInvoker' uiAccess='false'" /out:dist\llamac.exe
 if errorlevel 1 exit /b 1
 echo Built dist\llamac.exe
+exit /b 0
+
+rem :test <name> [arg] - builds tests\<name>_tests.c (the old exe is deleted first, so a test that no longer compiles
+rem cannot report old results), runs it and prints its last line; exit code 1 on a compile error or a failed check
+:test
+del "%TD%\%1_tests.exe" "%TD%\%1_tests.obj" 2>nul
+cl /nologo /W3 /utf-8 "/Fe%TD%\%1_tests.exe" "/Fo%TD%\%1_tests.obj" tests\%1_tests.c >"%TD%\%1_build.log" 2>&1
+if errorlevel 1 (
+    type "%TD%\%1_build.log"
+    echo FAILED: tests\%1_tests.c does not compile
+    exit /b 1
+)
+findstr /i /c:"warning" "%TD%\%1_build.log" >nul && type "%TD%\%1_build.log"
+"%TD%\%1_tests.exe" %2 >"%TD%\%1_run.log" 2>&1
+if errorlevel 1 (
+    type "%TD%\%1_run.log"
+    echo FAILED: tests\%1_tests.c
+    exit /b 1
+)
+set "LAST="
+for /f "usebackq delims=" %%L in ("%TD%\%1_run.log") do set "LAST=%%L"
+echo   %1_tests: %LAST%
+exit /b 0
