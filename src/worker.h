@@ -11,16 +11,24 @@ typedef struct
     int base_off;                     /* bytes already in the answer (prefill): token offsets start here */
     char save_id[40], restore_id[40]; /* KV cache per chat: save the slot for one chat, restore it for another */
     int compat;                       /* OpenAI-compatible API (cfg_compat): its paths, usage instead of timings */
+    double cpt;                       /* chars per token at the start (estimate when the API sends no usage) */
 } Job;
-static int g_w_off;    /* worker: bytes of answer content received so far (for token offsets) */
+static int g_w_off;   /* worker: bytes of answer content received so far (for token offsets) */
 #define TOK_KEEP 0.9f /* tokens at least this likely are not kept (they are never shaded) */
 
 static int g_last_prompt_n, g_last_pred_n; /* file-scope in worker.h */
 static int g_last_cache_n = -1;            /* prompt tokens reused from the server's cache (-1 = not reported) */
-static int g_w_compat;     /* the running job talks to an OpenAI-compatible API */
-static DWORD g_w_t0;       /* tick of the job's first streamed output (speed from usage, which has no timings) */
-static int g_w_cut;        /* worker: 1 = finish_reason "length", 2 = the server sent an error inside the stream */
-static volatile LONG g_w_dropped; /* tool calls of the last reply not run because they were cut (read by the UI at kind 4) */
+static int g_w_compat;                     /* the running job talks to an OpenAI-compatible API */
+static DWORD g_w_t0;                       /* tick of the job's first streamed output (speed from usage, which has no timings) */
+static int g_w_cut;                        /* worker: 1 = finish_reason "length", 2 = the server sent an error inside the stream */
+static volatile LONG g_w_dropped;          /* tool calls of the last reply not run because they were cut (read by the UI at kind 4) */
+/* OpenAI-compatible APIs: streamed characters / cpt give a live speed estimate (about one post per second) until the
+   usage chunk arrives, and the final figure when it never does. The estimate is status text only: it never sets
+   g_last_prompt_n / g_last_pred_n (they drive compression and the cpt calibration). */
+static double g_w_cpt;
+static size_t g_w_chars; /* content + reasoning + tool-call argument bytes streamed */
+static int g_w_usage;    /* the usage chunk arrived */
+static DWORD g_w_tlast;  /* tick of the last estimate posted */
 static void post_msg(int kind, const char *text)
 {
     Msg *m = (Msg *)malloc(sizeof *m);
@@ -31,6 +39,20 @@ static void post_msg(int kind, const char *text)
         free(m->text);
         free(m);
     }
+}
+static void est_post(int final)
+{
+    char b[160];
+    double secs = g_w_t0 ? (GetTickCount() - g_w_t0) / 1000.0 : 0;
+    int n = (int)(g_w_chars / (g_w_cpt >= 1.2 ? g_w_cpt : 3.0) + 0.5), k;
+    if (!g_w_chars)
+        return;
+    k = snprintf(b, sizeof b, "generated ~%d tok", n);
+    if (secs > 0.2 && k > 0)
+        k += snprintf(b + k, sizeof b - (size_t)k, " @ ~%.1f t/s", n / secs);
+    if (final && k > 0)
+        snprintf(b + k, sizeof b - (size_t)k, " ");
+    post_msg(2, b);
 }
 static void handle_line(char *ln)
 {
@@ -115,7 +137,28 @@ static void handle_line(char *ln)
     {
         J *tcs = j_get(d, "tool_calls");
         if (tcs && tcs->t == J_ARR)
+        {
+            if (g_w_compat)
+                for (J *e = tcs->child; e; e = e->next)
+                {
+                    const char *a = j_str(j_get(j_get(e, "function"), "arguments"));
+                    if (a)
+                        g_w_chars += strlen(a);
+                }
             tc_delta(tcs);
+        }
+    }
+    if (g_w_compat)
+    {
+        if (c)
+            g_w_chars += strlen(c);
+        if (rc)
+            g_w_chars += strlen(rc);
+        if (!g_w_usage && g_w_t0 && GetTickCount() - (g_w_tlast ? g_w_tlast : g_w_t0) >= 1000)
+        { /* live estimate, a second after the first token and then about once a second: nothing per token */
+            g_w_tlast = GetTickCount();
+            est_post(0);
+        }
     }
     J *t = j_get(r, "timings");
     if (t)
@@ -125,6 +168,18 @@ static void handle_line(char *ln)
         int cn = (int)j_num(j_get(t, "cache_n"), 0); // reused from KV cache
         int gn = (int)j_num(j_get(t, "predicted_n"), 0);
         int total_prompt = pn + cn;
+        J *us = g_w_compat ? j_get(r, "usage") : NULL;
+        if (us && us->t == J_OBJ && j_num(j_get(us, "prompt_tokens"), 0) > 0)
+        { /* an OpenAI-style server that also sends timings (Ollama): its prompt_n is the WHOLE prompt (measured: 1840
+             with 1839 cached), so the totals come from usage, the cached part from prompt_tokens_details */
+            total_prompt = (int)j_num(j_get(us, "prompt_tokens"), 0);
+            cn = (int)j_num(j_get(j_get(us, "prompt_tokens_details"), "cached_tokens"), 0);
+            if (cn > total_prompt)
+                cn = total_prompt;
+            pn = total_prompt - cn;
+            if (j_num(j_get(us, "completion_tokens"), 0) > 0)
+                gn = (int)j_num(j_get(us, "completion_tokens"), 0);
+        }
         if (g_nctx > 0)
         {
             int used = total_prompt + gn, free_ctx = g_nctx - used;
@@ -151,6 +206,7 @@ static void handle_line(char *ln)
         g_last_prompt_n = total_prompt;
         g_last_pred_n = gn;
         g_last_cache_n = cn;
+        g_w_usage = 1; /* real counts: no estimate over them (Ollama's /v1 sends timings with its usage chunk) */
         post_msg(2, b);
     }
     else if (g_w_compat && (t = j_get(r, "usage")) != NULL && t->t == J_OBJ)
@@ -161,6 +217,7 @@ static void handle_line(char *ln)
         if (pn > 0 || gn > 0)
         {
             int n = snprintf(b, sizeof b, "prompt %d tok   |   generated %d tok", pn, gn);
+            g_w_usage = 1;
             if (secs > 0.2 && n > 0)
                 snprintf(b + n, sizeof b - (size_t)n, " @ %.1f t/s", gn / secs);
             g_last_prompt_n = pn;
@@ -238,6 +295,10 @@ static DWORD WINAPI worker(LPVOID arg)
     g_w_compat = j->compat;
     g_w_t0 = 0;
     g_w_cut = 0;
+    g_w_cpt = j->cpt;
+    g_w_chars = 0;
+    g_w_usage = 0;
+    g_w_tlast = 0;
     {
         Conn jc; /* the job's own copy of the server: the settings may change while it runs */
         snprintf(jc.url, sizeof jc.url, "%s", j->url);
@@ -257,7 +318,7 @@ static DWORD WINAPI worker(LPVOID arg)
         }
         conn_wipe(&jc);
     }
-    if (!url_parse(j->url, j->compat ? "/chat/completions" : "/v1/chat/completions", &u))
+    if (!url_parse(j->url, j->compat == PROV_OPENAI ? "/chat/completions" : "/v1/chat/completions", &u))
     {
         post_msg(3, "Invalid server URL");
         goto done;
@@ -296,7 +357,18 @@ static DWORD WINAPI worker(LPVOID arg)
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &sz, NULL);
     for (;;)
     {
-        if (!WinHttpReadData(req, tmp, sizeof tmp, &got))
+        /* ask what has arrived and read only that: a synchronous WinHttpReadData waits until its buffer is FULL,
+           so 8 KB reads delivered SSE events in bursts (measured with a 25 ms-per-event mock: the first 86 events
+           came together after 2.2 s) */
+        DWORD avail = 0;
+        if (!WinHttpQueryDataAvailable(req, &avail))
+        {
+            lost = !g_stop;
+            break;
+        }
+        if (!avail)
+            break; /* end of the response */
+        if (!WinHttpReadData(req, tmp, avail < sizeof tmp ? avail : (DWORD)sizeof tmp, &got))
         {
             lost = !g_stop;
             break;
@@ -322,6 +394,8 @@ static DWORD WINAPI worker(LPVOID arg)
     {
         if (buf.n)
             handle_line(buf.p);
+        if (j->compat && !g_w_usage)
+            est_post(1); /* the API sent no usage chunk: the final figure is the estimate */
         if (lost)
             post_msg(3, "Connection to the server was lost - the reply is incomplete");
     }

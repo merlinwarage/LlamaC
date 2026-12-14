@@ -66,7 +66,7 @@ static void cv_bar(SB *o, const char *label, int tok, int total, const char *not
 static void ctxview_fill(HWND e)
 {
     SB o = {0}, sys = {0}, usr = {0}, asst = {0}, tcall = {0}, tres = {0}, att = {0}, summ = {0};
-    int *p, n, lim = G.ctx_limit > 0 ? G.ctx_limit : g_nctx, exact = 1, ntool = 0, nel = 0, ntl = 0;
+    int *p, n, lim = ctx_lim(), exact = 1, ntool = 0, nel = 0, ntl = 0;
     char *tl, *dig, note[160];
     int big[5] = {-1, -1, -1, -1, -1};
     int cv_lastu = -1;

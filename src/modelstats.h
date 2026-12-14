@@ -11,6 +11,7 @@ typedef struct
     double cpt; /* characters per prompt token (0 = not calibrated) */
     long ncal, calls, badargs, edits, editmiss, editfuzzy, gens, lenstops;
     long unknown, outset, argfix, repeats, textcalls; /* see ms_note */
+    int ctxlim; /* context size an OpenAI-compatible API's "too long" error taught (0 = none; ms_ctx_learn) */
 } MStat;
 /* ms_note: unknown tool name, a tool outside the chat's tool set, arguments repaired before parsing (tools_core.h
    tc_args_fix), the same call with the same result for the 3rd time in a task (request.h tool_repeat_count), tool
@@ -79,6 +80,7 @@ static MStat *ms_find_locked(const char *model, int create)
                 s->argfix = (long)j_num(j_get(e, "argfix"), 0);
                 s->repeats = (long)j_num(j_get(e, "repeats"), 0);
                 s->textcalls = (long)j_num(j_get(e, "textcalls"), 0);
+                s->ctxlim = (int)j_num(j_get(e, "ctxlim"), 0);
             }
             j_free(r);
             free(b);
@@ -118,8 +120,11 @@ static void ms_save(void)
         fmt_num(num, s->cpt);
         sb_printf(&o, ",\"cpt\":%s,\"ncal\":%ld,\"calls\":%ld,\"badargs\":%ld,\"edits\":%ld,\"editmiss\":%ld,\"editfuzzy\":%ld,\"gens\":%ld,\"lenstops\":%ld",
                   num, s->ncal, s->calls, s->badargs, s->edits, s->editmiss, s->editfuzzy, s->gens, s->lenstops);
-        sb_printf(&o, ",\"unknown\":%ld,\"outset\":%ld,\"argfix\":%ld,\"repeats\":%ld,\"textcalls\":%ld}", s->unknown, s->outset, s->argfix,
+        sb_printf(&o, ",\"unknown\":%ld,\"outset\":%ld,\"argfix\":%ld,\"repeats\":%ld,\"textcalls\":%ld", s->unknown, s->outset, s->argfix,
                   s->repeats, s->textcalls);
+        if (s->ctxlim > 0)
+            sb_printf(&o, ",\"ctxlim\":%d", s->ctxlim);
+        sb_puts(&o, "}");
     }
     sb_puts(&o, "\n]}\n");
     g_ms_dirty = 0;
@@ -172,6 +177,46 @@ static void ms_note_gen(int prompt_n, size_t chars, int lenstop)
                 s->ncal++;
             }
         }
+        g_ms_dirty = 1;
+    }
+    ms_unlock();
+}
+/* how many replies calibrated the current model's characters per token */
+static long ms_ncal(void)
+{
+    long k;
+    ms_lock();
+    {
+        MStat *s = G.model[0] ? ms_find_locked(G.model, 0) : NULL;
+        k = s ? s->ncal : 0;
+    }
+    ms_unlock();
+    return k;
+}
+/* context size learned for the current model (0 = none) */
+static int ms_ctxlim(void)
+{
+    int l = 0;
+    ms_lock();
+    {
+        MStat *s = G.model[0] ? ms_find_locked(G.model, 0) : NULL;
+        if (s)
+            l = s->ctxlim;
+    }
+    ms_unlock();
+    return l;
+}
+/* an API refused a prompt as too long: exact = the size its message named (replaces what was learned: the provider
+   may have changed it), else a guess below the refused prompt (only ever lowers) */
+static void ms_ctx_learn(int lim, int exact)
+{
+    if (!G.model[0] || lim < 1000)
+        return;
+    ms_lock();
+    {
+        MStat *s = ms_find_locked(G.model, 1);
+        if (exact || !s->ctxlim || lim < s->ctxlim)
+            s->ctxlim = lim;
         g_ms_dirty = 1;
     }
     ms_unlock();
@@ -230,6 +275,9 @@ static void ms_report(SB *o)
                 sb_printf(o, "Characters per prompt token: %.2f (calibrated from %ld replies)\n", s->cpt, s->ncal);
             else
                 sb_puts(o, "Characters per prompt token: 3.00 (default, not calibrated yet)\n");
+            if (s->ctxlim > 0)
+                sb_printf(o, "Context size learned from the API's error: %d tokens (used while Context limit is 0; "
+                             "delete \"ctxlim\" in data\\model_stats.json to forget it)\n", s->ctxlim);
         }
     }
     ms_unlock();

@@ -131,7 +131,7 @@ static char *llm_complete(const char *system, const char *user, int max_tokens, 
     if (cfg_compat(&G))
         /* OpenAI-compatible API: standard fields only. No temperature: current Claude models reject values below 1
            and OpenAI's reasoning models accept only the default; max_tokens is deprecated there */
-        sb_printf(&body, "}],\"stream\":true,\"max_completion_tokens\":%d", max_tokens);
+        sb_printf(&body, "}],\"stream\":true,\"%s\":%d", cfg_ollama(&G) ? "max_tokens" : "max_completion_tokens", max_tokens);
     else
         sb_printf(&body, "}],\"stream\":true,\"max_tokens\":%d,\"temperature\":0.2", max_tokens);
     if (id_slot >= 0 && !cfg_compat(&G))
@@ -431,7 +431,7 @@ static void compact_start(Conv *c, int early, int est)
         return;
     }
     /* keep the request well inside the server context (half the window) */
-    limit = (size_t)((G.ctx_limit > 0 ? G.ctx_limit : g_nctx) * g_cpt / 2);
+    limit = (size_t)(ctx_lim() * g_cpt / 2); /* not g_nctx: an OpenAI-compatible API has none (it was 0 there) */
     compact_transcript(&t, c, p, k, 6000, 6000);
     if (t.n > limit)
     { /* too long: tool results are cut first, as little as needed (the largest per-result size that fits), then

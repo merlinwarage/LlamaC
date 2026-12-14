@@ -480,6 +480,65 @@ static void t_compat(Cfg *g)
 }
 
 /* the Server URL list of OpenAI-compatible mode (G.urls): last used first, no duplicates, bounded */
+/* Ollama: the server address; "/v1" or "/api" copied from its docs is dropped (the paths add /v1/...) */
+static void t_ollama_url(void)
+{
+    const char *in[] = {"http://127.0.0.1:11434", "http://127.0.0.1:11434/", "http://127.0.0.1:11434/v1", "http://127.0.0.1:11434/v1/",
+                        "http://127.0.0.1:11434/api", "http://myapi", "http://host/sub/v1"};
+    const char *out[] = {"http://127.0.0.1:11434", "http://127.0.0.1:11434", "http://127.0.0.1:11434", "http://127.0.0.1:11434",
+                         "http://127.0.0.1:11434", "http://myapi", "http://host/sub"};
+    Cfg g;
+    for (int i = 0; i < 7; i++)
+    {
+        char u[128];
+        snprintf(u, sizeof u, "%s", in[i]);
+        ollama_url_clean(u);
+        CHECK(!strcmp(u, out[i]));
+    }
+    memset(&g, 0, sizeof g);
+    g.provider = PROV_OLLAMA;
+    CHECK(cfg_compat(&g) && cfg_ollama(&g) && !strcmp(ep_chat(&g), "/v1/chat/completions") && !strcmp(ep_models(&g), "/v1/models"));
+    CHECK(!strcmp(cfg_olurl(&g), "http://127.0.0.1:11434"));
+    strcpy(g.url, "http://box:11434");
+    CHECK(!strcmp(cfg_olurl(&g), "http://box:11434")); /* the URL in use while Ollama is the provider */
+    g.provider = PROV_OPENAI;
+    CHECK(!cfg_ollama(&g) && !strcmp(ep_chat(&g), "/chat/completions"));
+    CHECK(!strcmp(cfg_olurl(&g), "http://127.0.0.1:11434")); /* an API's URL is not Ollama's */
+}
+/* Settings greys out what a provider does not get: the same lists put_gen_params / build_request use */
+static void t_key_used(void)
+{
+    const char *llama_only[] = {"top_k", "min_p", "rep", "dry", "rbud", "rfmt", "kwargs", "keepthink", "kvslot", "kvdir", "kvmax", "sumbud", "ptc", "logprobs"};
+    const char *all[] = {"temp", "top_p", "pres", "freq", "maxtok", "seed", "stop", "custom", "sys", "ctxlimit"};
+    for (int p = PROV_LLAMA; p <= PROV_OLLAMA; p++)
+    {
+        for (size_t i = 0; i < sizeof llama_only / sizeof *llama_only; i++)
+            CHECK(cfg_key_used(llama_only[i], p) == (p == PROV_LLAMA));
+        for (size_t i = 0; i < sizeof all / sizeof *all; i++)
+            CHECK(cfg_key_used(all[i], p));
+    }
+}
+/* Ollama gets max_tokens (it ignores max_completion_tokens), an API max_completion_tokens */
+static void t_ollama_maxtok(Cfg *g)
+{
+    Conv *c = conv_new();
+    int u = node_add(c, c->root, ROLE_USER);
+    char *b;
+    setstr(&c->n[u].content, "hi");
+    c->leaf = u;
+    strcpy(g->maxtok, "64");
+    g->provider = PROV_OLLAMA;
+    b = build_request(c, g);
+    CHECK(strstr(b, "\"max_tokens\":64") && !strstr(b, "max_completion_tokens") && strstr(b, "include_usage"));
+    free(b);
+    g->provider = PROV_OPENAI;
+    b = build_request(c, g);
+    CHECK(strstr(b, "\"max_completion_tokens\":64") != NULL);
+    free(b);
+    g->provider = PROV_LLAMA;
+    g->maxtok[0] = 0;
+    conv_free(c);
+}
 static void t_urls(void)
 {
     char l[64] = "a/v1|b/v1|c/v1";
@@ -1114,6 +1173,29 @@ static void t_pred(Cfg *g)
     pred_note("other", 0);
     g->model[0] = 0;
 }
+/* API "prompt too long" errors: recognised, limit read where the message names it */
+static void t_overflow(void)
+{
+    int lim;
+    CHECK(api_ctx_overflow("This model's maximum context length is 128000 tokens. However, your messages resulted in 130512 tokens. "
+                           "Please reduce the length of the messages.", &lim) && lim == 128000);
+    CHECK(api_ctx_overflow("This endpoint's maximum context length is 131072 tokens. However, you requested about 158914 tokens "
+                           "(126914 of text input, 32000 in the output).", &lim) && lim == 131072);
+    CHECK(api_ctx_overflow("prompt is too long: 210000 tokens > 200000 maximum", &lim) && lim == 200000);
+    CHECK(api_ctx_overflow("The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).", &lim) &&
+          lim == 1048576);
+    CHECK(api_ctx_overflow("Input exceeds the context window of 1,000,000 tokens", &lim) && lim == 1000000);
+    CHECK(api_ctx_overflow("HTTP 400: context_length_exceeded", &lim) && lim == 0); /* recognised, no number */
+    CHECK(api_ctx_overflow("the request exceeds the available context size, try increasing it", &lim) && lim == 0);
+    CHECK(api_ctx_overflow("request (8451 tokens) exceeds the available context size (8192 tokens), try increasing it", &lim) &&
+          lim == 8192); /* Ollama 0.40.6 /v1 (measured) */
+    /* not the context */
+    CHECK(!api_ctx_overflow("Request too large for gpt-4o in organization org-x on tokens per min (TPM): Limit 30000, "
+                            "Requested 45000.", &lim));
+    CHECK(!api_ctx_overflow("max_tokens is too large: 50000. This model supports at most 16384 completion tokens", &lim));
+    CHECK(!api_ctx_overflow("Incorrect API key provided", &lim) && lim == 0);
+    CHECK(!api_ctx_overflow("", &lim) && !api_ctx_overflow(NULL, &lim));
+}
 /* fitting clips command output like tool_cap: the end and the first failure line stay */
 static void t_fit_cmd(Cfg *g)
 {
@@ -1223,6 +1305,10 @@ int main(int argc, char **argv)
     t_urls();
     t_keymap();
     t_ptc(&g);
+    t_overflow();
+    t_ollama_url();
+    t_ollama_maxtok(&g);
+    t_key_used();
     printf("%d checks, %d failed\n", runs, fails);
     return fails != 0;
 }

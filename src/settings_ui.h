@@ -5,7 +5,10 @@
 static void layout(void); /* main_window.h */
 /* ---------- settings window (values left empty = use llama-server's own) ---------- */
 static HWND hSet, setCtl[NFIELDS];
-static HWND hUrlEdit, hUrlCombo; /* Server URL: plain box for llama-server, editable list of APIs otherwise */
+static HWND hUrlEdit, hUrlCombo; /* Server URL: plain box for llama.cpp and Ollama, editable list of APIs */
+/* the provider the dialog shows, and the plain box's URL of each provider using it (swapped on a switch) */
+static int s_prov;
+static char s_url_ll[sizeof G.llurl], s_url_ol[sizeof G.olurl];
 /* API key per URL while the dialog is open: the key box follows the shown URL. s_keyurl = the URL the key box
    belongs to now; s_keys = the map with what was typed for other URLs in this dialog (written to G.keys on OK). */
 static char s_keys[sizeof G.keys], s_keyurl[sizeof G.url];
@@ -330,16 +333,18 @@ typedef struct
 } SItem;
 static const SItem SLAY[] = {
     {"#", "Connection", "Where the chat is sent.", NULL, 0xE774},
-    {"provider", "Server type", "llama-server, or an OpenAI-compatible API. A cloud API receives the whole chat.",
-     "llama-server: everything works (context size from /props, KV cache per chat, token shading, Template, reasoning settings). "
-     "OpenAI-compatible API: OpenAI, Gemini, Claude, vLLM, LM Studio and others - only standard request fields are sent, the llama-server features are off; set Context limit for compression. "
+    {"provider", "Provider", "llama.cpp, Ollama, or an OpenAI-compatible API. A cloud API receives the whole chat.",
+     "llama.cpp (llama-server): everything works (context size from /props, KV cache per chat, token shading, Template, reasoning settings). "
+     "Ollama: a local Ollama server; the context size comes from Ollama (the model is loaded before the first message), the llama.cpp-only features are off. "
+     "OpenAI-compatible API: OpenAI, Gemini, Claude, vLLM, LM Studio and others - only standard request fields are sent, the llama.cpp features are off; compression starts at ~400k tokens unless Context limit is set. "
      "A cloud API receives everything in the chat: attachments, file tool results, knowledge passages. Do not use it for data that must not leave the company."},
-    {"url", "Server URL", "llama-server: its address. API: the base URL with the version path, e.g. https://api.openai.com/v1.",
-     "llama-server: its address, e.g. http://127.0.0.1:8080 (models from /v1/models, context size and sampling defaults from /props). "
+    {"url", "Server URL", "llama.cpp / Ollama: the server address. API: the base URL with the version path, e.g. https://api.openai.com/v1.",
+     "llama.cpp: its address, e.g. http://127.0.0.1:8080 (models from /v1/models, context size and sampling defaults from /props). "
+     "Ollama: its address, e.g. http://127.0.0.1:11434 (without /v1). "
      "OpenAI-compatible API: the base URL including the version path, as in the provider's docs: https://api.openai.com/v1, https://generativelanguage.googleapis.com/v1beta/openai, https://api.anthropic.com/v1 (requests go to <URL>/chat/completions, the model list to <URL>/models). In that mode the box lists API addresses: pick one or type another; the one saved with OK moves to the top (the list is the urls= line in settings.v2.txt)."},
     {"key", "API key", "Kept per server URL, stored encrypted for your Windows account.",
      "Sent as 'Authorization: Bearer <key>'. llama-server: only when started with --api-key. Cloud APIs: the API key from the provider's console. "
-     "A key is kept per Server URL: picking another URL (or switching Server type) shows that URL's key, or an empty box. Stored encrypted for your Windows account."},
+     "A key is kept per Server URL: picking another URL (or switching Provider) shows that URL's key, or an empty box. Stored encrypted for your Windows account."},
     {"model", "Model", "Normally picked in the main window. Type one if the server does not list its models.",
      "Model name sent with each request. Normally chosen in the list at the top of the main window; type one here when the server does not list its models (the name from the provider's docs, e.g. gpt-4.1 or claude-opus-5-5)."},
 
@@ -375,8 +380,10 @@ static const SItem SLAY[] = {
      "Extra fields added to every chat request, written as a JSON object, e.g. {\"n_probs\": 0}. For server options that have no setting here."},
 
     {"#", "Context & compression", "Keeping long chats inside the model's context.", NULL, 0xEC4A},
-    {"ctxlimit", "Context limit", "Tokens that compression and fitting work with. 0 = the server's n_ctx.",
-     "Context size in tokens that compression and fitting work with. 0 = the server's n_ctx (from /props). Set it lower to compress earlier."},
+    {"ctxlimit", "Context limit", "Tokens that compression and fitting work with. 0 = the server's n_ctx; with an API, 470k (compresses at ~400k).",
+     "Context size in tokens that compression and fitting work with. 0 = the server's n_ctx (from /props). An OpenAI-compatible API "
+     "reports no size: 0 then means 470k (compression starts at ~400k), or the smaller size the API named when it refused a prompt as "
+     "too long (learned per model; then the chat is compressed and sent again once). Set it lower to compress earlier."},
     {"autocompact", "Auto-compress", "Near the limit, shorten old tool results first, then summarize older messages.",
      "When the conversation nears the context limit: first old tool results are shortened (instant), and only if that is not enough the model summarizes the older messages. The originals stay in the previous branch (<)."},
     {"compactpct", "Compress at %", "Percent of the context limit (30-95). 0 = auto.",
@@ -478,6 +485,7 @@ typedef struct
     HWND tgl;         /* a click anywhere on the card flips its switch */
     const SItem *it;  /* what the search looks in */
     int sec, hid, dy; /* its section; hidden by the search; dy = move of the last re-layout */
+    int off;          /* not sent with the chosen provider (cfg_key_used): greyed, controls disabled */
 } SCard;
 typedef struct
 {
@@ -614,23 +622,59 @@ static int sctl_hidden(HWND h)
             return sCtl[i].card >= 0 && sCtl[i].card < nCard && sCard[sCtl[i].card].hid;
     return 0;
 }
-/* Server type changed in the dialog: show the URL box of that type (each keeps its own URL) and its key */
-static void url_show(int compat)
+/* Grey out the cards whose setting the chosen provider does not get (llama.cpp-only sampling, template kwargs,
+   KV slots ...) and disable their controls. Values stay as they are and are saved: they apply again with llama.cpp. */
+static void prov_dim(int prov)
+{
+    for (int i = 0; i < nCard; i++)
+    {
+        const char *k = sCard[i].it ? sCard[i].it->key : NULL;
+        sCard[i].off = k && k[0] != '#' && k[0] != '!' && !cfg_key_used(k, prov);
+    }
+    for (int i = 0; i < nCtl; i++)
+        if (sCtl[i].card >= 0 && sCtl[i].card < nCard)
+            EnableWindow(sCtl[i].h, !sCard[sCtl[i].card].off);
+    if (hSetPage)
+        InvalidateRect(hSetPage, NULL, FALSE);
+}
+/* the plain URL box's text into the slot of the provider shown (llama.cpp or Ollama) */
+static void url_keep(void)
+{
+    char *t;
+    if (!hUrlEdit || s_prov == PROV_OPENAI)
+        return;
+    t = get_text(hUrlEdit);
+    path_clean(t);
+    snprintf(s_prov == PROV_OLLAMA ? s_url_ol : s_url_ll, sizeof s_url_ll, "%s", t);
+    free(t);
+}
+/* Provider changed in the dialog: show the URL box of that provider (each provider keeps its own URL; llama.cpp and
+   Ollama share the plain box, their texts are swapped) and its key */
+static void url_show(int prov)
 {
     int fi = fidx("url");
     HWND from, to;
-    if (fi < 0 || !hUrlEdit || !hUrlCombo)
+    if (fi < 0 || !hUrlEdit || !hUrlCombo || prov == s_prov)
         return;
-    from = compat ? hUrlEdit : hUrlCombo;
-    to = compat ? hUrlCombo : hUrlEdit;
-    if (setCtl[fi] == to)
-        return;
-    ShowWindow(from, SW_HIDE);
-    ShowWindow(to, sctl_hidden(to) ? SW_HIDE : SW_SHOW); /* a search may have hidden the Server URL card */
-    setCtl[fi] = to;
+    url_keep();
+    if (prov != PROV_OPENAI)
+    {
+        wchar_t *w = w_from(prov == PROV_OLLAMA ? s_url_ol : s_url_ll);
+        SetWindowTextW(hUrlEdit, w);
+        free(w);
+    }
+    s_prov = prov;
+    from = prov == PROV_OPENAI ? hUrlEdit : hUrlCombo;
+    to = prov == PROV_OPENAI ? hUrlCombo : hUrlEdit;
+    if (setCtl[fi] != to)
+    {
+        ShowWindow(from, SW_HIDE);
+        ShowWindow(to, sctl_hidden(to) ? SW_HIDE : SW_SHOW); /* a search may have hidden the Server URL card */
+        setCtl[fi] = to;
+    }
     InvalidateRect(hSetPage, NULL, FALSE); /* the painted frame belongs to the edit box only */
     key_follow_shown();
-    {   /* a model name of the other server type does not exist on this one: start empty */
+    {   /* a model name of another provider does not exist on this one: start empty */
         int fm = fidx("model");
         if (fm >= 0 && setCtl[fm])
             SetWindowTextW(setCtl[fm], L"");
@@ -670,7 +714,8 @@ static void tgl_paint(HWND h, HDC dc0)
     DeleteObject(br);
     { /* the track and the knob, 4x */
         RECT sr = {0, 0, tw * S, th * S};
-        COLORREF fill = blend(cCard, cAccent, pct), line = blend(cDim, cAccent, pct), knob = blend(cDim, RGB(255, 255, 255), pct);
+        COLORREF acc = IsWindowEnabled(h) ? cAccent : blend(cCard, cDim, 60); /* disabled: no accent colour */
+        COLORREF fill = blend(cCard, acc, pct), line = blend(cDim, acc, pct), knob = blend(cDim, IsWindowEnabled(h) ? RGB(255, 255, 255) : cCard, pct);
         HPEN pen = CreatePen(PS_INSIDEFRAME, S + S / 2, line);
         HBRUSH bf = CreateSolidBrush(fill), bk = CreateSolidBrush(knob), bc = CreateSolidBrush(cCard);
         int kr = (int)((6 + t->pos) * S), kx = (int)((10 + t->pos * (tw - 20)) * S), ky = th * S / 2;
@@ -698,7 +743,7 @@ static void tgl_paint(HWND h, HDC dc0)
     {
         RECT r = {0, 0, tx - 10, hh};
         SetBkMode(m, TRANSPARENT);
-        SetTextColor(m, cFg);
+        SetTextColor(m, IsWindowEnabled(h) ? cFg : cDim);
         SelectObject(m, hFont);
         DrawTextW(m, t->on ? L"On" : L"Off", -1, &r, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
@@ -731,6 +776,9 @@ static LRESULT CALLBACK TglProc(HWND h, UINT m, WPARAM w, LPARAM l)
         free(t);
         SetWindowLongPtrW(h, GWLP_USERDATA, 0);
         break;
+    case WM_ENABLE:
+        InvalidateRect(h, NULL, FALSE);
+        return 0;
     case BM_GETCHECK:
         return t && t->on ? BST_CHECKED : BST_UNCHECKED;
     case BM_SETCHECK:
@@ -1000,13 +1048,14 @@ static void setpage_paint(HDC dc, const RECT *clip)
         OffsetRect(&d, 0, -sy);
         rrect(dc, &r, 10, cCard, cCardLn);
         SelectObject(dc, hFont);
-        SetTextColor(dc, cFg);
+        SetTextColor(dc, c->off ? cDim : cFg);
         DrawTextW(dc, c->title, -1, &t, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-        if (c->desc)
+        if (c->desc || c->off)
         {
             SelectObject(dc, hFontS);
             SetTextColor(dc, cDim);
-            DrawTextW(dc, c->desc, -1, &d, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+            DrawTextW(dc, c->off ? (s_prov == PROV_OLLAMA ? L"Not used with Ollama: llama.cpp only." : L"Not used with an API: llama.cpp only.") : c->desc,
+                      -1, &d, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
         }
     }
     for (int i = 0; i < nFr; i++)
@@ -1075,7 +1124,7 @@ static LRESULT CALLBACK SetPageProc(HWND h, UINT m, WPARAM w, LPARAM l)
     { /* a click on a card with a switch flips it, as in Windows Settings */
         POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l) + setScrollY};
         for (int i = 0; i < nCard; i++)
-            if (sCard[i].tgl && !sCard[i].hid && PtInRect(&sCard[i].rc, p))
+            if (sCard[i].tgl && !sCard[i].hid && IsWindowEnabled(sCard[i].tgl) && PtInRect(&sCard[i].rc, p))
             {
                 SetFocus(sCard[i].tgl);
                 SendMessageW(sCard[i].tgl, TG_FLIP, 0, 0);
@@ -1483,6 +1532,16 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN:
+        if (m == WM_CTLCOLORSTATIC && GetParent((HWND)l) == hSetPage)
+        { /* a disabled edit box (setting not sent with this provider) inside its painted field */
+            wchar_t cls[8];
+            if (GetClassNameW((HWND)l, cls, 8) && !lstrcmpiW(cls, L"Edit"))
+            {
+                SetTextColor((HDC)w, cDim);
+                SetBkColor((HDC)w, cSurf);
+                return (LRESULT)hbrSurf;
+            }
+        }
         SetTextColor((HDC)w, cFg);
         SetBkColor((HDC)w, cPanel);
         return (LRESULT)hbrPanel;
@@ -1513,7 +1572,11 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         else if (LOWORD(w) == IDC_PROVIDER)
         {
             if (HIWORD(w) == CBN_SELCHANGE)
-                url_show((int)SendMessageW((HWND)l, CB_GETCURSEL, 0, 0) == 1);
+            {
+                int p = (int)SendMessageW((HWND)l, CB_GETCURSEL, 0, 0);
+                url_show(p);
+                prov_dim(p);
+            }
         }
         else if (LOWORD(w) == IDC_URLCOMBO && HIWORD(w) == CBN_SELCHANGE)
         { /* the edit part is updated after this notification: take the picked item */
@@ -1609,7 +1672,7 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 else if (!strcmp(f->key, "provider"))
                 {
                     int s = (int)SendMessageW(setCtl[i], CB_GETCURSEL, 0, 0);
-                    n->provider = s == 1 ? 1 : 0;
+                    n->provider = s >= PROV_LLAMA && s <= PROV_OLLAMA ? s : PROV_LLAMA;
                 }
                 else
                 {
@@ -1635,14 +1698,16 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             path_clean(n->url); /* pasted with blanks or quotes around it */
             path_clean(n->model);
             int keycut = key_clean(n->key); /* invisible characters copied with a key made every request fail */
-            if (n->provider == 1)
+            if (n->provider == PROV_OLLAMA)
+                ollama_url_clean(n->url); /* ".../v1" from Ollama's OpenAI docs: the paths add it */
+            if (n->provider == PROV_OPENAI)
                 url_list_add(n->urls, sizeof n->urls, n->url); /* offered first next time */
             if (hUrlEdit)
-            { /* the llama-server URL, also while an API is used */
-                char *t = get_text(hUrlEdit);
-                path_clean(t);
-                snprintf(n->llurl, sizeof n->llurl, "%s", t);
-                free(t);
+            { /* the llama.cpp and Ollama URLs, also while another provider is used */
+                url_keep();
+                ollama_url_clean(s_url_ol);
+                snprintf(n->llurl, sizeof n->llurl, "%s", s_url_ll);
+                snprintf(n->olurl, sizeof n->olurl, "%s", s_url_ol);
             }
             memcpy(n->keys, s_keys, sizeof n->keys);
             keymap_set(n->keys, sizeof n->keys, n->url, n->key); /* the key of the URL in use (empty: removed) */
@@ -2053,15 +2118,21 @@ static void show_settings(void)
         else if (!strcmp(f->key, "provider"))
         {
             setCtl[fi] = set_combo(pg, rx, mid, ctlw, CBS_DROPDOWNLIST, IDC_PROVIDER);
-            SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"llama-server");
+            /* item index = PROV_* (saved numbers) */
+            SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"llama.cpp (llama-server)");
             SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"OpenAI-compatible API (OpenAI, Gemini, Claude ...)");
+            SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"Ollama");
             SendMessageW(setCtl[fi], CB_SETCURSEL, (WPARAM)G.provider, 0);
             ShowWindow(setCtl[fi], SW_SHOW);
         }
         else if (!strcmp(f->key, "url"))
-        { /* two controls in one place: the box for llama-server, an editable list of API base URLs (G.urls) for
-             OpenAI-compatible APIs; url_show() swaps them when Server type changes */
-            wchar_t *wl = w_from(cfg_llurl(&G)); /* each box keeps its own URL: switching type brings it back */
+        { /* two controls in one place: the box for llama.cpp and Ollama (each its own URL, swapped), an editable list of
+             API base URLs (G.urls) for OpenAI-compatible APIs; url_show() swaps them when Provider changes */
+            wchar_t *wl;
+            s_prov = G.provider;
+            snprintf(s_url_ll, sizeof s_url_ll, "%s", cfg_llurl(&G));
+            snprintf(s_url_ol, sizeof s_url_ol, "%s", cfg_olurl(&G));
+            wl = w_from(G.provider == PROV_OLLAMA ? s_url_ol : s_url_ll); /* each provider keeps its own URL */
             hUrlEdit = set_field(pg, cx + 18, rowY, fw, rowH, wl, 0, IDC_URLEDIT);
             free(wl);
             ShowWindow(hUrlEdit, SW_HIDE);
@@ -2081,15 +2152,15 @@ static void show_settings(void)
                 }
                 p += n + (e ? 1 : 0);
             }
-            if (G.provider == 1)
+            if (G.provider == PROV_OPENAI)
                 SetWindowTextW(hUrlCombo, wv);
             else if (SendMessageW(hUrlCombo, CB_GETCOUNT, 0, 0) > 0)
                 SendMessageW(hUrlCombo, CB_SETCURSEL, 0, 0); /* the API used last */
-            setCtl[fi] = G.provider == 1 ? hUrlCombo : hUrlEdit;
+            setCtl[fi] = G.provider == PROV_OPENAI ? hUrlCombo : hUrlEdit;
             /* the key box shows G.key, which belongs to G.url */
             memcpy(s_keys, G.keys, sizeof s_keys);
             snprintf(s_keyurl, sizeof s_keyurl, "%s", G.url);
-            tip_add(tt, G.provider == 1 ? hUrlEdit : hUrlCombo, it->tip); /* the shown one gets it below */
+            tip_add(tt, G.provider == PROV_OPENAI ? hUrlEdit : hUrlCombo, it->tip); /* the shown one gets it below */
             ShowWindow(setCtl[fi], SW_SHOW);
         }
         else if (!strcmp(f->key, "fsroot") || !strcmp(f->key, "kvdir") || !strcmp(f->key, "kbdir"))
@@ -2126,6 +2197,7 @@ static void show_settings(void)
         si.nPage = (UINT)setPageH;
         SetScrollInfo(pg, SB_VERT, &si, TRUE);
     }
+    prov_dim(G.provider);
     mkbtn(hSet, L"OK", IDOK);
     mkbtn(hSet, L"Cancel", IDCANCEL);
     MoveWindow(GetDlgItem(hSet, IDOK), CW - 220, setPageH + (SBAR_H - 34) / 2, 96, 34, TRUE);

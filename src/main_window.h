@@ -219,12 +219,13 @@ static void layout(void)
 /* how full the context is: measured tokens of the last request (plus anything added since) / context size */
 static void paint_gauge(HDC dc)
 {
-    int lim = ctx_lim(), used = (cur && cur == g_meas_conv) ? est_tokens(cur) : -1;
+    /* an OpenAI-compatible API: every chat has at least the character estimate (est_tokens), marked "~" */
+    int lim = ctx_lim(), used = (cur && (cur == g_meas_conv || cfg_compat(&G))) ? est_tokens(cur) : -1, rough = used >= 0 && g_est_rough;
     RECT r = rcGauge, f;
     wchar_t t[64];
     COLORREF col = cAccent;
     if (cur && cur->leaf == cur->root && !(busy && cur == genConv))
-        used = 0; /* empty chat */
+        used = rough = 0; /* empty chat */
     if (used < 0 && cur && cur == g_meas_conv)
         used = g_gauge_last; /* between the start of a request and its first timings */
     if (cur == g_meas_conv && used >= 0)
@@ -243,8 +244,10 @@ static void paint_gauge(HDC dc)
         f.right = f.left + w;
         if (w > 0)
             rrect(dc, &f, 6, col, col);
-        _snwprintf(t, 64, L"ctx %d.%dk / %dk", used / 1000, used % 1000 / 100, lim / 1000);
+        _snwprintf(t, 64, rough ? L"ctx ~%d.%dk / %dk" : L"ctx %d.%dk / %dk", used / 1000, used % 1000 / 100, lim / 1000);
     }
+    else if (used > 0)
+        _snwprintf(t, 64, L"ctx %d.%dk", used / 1000, used % 1000 / 100); /* size unknown (API without a Context limit): the count only */
     else
         _snwprintf(t, 64, lim > 0 ? L"ctx ? / %dk" : L"ctx ?", lim / 1000);
     t[63] = 0;
@@ -330,7 +333,7 @@ static void act_cog(void)
     AppendMenuW(m, MF_STRING | (busy ? MF_GRAYED : 0), IDC_IMP, busy ? L"Import chats...  (after the reply)" : L"Import chats...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (cur && !cfg_compat(&G) ? 0 : MF_GRAYED), IDC_TEMPLATE,
-                cfg_compat(&G) ? L"Prompt template  (llama-server only)" : L"Prompt template");
+                cfg_compat(&G) ? L"Prompt template  (llama.cpp only)" : L"Prompt template");
     GetWindowRect(b, &br);
     cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_RIGHTALIGN | TPM_TOPALIGN, br.right, br.bottom + 2, 0, hMain, NULL);
     DestroyMenu(m);
@@ -696,6 +699,12 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             {
                 model_from_combo(s);
                 cfg_save();
+                if (cfg_ollama(&G))
+                { /* each Ollama model has its own context size: unknown until the check (the next send loads it) */
+                    g_nctx = 0;
+                    srv_check();
+                    InvalidateRect(hMain, &rcGauge, FALSE);
+                }
             }
             return 0;
         }
@@ -894,10 +903,26 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             else if (g->kind == 3)
             {
                 char b[700];
+                int ovl = 0;
                 snprintf(b, sizeof b, "\n[Error] %s\n", g->text);
                 g_loop_err = 1; /* no handoff / nudge after a failed request */
                 ev_note_err(g->text);
-                if (cur == genConv)
+                if (cfg_compat(&G) && !g_stop && api_ctx_overflow(g->text, &ovl))
+                { /* the API refused the prompt as too long: learn the size, then (kind 4) compress and send once more */
+                    int guess = (int)(g_req_chars / g_cpt * 0.9); /* no size in the message: 90% of the refused prompt */
+                    if (ovl || guess >= 1000)
+                        ms_ctx_learn(ovl ? ovl : guess, ovl != 0);
+                    g_ovf_lim = ovl ? ovl : guess;
+                    if (G.ctx_limit > 0)
+                        snprintf(b, sizeof b, "\n[Error] %.500s\nThe prompt is too long for this model: lower Settings > Context limit "
+                                              "(now %d).\n", g->text, G.ctx_limit);
+                    else if (g_ovf_retry || g_loop_phase || cur != genConv)
+                        snprintf(b, sizeof b, "\n[Error] %.500s\nStill too long after fitting it to %d tokens: set Settings > Context "
+                                              "limit lower.\n", g->text, ctx_lim());
+                    else
+                        g_ovf_pending = 1; /* no error line: kind 4 sends again */
+                }
+                if (cur == genConv && !g_ovf_pending)
                 {
                     ScrollKeep k;
                     keep_begin(&k);
@@ -905,8 +930,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     re_add(b, strlen(b), cErr, 0, FACE);
                     keep_end(&k);
                 }
-                set_status(g->text);
-                if (!g_stop && !cfg_compat(&G) && !g_ev_on)
+                set_status(g_ovf_pending ? "The prompt is too long for this model: compressing, then sending again ..." : g->text);
+                if (!g_stop && cfg_compat(&G) != PROV_OPENAI && !g_ev_on)
                     srv_check(); /* restarted, another model, a smaller context? (silent when nothing changed) */
             }
             else if (g->kind == 4)
@@ -922,9 +947,10 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 {
                     Node *n = &genConv->n[genNode];
                     int maxr = atoi(G.toolmax);
+                    int sd = !g_stop ? drop_check(genConv) : 0; /* the server left out part of the prompt silently */
                     if (!g_stop)
                     {
-                        ms_note_gen(g_last_prompt_n, g_job_chars, n->trunc);
+                        ms_note_gen(g_last_prompt_n, sd ? 0 : g_job_chars, n->trunc); /* a cut prompt must not calibrate */
                         pred_note(G.model, g_last_pred_n); /* reply reserve (request.h pred_reserve) */
                     }
                     ev_note_gen(g_last_prompt_n, g_last_cache_n, g_last_pred_n);
@@ -934,6 +960,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                         genConv->cache_hit += g_last_cache_n;
                         genConv->cache_tot += g_last_prompt_n;
                     }
+                    if (sd)
+                        drop_apply(sd); /* learn the smaller size; the measurement becomes the real prompt size */
                     if (maxr <= 0)
                         maxr = 10;
                     if (!g_stop && !g_loop_phase)
@@ -1017,7 +1045,33 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                                    "smaller steps (e.g. write a long file in parts).");
                     else if (!cont && genConv && genNode < genConv->cnt && genConv->n[genNode].trunc && !g_stop)
                         set_status("The reply was cut at Max tokens. Edit reply -> Continue from here lets the model go on.");
+                    if (g_sd_note[0])
+                    { /* drop_apply: the server left out older messages without an error */
+                        set_status(g_sd_note);
+                        g_sd_note[0] = 0;
+                    }
                 }
+                if (g_ovf_pending)
+                { /* kind 3: the API refused the prompt as too long. The empty reply is gone (above), so the leaf is the
+                     message it answered: send it again with the smaller size - start_gen_px compresses first (the
+                     character estimate is over the new mark) and fitting trims the rest. Once per send. */
+                    g_ovf_pending = 0;
+                    if (!busy && !g_stop && genConv && cur == genConv)
+                    {
+                        int parent = genConv->leaf;
+                        g_ovf_retry = 1;
+                        start_gen_ex(parent, genConv->n[parent].role == ROLE_TOOL);
+                        if (busy && g_compacting)
+                        {
+                            char st[200];
+                            snprintf(st, sizeof st, "The prompt was too long for this model (limit ~%d tokens): compressing, then sending again ...",
+                                     g_ovf_lim);
+                            set_status(st);
+                        }
+                    }
+                }
+                else
+                    g_ovf_retry = 0; /* a reply came back (or a failure that is not an overflow): the next send may retry again */
                 if (!busy)
                 {
                     if (g_stop && g_queue_text)

@@ -509,6 +509,75 @@ static int reply_reserve(const Cfg *g, int lim)
         r = lim / 2;
     return r;
 }
+/* OpenAI-compatible APIs report no context size: with Context limit 0 the client works with this one (compression
+   starts ~15% below it, at ~400k) or with a smaller size the API's own "too long" error taught (modelstats.h) */
+#define API_CTX_DEFAULT 470000
+/* Ollama before its context size is known (a send loads the model and reads it first, so this is only used when that
+   failed): small on purpose, Ollama's own default is small and it drops old messages silently when over it */
+#define OLLAMA_CTX_FALLBACK 4096
+/* Is an API error a "the prompt does not fit the context" error? 1 = yes; *limit = the context size named in the
+   message (0 = none found). Wording differs per provider, so this is best effort: phrases about the context /
+   prompt length, never rate limits ("tokens per min") or the reply size ("max_tokens is too large"). */
+static int api_ctx_overflow(const char *msg, int *limit)
+{
+    static const char *const hit[] = {"context length", "context_length", "context window", "context size", "context limit",
+                                      "maximum context", "prompt is too long", "input token count", "too many tokens",
+                                      "maximum number of tokens", "exceeds the context", "input is too long"};
+    /* the number after these is the limit ("maximum context length is 128000 tokens", "...allowed (1048576)") */
+    static const char *const before[] = {"context length is", "context length of", "context window is", "context window of",
+                                         "context size is", "context size of", "context limit is", "context limit of",
+                                         "maximum number of tokens allowed", "maximum context length",
+                                         "available context size"}; /* Ollama: "...exceeds the available context size (8192 tokens)" */
+    char *l;
+    int is = 0;
+    *limit = 0;
+    if (!msg || !*msg)
+        return 0;
+    l = xstrdup(msg);
+    for (char *p = l; *p; p++)
+        *p = (char)tolower((unsigned char)*p);
+    for (size_t i = 0; i < sizeof hit / sizeof *hit && !is; i++)
+        is = strstr(l, hit[i]) != NULL;
+    if (is && (strstr(l, "per min") || strstr(l, "rate limit") || strstr(l, "tpm")))
+        is = 0; /* "Request too large ... tokens per min (TPM)": a rate limit, not the context */
+    if (is)
+    {
+        for (size_t i = 0; i < sizeof before / sizeof *before && !*limit; i++)
+        {
+            const char *p = strstr(l, before[i]);
+            if (!p)
+                continue;
+            p += strlen(before[i]);
+            while (*p == ' ' || *p == '(' || *p == ':' || *p == '=' || *p == '~')
+                p++;
+            if (isdigit((unsigned char)*p))
+            {
+                long long v = 0;
+                for (; isdigit((unsigned char)*p) || (*p == ',' && isdigit((unsigned char)p[1])); p++)
+                    if (*p != ',' && v < 1000000000)
+                        v = v * 10 + (*p - '0');
+                if (v >= 1000 && v <= 100000000)
+                    *limit = (int)v;
+            }
+        }
+        if (!*limit)
+        { /* Anthropic style: "prompt is too long: 210000 tokens > 200000 maximum" */
+            const char *g = strstr(l, "> "), *m = g ? strstr(g, " maximum") : NULL;
+            if (m)
+            {
+                long long v = 0;
+                const char *p = g + 2;
+                for (; p < m && (isdigit((unsigned char)*p) || *p == ','); p++)
+                    if (*p != ',' && v < 1000000000)
+                        v = v * 10 + (*p - '0');
+                if (p == m && v >= 1000 && v <= 100000000)
+                    *limit = (int)v;
+            }
+        }
+    }
+    free(l);
+    return is;
+}
 /* Fitting ("context compiler"): when the request would not fit, decide per path node what to send, in order of
    least loss: (1) stub old tool results from earlier turns, oldest first; (2) stub tool results of the current
    turn except the newest two; (3) clip the remaining large tool results; (4) leave out whole early turns.
@@ -1023,8 +1092,8 @@ static void put_gen_params(SB *s, const Cfg *g)
             continue;
         fmt_num(nb, d);
         /* OpenAI deprecated max_tokens (o-series models reject it); max_completion_tokens is also what Claude's
-           compatibility layer documents */
-        sb_printf(s, ",\"%s\":%s", compat && !strcmp(f->rkey, "max_tokens") ? "max_completion_tokens" : f->rkey, nb);
+           compatibility layer documents. Ollama ignores max_completion_tokens (measured, 0.40.6): max_tokens there */
+        sb_printf(s, ",\"%s\":%s", compat == PROV_OPENAI && !strcmp(f->rkey, "max_tokens") ? "max_completion_tokens" : f->rkey, nb);
     }
     if (g->rfmt[0] && !compat)
     {

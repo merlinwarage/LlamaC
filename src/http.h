@@ -53,7 +53,8 @@ static int url_parse_exact(const char *url, Url *u)
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4 /* Windows 8.1+ */
 #endif
-static DWORD http_access(int compat) { return compat ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY; }
+/* compat = PROV_*: a cloud API goes through the system proxy; llama-server and Ollama are local / LAN servers */
+static DWORD http_access(int compat) { return compat == PROV_OPENAI ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY; }
 /* what a WinHTTP / Win32 error code means, for status messages ("" when not one of these) */
 static const char *winhttp_err(DWORD e)
 {
@@ -174,7 +175,7 @@ typedef struct
 {
     char url[sizeof G.url];
     char key[sizeof G.key];
-    int compat;
+    int compat; /* PROV_* */
 } Conn;
 static void conn_get(Conn *c)
 {
@@ -185,7 +186,7 @@ static void conn_get(Conn *c)
     ReleaseSRWLockShared(&g_conn_lk);
 }
 static void conn_wipe(Conn *c) { SecureZeroMemory(c->key, sizeof c->key); }
-static const char *conn_ep_chat(const Conn *c) { return c->compat ? "/chat/completions" : "/v1/chat/completions"; }
+static const char *conn_ep_chat(const Conn *c) { return c->compat == PROV_OPENAI ? "/chat/completions" : "/v1/chat/completions"; }
 static char *http_req_x(const wchar_t *method, const char *ep, const char *body, DWORD recv_ms, char *err, size_t es)
 {
     Conn c;
@@ -231,17 +232,110 @@ typedef struct
 {
     LONG gen;
     char url[256], key[256];
-    int compat;
+    int compat;           /* PROV_* */
     char *models, *props; /* response bodies, NULL = failed */
     char err[400];        /* why the model list failed */
     int quiet;            /* a server check (srv_check): applied and reported only when something changed */
+    /* Ollama: the model the context size is for (the chosen one, else the first listed), its context size (0 =
+       unknown), vision (-1 unknown), and preload = load it first when the size is unknown (a send waits anyway) */
+    char model[256];
+    int octx, ovis, preload;
 } ModelsJob;
 static volatile LONG g_models_gen;
+/* Ollama's context size for model m: the running model's context_length (/api/ps: what it was really loaded with),
+   else num_ctx from its Modelfile parameters (/api/show); vision from /api/show capabilities. Ollama names a model
+   "name:tag" and /v1/models lists that form; ":latest" is matched both ways. */
+static int ollama_same(const char *a, const char *b)
+{
+    size_t la = strlen(a), lb = strlen(b);
+    if (!strcmp(a, b))
+        return 1;
+    if (la + 7 == lb && !strncmp(a, b, la) && !strcmp(b + la, ":latest"))
+        return 1;
+    return lb + 7 == la && !strncmp(a, b, lb) && !strcmp(a + lb, ":latest");
+}
+static int ollama_ps_ctx(ModelsJob *j, const char *m)
+{
+    char *b = http_req_cfg(j->url, j->key, j->compat, L"GET", "/api/ps", NULL, 15000, NULL, 0);
+    J *r = b ? json_parse(b) : NULL;
+    int n = 0;
+    for (J *e = j_get(r, "models") ? j_get(r, "models")->child : NULL; e && !n; e = e->next)
+    {
+        const char *nm = j_str(j_get(e, "name")), *md = j_str(j_get(e, "model"));
+        if ((nm && ollama_same(nm, m)) || (md && ollama_same(md, m)))
+            n = (int)j_num(j_get(e, "context_length"), 0);
+    }
+    j_free(r);
+    free(b);
+    return n;
+}
+static void ollama_fetch(ModelsJob *j)
+{
+    J *r = json_parse(j->models), *d = j_get(r, "data");
+    const char *first = NULL, *m = NULL;
+    SB body = {0};
+    char *b;
+    for (J *e = d ? d->child : NULL; e; e = e->next)
+    {
+        const char *id = j_str(j_get(e, "id"));
+        if (id && !first)
+            first = id;
+        if (id && j->model[0] && ollama_same(id, j->model))
+            m = id;
+    }
+    if (!m)
+        m = first; /* models_apply picks the first one too (a local server: no cost) */
+    j->ovis = -1;
+    if (m)
+    {
+        snprintf(j->model, sizeof j->model, "%s", m);
+        sb_puts(&body, "{\"model\":");
+        sb_json(&body, m);
+        sb_putc(&body, '}');
+        b = http_req_cfg(j->url, j->key, j->compat, L"POST", "/api/show", body.p, 15000, NULL, 0);
+        if (b)
+        {
+            J *s = json_parse(b), *caps = j_get(s, "capabilities");
+            const char *pa = j_str(j_get(s, "parameters")), *nc = pa ? strstr(pa, "num_ctx") : NULL;
+            if (nc)
+                j->octx = atoi(nc + 7 + strspn(nc + 7, " \t"));
+            if (caps && caps->t == J_ARR)
+            {
+                j->ovis = 0;
+                for (J *c = caps->child; c; c = c->next)
+                    if (j_str(c) && !strcmp(j_str(c), "vision"))
+                        j->ovis = 1;
+            }
+            j_free(s);
+            free(b);
+        }
+        {
+            int ps = ollama_ps_ctx(j, m);
+            if (!ps && !j->octx && j->preload)
+            { /* not loaded and no num_ctx: load it now (the send waits for that anyway), then ask again */
+                SB lb = {0};
+                sb_puts(&lb, "{\"model\":");
+                sb_json(&lb, m);
+                sb_putc(&lb, '}');
+                free(http_req_cfg(j->url, j->key, j->compat, L"POST", "/api/generate", lb.p, 300000, NULL, 0));
+                free(lb.p);
+                ps = ollama_ps_ctx(j, m);
+            }
+            if (ps > 0)
+                j->octx = ps;
+        }
+    }
+    free(body.p);
+    j_free(r);
+}
 static void models_fetch(ModelsJob *j)
 {
-    j->models = http_req_cfg(j->url, j->key, j->compat, L"GET", j->compat ? "/models" : "/v1/models", NULL, 15000, j->err, sizeof j->err);
+    j->models = http_req_cfg(j->url, j->key, j->compat, L"GET", j->compat == PROV_OPENAI ? "/models" : "/v1/models", NULL, 15000, j->err,
+                             sizeof j->err);
     if (j->models && !j->compat)
         j->props = http_req_cfg(j->url, j->key, 0, L"GET", "/props", NULL, 15000, NULL, 0);
+    if (j->models && j->compat == PROV_OLLAMA)
+        ollama_fetch(j);
 }
 static void models_job_free(ModelsJob *j)
 {
@@ -262,9 +356,10 @@ static void models_apply(ModelsJob *j)
     memset(srvdef, 0, sizeof srvdef);
     effort_reset(); /* known only from llama-server's /props */
     if (compat)
-    { /* no /props: the context size comes from Settings > Context limit; images are assumed to be understood */
-        g_nctx = 0;
-        g_vision = 1;
+    { /* no /props: the context size comes from Settings > Context limit (Ollama: from /api/ps or /api/show);
+         images are assumed to be understood unless Ollama says otherwise */
+        g_nctx = compat == PROV_OLLAMA ? j->octx : 0;
+        g_vision = compat == PROV_OLLAMA && j->ovis >= 0 ? j->ovis : 1;
         g_nslots = 0;
         setstr(&g_tmpl, "");
     }
@@ -298,27 +393,57 @@ static void models_apply(ModelsJob *j)
             sel = idx;
         cnt++;
     }
-    if (sel < 0 && compat && G.model[0])
+    if (sel < 0 && compat == PROV_OLLAMA && G.model[0])
+    { /* Ollama lists "name:tag": a model saved as "name" is "name:latest" */
+        for (int i = 0; i < cnt && sel < 0; i++)
+        {
+            LRESULT tl = SendMessageW(hModel, CB_GETLBTEXTLEN, (WPARAM)i, 0);
+            wchar_t *w = tl > 0 && tl < 1024 ? (wchar_t *)malloc(((size_t)tl + 1) * sizeof(wchar_t)) : NULL;
+            char *u8;
+            if (!w)
+                continue;
+            SendMessageW(hModel, CB_GETLBTEXT, (WPARAM)i, (LPARAM)w);
+            u8 = u_from(w);
+            if (u8 && ollama_same(u8, G.model))
+            {
+                sel = i;
+                model_from_combo(i);
+            }
+            free(u8);
+            free(w);
+        }
+    }
+    if (sel < 0 && compat == PROV_OPENAI && G.model[0])
     { /* not in the list (the list may be partial): keep the model chosen in Settings, never switch a paid API silently */
         wchar_t *w = w_from(G.model);
         sel = (int)SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)w);
         free(w);
     }
-    if (sel < 0 && cnt > 0 && !compat)
-    { /* llama-server: usually one model; an API lists hundreds (some expensive): there the user picks one */
+    if (sel < 0 && cnt > 0 && compat != PROV_OPENAI)
+    { /* llama-server: usually one model; Ollama: local models, no cost; an API lists hundreds (some expensive): there
+         the user picks one */
         sel = 0;
         model_from_combo(0);
     }
     if (sel >= 0)
         SendMessageW(hModel, CB_SETCURSEL, (WPARAM)sel, 0);
     j_free(r);
+    if (compat == PROV_OLLAMA)
+    {
+        if (j->octx > 0)
+            snprintf(info, sizeof info, "Connected to Ollama  |  %d model(s)  |  n_ctx %d%s", cnt, j->octx, j->ovis > 0 ? "  |  vision" : "");
+        else
+            snprintf(info, sizeof info, "Connected to Ollama  |  %d model(s)  |  context size known once the model is loaded", cnt);
+        set_status(info);
+        return;
+    }
     if (compat)
     { /* name the host: what is sent goes there */
         Url u;
         char *host = url_parse(G.url, "", &u) ? u_from(u.host) : NULL;
         snprintf(info, sizeof info, "Connected to %.120s (OpenAI-compatible API)  |  %d model(s)  |  %s", host ? host : G.url, cnt,
                  !G.model[0] ? "choose a model in the list above"
-                 : G.ctx_limit > 0 ? "context limit from Settings" : "set Settings > Context limit for compression and fitting");
+                 : G.ctx_limit > 0 ? "context limit from Settings" : "compresses at ~400k tokens (Settings > Context limit)");
         free(host);
         set_status(info);
         return;
@@ -367,6 +492,7 @@ static ModelsJob *models_job_new(int quiet)
     snprintf(j->url, sizeof j->url, "%s", G.url);
     snprintf(j->key, sizeof j->key, "%s", G.key);
     j->compat = cfg_compat(&G);
+    snprintf(j->model, sizeof j->model, "%s", G.model);
     return j;
 }
 /* ---------- server watch ----------
@@ -409,6 +535,11 @@ static unsigned long long models_sig(const ModelsJob *j)
         h = srv_fnv(h, j_str(j_get(p, "model_path")));
         h = srv_fnv(h, j_str(j_get(p, "chat_template")));
         j_free(p);
+    }
+    if (j->compat == PROV_OLLAMA)
+    { /* Ollama: the chosen model's context size (it can be reloaded with another num_ctx) and vision */
+        snprintf(nb, sizeof nb, "%d/%d", j->octx, j->ovis);
+        h = srv_fnv(h, nb);
     }
     return h;
 }
@@ -453,10 +584,13 @@ static void srv_result(ModelsJob *j)
             SB t = {0};
             if (strcmp(om, G.model))
                 sb_printf(&t, "model %.120s -> %.120s", om[0] ? om : "(none)", G.model[0] ? G.model : "(none)");
-            if (!compat && on != g_nctx)
+            if (compat != PROV_OPENAI && on != g_nctx)
                 sb_printf(&t, "%sn_ctx %d -> %d", t.n ? ", " : "", on, g_nctx);
-            snprintf(st, sizeof st, "The server changed%s%s - the next request uses the new settings.", t.n ? ": " : " (model list or template)",
-                     t.n ? t.p : "");
+            if (compat == PROV_OLLAMA && on <= 0 && g_nctx > 0 && !strcmp(om, G.model))
+                snprintf(st, sizeof st, "Ollama loaded %.120s with a %d-token context.", G.model, g_nctx); /* first load, not a change */
+            else
+                snprintf(st, sizeof st, "The server changed%s%s - the next request uses the new settings.", t.n ? ": " : " (model list or template)",
+                         t.n ? t.p : "");
             free(t.p);
             set_status(st);
             snprintf(g_srv_note, sizeof g_srv_note, "%s", st);
@@ -517,22 +651,29 @@ static void refresh_models(void)
     models_start(j);
 }
 /* a quiet check: nothing is shown unless the server changed or cannot be reached */
-static void srv_check(void)
+static void srv_check_x(int preload)
 {
     ModelsJob *j = models_job_new(1);
     if (!j)
         return;
+    j->preload = preload && j->compat == PROV_OLLAMA;
     if (g_srv_retry)
         KillTimer(hMain, SRV_TIMER); /* this check is the retry; its result schedules the next one */
     models_start(j);
 }
-/* llama-server only (an API's model list is long and does not change under a chat), never in a --run test */
+static void srv_check(void) { srv_check_x(0); }
+/* before a send: Ollama loads the model first when its context size is not known yet (the send waits for the
+   load anyway), so compression and fitting know the size before the first request */
+static void srv_check_send(void) { srv_check_x(1); }
+/* llama-server and Ollama (an API's model list is long and does not change under a chat), never in a --run test.
+   (Ollama without a known context size: do_send checks anyway, with srv_check_send) */
 static int srv_check_due(DWORD age_ms)
 {
-    if (cfg_compat(&G) || g_ev_on)
+    if (cfg_compat(&G) == PROV_OPENAI || g_ev_on)
         return 0;
     return !g_srv_ok || GetTickCount() - g_srv_t > age_ms;
 }
+static int srv_send_due(void) { return srv_check_due(SRV_SEND_MS) || (cfg_ollama(&G) && g_nctx <= 0 && !g_ev_on); }
 /* the same, waiting for the answer (developer tool test mode needs n_ctx before it runs a tool) */
 static void refresh_models_sync(void)
 {

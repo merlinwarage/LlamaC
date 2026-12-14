@@ -75,9 +75,9 @@ To use a cloud API instead of llama-server, see the next section.
 
 ## OpenAI-compatible APIs (OpenAI, Gemini, Claude)
 
-Under **Settings > Connection**, set **Server type** to **OpenAI-compatible API**. Then enter the provider's base URL, **including its version path**, and your API key. In this mode **Server URL** is a list you can also type into: it offers the addresses below, and an address you save with **OK** moves to the top. The list is the `urls=` line in `data\settings.v2.txt` (addresses separated by `|`); edit that line to remove one.
+Under **Settings > Connection**, set **Provider** to **OpenAI-compatible API**. Then enter the provider's base URL, **including its version path**, and your API key. In this mode **Server URL** is a list you can also type into: it offers the addresses below, and an address you save with **OK** moves to the top. The list is the `urls=` line in `data\settings.v2.txt` (addresses separated by `|`); edit that line to remove one.
 
-**Switching between servers.** The llama-server address is kept while you use an API, so switching **Server type** back brings it back. **API keys are kept per address:** picking another address, or switching Server type, shows the key saved for that address, or an empty box if there is none. A key is never sent to an address it was not entered for. All keys are stored encrypted for your Windows account (DPAPI). To forget a key, clear the box for that address and press **OK**.
+**Switching between servers.** The llama.cpp and Ollama addresses are each kept while you use another provider, so switching **Provider** back brings them back. **API keys are kept per address:** picking another address, or switching Provider, shows the key saved for that address, or an empty box if there is none. A key is never sent to an address it was not entered for. All keys are stored encrypted for your Windows account (DPAPI). To forget a key, clear the box for that address and press **OK**.
 
 | Provider                                 | Server URL                                                | API key from           |
 | ---------------------------------------- | --------------------------------------------------------- | ---------------------- |
@@ -88,7 +88,7 @@ Under **Settings > Connection**, set **Server type** to **OpenAI-compatible API*
 
 - **Requests** go to `<URL>/chat/completions`, and the model list comes from `<URL>/models`. The key is sent as `Authorization: Bearer <key>`.
 - **Model:** pick the model in the list at the top of the main window. If the provider does not list its models, type the name in **Settings > Model**. A model you chose is kept even when it is missing from the list, so LlamaC never switches a paid API to another model by itself.
-- **Context limit:** cloud APIs do not report their context size. Set **Context limit** under Context & compression, otherwise compression and request fitting are off.
+- **Context limit:** cloud APIs do not report their context size. With **Context limit** 0, LlamaC works with 470,000 tokens (compression starts at about 400,000). When an API refuses a prompt as too long, LlamaC takes the size from the error message (or 90% of the refused prompt when the message names none), keeps it for that model in `data\model_stats.json` (`ctxlim`, shown in the context view), compresses the chat and sends it once more. A second refusal is shown as an error. A **Context limit** you set always wins; then a refusal is only reported.
 - **Proxy:** in this mode LlamaC uses the Windows proxy settings, as a browser does. llama-server is always reached directly.
 - The status bar names the host the chat goes to, for example `Connected to api.openai.com (OpenAI-compatible API)`.
 
@@ -123,13 +123,13 @@ Use a cloud API only for content you are allowed to share with that provider.
 
 ## Settings
 
-**Connection** has the **Server type** (llama-server or OpenAI-compatible API), the server URL, the API key (stored encrypted for your Windows account) and the **Model**, which is normally picked from the list in the main window.
+**Connection** has the **Provider** (llama.cpp, OpenAI-compatible API, or Ollama), the server URL, the API key (stored encrypted for your Windows account) and the **Model**, which is normally picked from the list in the main window.
 
 Settings is one scrolling page of sections: **Connection**, **Prompt & profiles**, **Sampling**, **Request & template**, **Context & compression**, **Knowledge folder**, **Tools & memory**, **LlamaC Loop**, **Display**, **Copilot** and **Updates**. The list on the left highlights the section in view; click one to glide there (Up / Down / Home / End work when the list has the focus). Each setting is a card with a short description; hover the card or its control for the full explanation of what it does and what an empty value or `0` means. On/off settings are switches, and a click anywhere on the card flips them. Folder fields (root folder, KV slot folder, knowledge folder) have a **Browse...** button that opens a folder picker. Nothing is applied until **OK**.
 
 **Search**: the box above the section list (`Ctrl+F` anywhere in Settings) filters the page as you type. A setting stays when every word you type occurs in its name, description, tooltip or settings-file key, or in the name of its section (so `sampling` keeps the whole Sampling section). The list then shows only the sections that still have settings. `Enter` moves to the first setting found, `Esc` clears the search (a second `Esc` closes Settings).
 
-Sampling fields left empty are not sent, so llama-server's own values apply. The grey hint in each box shows the server value. **Reset** (at the end of Sampling) clears all sampling overrides.
+Sampling fields left empty are not sent, so llama-server's own values apply. With Ollama or an OpenAI-compatible API only Temperature, Top P, Presence / Frequency penalty, Max tokens and Seed are sent; Settings greys out the other sampling fields and the llama.cpp-only settings (reasoning format, template kwargs, reasoning replay, KV cache per chat, summary budget, parallel tool calls, token shading) while that provider is selected. Their values are kept and apply again with llama.cpp. The grey hint in each box shows the server value. **Reset** (at the end of Sampling) clears all sampling overrides.
 
 The **System prompt** can hold up to 4095 bytes (accented characters take 2 bytes). **Save** and **Delete** next to the name box keep named **profiles** in `data\prompts.json`. A profile stores the prompt together with the reminder, tool set, the built-in tools switched off, temperature, top-k, top-p, min-p, think budget and template kwargs. To change the prompt limit, edit the size of `sys` in `src/config.h` and rebuild. Model names of any length are supported.
 
@@ -372,7 +372,7 @@ With **Auto-compress when context is low** ticked, llamac keeps long chats withi
 
 - **When:** before each request, llamac estimates the prompt size: the last measured token count, plus anything added since (such as a large tool result) at the model's measured characters per token. Compression starts when the estimate passes the threshold. It is also checked after every reply.
 - **Threshold:** **Compress at %** of the context. `0` = auto, which keeps `max(15%, 4096 tokens)` free for the reply, or more when the model's recent replies (thinking included) were longer: the longest of the last 8 plus 1/8, at most a third of the context. Values are limited to 30-95%.
-- **Context size:** the server's `n_ctx` from `/props`, or **Context limit** if you set one (for example to compress earlier than the server requires). With an OpenAI-compatible API there is no `/props`, so set **Context limit**.
+- **Context size:** the server's `n_ctx` from `/props`, or **Context limit** if you set one (for example to compress earlier than the server requires). With an OpenAI-compatible API there is no `/props`: 470,000 tokens, or the smaller size learned from the API's own "too long" error for that model. Without usage counts from the API, the context use is estimated from characters and the gauge marks it with `~`.
 - **Step 1, instant:** in requests, these are replaced by a one-line stub, and no model call is needed:
     - tool results from before your latest message ("Earlier result of read_file(...) removed to save context: 412 lines ... call the tool again if you still need it");
     - a result of a read-only built-in tool (`read_file`, `grep`, `list_directory`, ...) whose same call, with the same arguments, was made again later, also within the current task ("... the same call was made again later, its newer result follows below"). MCP tools are not included;
@@ -606,14 +606,18 @@ Each run gets its own folder (under `%TEMP%\llamac-eval` unless `--out` is given
 
 Only parameters you set in the client are included in the request. When tools are enabled, the request also carries the `tools` array, and tool results are sent back as `tool` messages.
 
-With **Server type** set to **OpenAI-compatible API**, the URL is the API base including its version path, and only two endpoints are used:
+With **Provider** set to **OpenAI-compatible API**, the URL is the API base including its version path, and only two endpoints are used:
 
 | Endpoint                      | Purpose                                                                                                                  |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `POST <URL>/chat/completions` | Streaming chat (`stream: true`, `stream_options: {"include_usage": true}`), the compression summary and `summarize_file` |
 | `GET <URL>/models`            | The model list (optional: a model typed in Settings is used when it fails)                                               |
 
-Token counts come from the `usage` chunk at the end of the stream, instead of llama-server's per-token timings.
+**Ollama** (Provider **Ollama**, checked with 0.40.6): the URL is the server address (`http://127.0.0.1:11434`; a `/v1` typed at the end is removed), no key. Requests go to `/v1/chat/completions` and `/v1/models` with the OpenAI-style fields, plus `max_tokens` (Ollama ignores `max_completion_tokens`). The context size comes from `/api/ps` (the size the running model was loaded with), else from `num_ctx` in the model's parameters (`/api/show`, which also tells whether it understands images). When neither is known, a send first loads the model (`/api/generate` with no prompt) and reads `/api/ps` again; picking another model in the list asks again. Like llama.cpp, the server is checked before a send when the last check is older than 15 seconds. Stats take the totals and the cached part from the `usage` chunk (Ollama's `timings.prompt_n` is the whole prompt) and the speeds from `timings`.
+
+**Silent drops.** Ollama, and possibly other servers, fit a long chat into the context by leaving out older messages without an error. LlamaC compares what the server reports with what it sent: when the request grew by at least 300 tokens but the reported prompt grew by less than 40% of that, or (after 3 calibrated replies) the server read less than 75% of the expected tokens, the status line says so, that reply does not calibrate the characters per token, the reported size plus the reply is learned as the model's context size (`ctxlim`, only ever lowered by this), and the chat is compressed.
+
+Token counts come from the `usage` chunk at the end of the stream, instead of llama-server's per-token timings. Speed is the generated tokens divided by the time since the first streamed token. While the reply streams, and at the end when an API sends no `usage` chunk, the status line shows an estimate marked with `~`: streamed characters divided by the calibrated characters per token, updated about once a second. The estimate is shown only; compression and calibration use reported counts alone. The gauge measures against the context size described under [Context compression](#context-compression).
 
 ## Security notes
 
@@ -629,7 +633,7 @@ Token counts come from the `usage` chunk at the end of the stream, instead of ll
 - File checkpoints (`data\checkpoints\`) keep earlier versions of changed files. Delete a chat to remove its checkpoints.
 - With a **knowledge folder**, passages of its documents are sent to the server with your messages and saved in the chat files, and their extracted text is cached in `data\kb\`. Choose a folder whose contents may go to that server.
 - The update check contacts `api.github.com` at every start unless **Check for updates at start** is off. An update is checked against the SHA-256 that GitHub lists for the file, over HTTPS; the exe is not code-signed, so this trusts GitHub and the repository owner.
-- With **Server type** set to a cloud API, everything in a chat leaves your computer: messages, attachments, knowledge passages, file contents read by tools, tool results and screenshots. The API key is stored encrypted with Windows DPAPI for your account, but it is shown in plain text in the Settings dialog.
+- With **Provider** set to a cloud API, everything in a chat leaves your computer: messages, attachments, knowledge passages, file contents read by tools, tool results and screenshots. The API key is stored encrypted with Windows DPAPI for your account, but it is shown in plain text in the Settings dialog.
 
 ## Limitations
 

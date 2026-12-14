@@ -83,9 +83,13 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 3. Run `llamac.exe`, open **Settings** (the cog at the top right), and enter the server address, for example `http://127.0.0.1:8080`.
 4. Pick the model in the list at the top of the window, and start chatting.
 
+## Using Ollama
+
+In **Settings > Connection**, set **Provider** to **Ollama** and **Server URL** to Ollama's address (`http://127.0.0.1:11434` by default; no API key). LlamaC lists the models Ollama has, and asks Ollama for each model's context size. If the model isn't loaded yet and has no size set, the first message waits while Ollama loads it. The features that need llama.cpp are off, as with a cloud API.
+
 ## Using a cloud API
 
-In **Settings > Connection**, set **Server type** to **OpenAI-compatible API**. Then enter the provider's address and your API key:
+In **Settings > Connection**, set **Provider** to **OpenAI-compatible API**. Then enter the provider's address and your API key:
 
 | Provider                          | Server URL                                                |
 | --------------------------------- | --------------------------------------------------------- |
@@ -95,11 +99,12 @@ In **Settings > Connection**, set **Server type** to **OpenAI-compatible API**. 
 | OpenRouter                        | `https://openrouter.ai/api/v1`                            |
 | vLLM, LM Studio and other servers | the server's address ending in `/v1`                      |
 
-- **Your llama-server address is kept.** Switch **Server type** back to return to it.
+- **Your llama.cpp and Ollama addresses are kept.** Switch **Provider** back to return to them.
 - **API keys are saved per address**, encrypted for your Windows account. A key is only ever sent to the address you entered it for.
 - **Pick the model** in the list at the top of the window. LlamaC never switches a paid API to another model by itself.
-- **Set Context limit** (Settings > Context & compression). Cloud APIs don't report their context size, and without it LlamaC can't keep long chats inside the limit.
-- **Some features need llama-server** and are off with a cloud API: token shading, the KV cache per chat, the template viewer, turning thinking off, and the extra sampling settings.
+- **Long chats are compressed at about 400k tokens.** Cloud APIs don't report their context size, so LlamaC assumes a large one. If a model's limit is smaller, the first message that doesn't fit is compressed and sent again by itself, and LlamaC remembers that model's size. To compress earlier, or to save costs, set **Context limit** (Settings > Context & compression).
+- **If the server silently leaves out older messages** (some do, instead of reporting an error), LlamaC notices, says so in the status line, remembers a smaller size for that model and compresses the chat from then on.
+- **Some features need llama.cpp** and are off with a cloud API or Ollama: token shading, the KV cache per chat, the template viewer, turning thinking off, and the extra sampling settings (Top K, Min P, Repeat penalty, DRY, Thinking budget). Settings greys these out for the provider you pick.
 - **Claude:** leave **Temperature** and **Top P** empty, since current Claude models reject most values. Claude's thinking is not shown through this connection.
 - **A parameter error from the provider:** clear that sampling field. Providers differ in what each model accepts.
 
@@ -283,7 +288,7 @@ LlamaC checks GitHub for a new release when it starts (you can turn this off in 
 
 - **"Server not reachable":** LlamaC keeps trying again by itself (after 3, 6, 12, 24 s, then every 30 s) and connects as soon as the server answers. A message you send meanwhile stays in the input box. If the server was restarted with another model or context size, LlamaC notices before your next message and uses the new values.
 - **The model never uses tools:** start llama-server with `--jinja`, and use a model that supports tool calling.
-- **Long chats are not compressed with a cloud API:** set **Context limit** in Settings > Context & compression.
+- **A cloud API says the prompt is too long:** LlamaC compresses the chat and sends it once more by itself. If the error comes back, set a lower **Context limit** in Settings > Context & compression.
 - **A cloud API rejects a parameter:** clear that sampling field in Settings.
 - **File tools fail with "Win32 error 5"** and the message shows `integrity=0x1000`: the folder has a "Low" security label, which some sandboxing tools leave behind. From an administrator prompt, run `icacls "<folder>" /setintegritylevel "(OI)(CI)M" /T /C`.
 

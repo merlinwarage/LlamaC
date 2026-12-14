@@ -80,7 +80,7 @@ static void act_template(void)
         return;
     if (cfg_compat(&G))
     { /* /apply-template and /props are llama-server's */
-        set_status("Template: only available with llama-server (Settings > Server type)");
+        set_status("Template: only available with llama.cpp (Settings > Provider)");
         return;
     }
     char *body = build_template_body(cur, &G), *resp = http_req(L"POST", "/apply-template", body);

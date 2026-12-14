@@ -577,14 +577,40 @@ static int ctx_trigger(int lim)
         r = lim / 2;
     return lim - r;
 }
+static int g_est_rough; /* est_tokens: 1 = its last answer was a character estimate, not a measurement */
+/* characters of what a request for c's path sends (messages, attachments, system prompt) / chars per token: the
+   OpenAI-compatible fallback when the API reported no usage for this path. Leaves out the tools array and the
+   system additions (root folder note, AGENTS.md, memory digest), so it reads a little low. */
+static int est_rough(Conv *c)
+{
+    int *p, n = conv_path(c, &p);
+    size_t ch = strlen(G.sys);
+    for (int i = 0; i < n; i++)
+    {
+        Node *m = &c->n[p[i]];
+        if (m->role == ROLE_SYS && i == 0)
+            ch += strlen(m->content) + (m->reasoning ? strlen(m->reasoning) : 0); /* summary / Loop note + its prompt */
+        else
+            ch += strlen(m->content);
+        if (m->tcalls)
+            ch += strlen(m->tcalls);
+        for (int a = 0; a < m->na; a++)
+            ch += m->att[a].kind == ATT_TEXT ? strlen(m->att[a].data) : 3000;
+    }
+    free(p);
+    g_est_rough = 1;
+    return (int)(ch / g_cpt);
+}
 /* tokens the next request will use: measured part + ~3 chars/token for what was added since
-   (tool results, a new user message). -1 = no usable measurement for this path. */
+   (tool results, a new user message). -1 = no usable measurement for this path (OpenAI-compatible APIs: the
+   character estimate instead, so compression still has a number when the API sends no usage). */
 static int est_tokens(Conv *c)
 {
     int *p, n, at = -1;
     size_t ch = 0;
+    g_est_rough = 0;
     if (c != g_meas_conv || g_meas_node < 0 || g_last_prompt_n <= 0)
-        return -1;
+        return c && cfg_compat(&G) ? est_rough(c) : -1;
     n = conv_path(c, &p);
     for (int i = 0; i < n; i++)
         if (p[i] == g_meas_node)
@@ -599,9 +625,90 @@ static int est_tokens(Conv *c)
             ch += m->att[a].kind == ATT_TEXT ? strlen(m->att[a].data) : 3000; /* image/audio: rough */
     }
     free(p);
-    return at < 0 ? -1 : g_last_prompt_n + g_last_pred_n + (int)(ch / g_cpt);
+    if (at < 0)
+        return cfg_compat(&G) ? est_rough(c) : -1;
+    return g_last_prompt_n + g_last_pred_n + (int)(ch / g_cpt);
 }
-static int ctx_lim(void) { return G.ctx_limit > 0 ? G.ctx_limit : g_nctx; }
+/* the context size compression and fitting work with: the Context limit setting, else the server's n_ctx; an
+   OpenAI-compatible API reports none, so API_CTX_DEFAULT (compresses at ~400k) or the smaller size its "too long"
+   error taught for this model (modelstats.h ms_ctx_learn) */
+static int ctx_lim(void)
+{
+    int l;
+    if (G.ctx_limit > 0)
+        return G.ctx_limit;
+    if (!cfg_compat(&G))
+        return g_nctx;
+    if (cfg_ollama(&G) && g_nctx > 0)
+        return g_nctx; /* what Ollama loaded the model with (/api/ps) or its Modelfile's num_ctx (http.h) */
+    l = ms_ctxlim();
+    if (cfg_ollama(&G))
+        return l > 0 ? l : OLLAMA_CTX_FALLBACK; /* size not read (yet): what its errors / drops taught, else small */
+    return l > 0 && l < API_CTX_DEFAULT ? l : API_CTX_DEFAULT;
+}
+/* an OpenAI-compatible API refused the prompt as too long (main_window kind 3): kind 4 compresses and sends once
+   more (g_ovf_retry: only once per send; a second refusal is shown as the error) */
+static int g_ovf_pending, g_ovf_retry, g_ovf_lim;
+
+/* ---------- silent drops ----------
+   Some servers fit a too-long chat into their context by leaving out older messages WITHOUT an error (measured with
+   Ollama 0.40.6: the prompt stayed at 6575 tokens while each message added ~1.6k). The reply then misses earlier
+   context and compression never starts, because the reported size looks fine. Two signs, OpenAI-style servers only
+   (llama-server answers a too-long prompt with an error):
+   (A) the same chat's request grew by >= 2000 characters (>= 300 tokens by chars per token), but the reported
+       prompt grew by less than 40% of that;
+   (B) the model's characters per token are calibrated (>= 3 replies) and the server read < 75% of the tokens the
+       request should have (and >= 1000 fewer).
+   Then: no calibration from this reply, the smaller size is learned for the model (ms_ctx_learn, a guess: only
+   lowers), the measurement becomes the estimated real size (so the post-reply check compresses), Ollama re-reads
+   its context size, and the status says so. */
+static char g_sd_id[40];  /* chat of the last measured request */
+static int g_sd_pn;       /* its reported prompt tokens */
+static size_t g_sd_chars; /* its request characters */
+static int g_sd_expect;   /* drop_check: the tokens the request should have had */
+static char g_sd_note[400];
+static int drop_check(Conv *c)
+{
+    int pn = g_last_prompt_n, hit = 0, same;
+    size_t ch = g_job_chars; /* 0 with images / audio: not comparable */
+    if (!cfg_compat(&G) || !c || pn <= 0 || !ch)
+        return 0;
+    same = !strcmp(g_sd_id, c->id);
+    g_sd_expect = (int)(ch / g_cpt);
+    if (same && ch >= g_sd_chars + 2000)
+    { /* the request grew: the reported prompt must grow with it. A new message gets in while older ones are left out,
+         so the count still rises a little (measured: +40 tokens for a ~1650-token message); 40% leaves room for an
+         uncalibrated chars-per-token value that is off by 2x */
+        int grow = (int)((ch - g_sd_chars) / g_cpt);
+        if (grow >= 300 && pn - g_sd_pn < grow * 2 / 5)
+            hit = 1;
+    }
+    if (!hit && ms_ncal() >= 3 && pn < g_sd_expect * 3 / 4 && g_sd_expect - pn >= 1000)
+        hit = 2;
+    snprintf(g_sd_id, sizeof g_sd_id, "%s", c->id);
+    g_sd_pn = pn;
+    g_sd_chars = ch;
+    return hit;
+}
+static void drop_apply(int how)
+{
+    int read = g_last_prompt_n, lim = read + g_last_pred_n;
+    (void)how;
+    ms_ctx_learn(lim, 0);
+    if (g_sd_expect > read)
+        g_last_prompt_n = g_sd_expect; /* the real size: est_tokens, the gauge and the post-reply check use it */
+    g_sd_pn = g_last_prompt_n;    /* the next request is compared with the real size, not the cut one */
+    if (cfg_ollama(&G))
+    {
+        g_nctx = 0; /* its size was wrong or unknown: read again (the next send loads the model if needed) */
+        srv_check();
+    }
+    snprintf(g_sd_note, sizeof g_sd_note,
+             "The server seems to have left out older messages: it read %d tokens of a ~%d-token chat, so this reply may "
+             "have missed earlier context. LlamaC now works with ~%d tokens for this model and compresses earlier "
+             "(Settings > Context limit sets the size exactly).",
+             read, g_sd_expect, ctx_lim());
+}
 /* prefill: the answer starts with this text and the model continues it (llama-server assistant prefill) */
 static void start_gen_px(int parent, int cont, const char *prefill)
 {
@@ -662,6 +769,7 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     gl[0] = strlen(cur->n[a].content); /* streamed text is appended after the prefill */
     gc[0] = gl[0] + 1;
     j->compat = cfg_compat(&G);
+    j->cpt = g_cpt; /* the worker's speed estimate when an API sends no usage */
     if (G.kvslot && !j->compat && strcmp(g_slot_conv, cur->id))
     { /* slot 0 holds another chat's cache: save it under that chat, load this chat's if it was ever saved */
         snprintf(j->save_id, sizeof j->save_id, "%s", g_slot_conv);
@@ -825,14 +933,15 @@ static void do_send(void)
         free(txt);
         return;
     }
-    if (!g_send_mid && !g_send_nocheck && srv_check_due(SRV_SEND_MS))
-    { /* llama-server may have been restarted with another model or context size: read /props first */
+    if (!g_send_mid && !g_send_nocheck && srv_send_due())
+    { /* llama-server may have been restarted with another model or context size: read /props first (Ollama: its
+         context size, loading the model when it is not known yet) */
         free(txt);
         g_srv_wait = 1;
         g_srv_wait_conv = cur;
         set_busy(1);
-        set_status("Checking the server ...");
-        srv_check();
+        set_status(cfg_ollama(&G) && g_nctx <= 0 ? "Loading the model in Ollama ..." : "Checking the server ...");
+        srv_check_send();
         return;
     }
     int u = node_add(cur, cur->leaf, ROLE_USER);
