@@ -188,7 +188,8 @@ static int toolset_allows(int set, const Tool *t) /* the tool set alone, ignorin
 {
     static const char *const chat[] = {"get_datetime", "read_guide", "use_skill", "ask_user", NULL};
     static const char *const coding[] = {"list_directory", "read_file", "grep", "glob", "find_symbol", "edit_file", "multi_edit", "write_file",
-                                         "run_command", "update_plan", "ask_user", "research", "read_guide", "use_skill", NULL};
+                                         "copy_lines", "compare_lines", "run_command", "update_plan", "ask_user", "research", "read_guide",
+                                         "use_skill", NULL};
     static const char *const research[] = {"list_directory", "read_file", "search_files", "grep", "glob", "find_symbol", "summarize_file",
                                            "research", "get_datetime", "read_guide", "use_skill", "ask_user", "update_plan", NULL};
     static const char *const writing[] = {"list_directory", "read_file", "search_files", "glob", "summarize_file", "write_file", "edit_file",
@@ -201,8 +202,6 @@ static int toolset_allows(int set, const Tool *t) /* the tool set alone, ignorin
     if (!strcmp(n, "mcp_tools") || !strcmp(n, "mcp_call")) /* MCP servers loaded on demand: in every set, like MCP tools */
         return 1;
     if (G.loop && (!strcmp(n, "update_plan") || !strcmp(n, "save_note") || !strcmp(n, "read_note"))) /* LlamaC Loop: checklist + notes */
-        return 1;
-    if (G.loop && set == 3 && (!strcmp(n, "copy_lines") || !strcmp(n, "compare_lines"))) /* the loop's long file tasks */
         return 1;
     switch (set)
     {
@@ -640,6 +639,15 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
                        "Nothing was run. Put it on one line (python -c \"import x; print(x.y)\", cmd1 && cmd2), "
                        "or save longer code to a file and run the file (python check.py).");
     }
+    if (t.kind == 0 && !strcmp(t.rname, "run_command") && a)
+    { /* Windows only: a bash / Linux command is refused before the approval (tools_core.h tc_cmd_bash) */
+        char err[1200];
+        if (tc_cmd_bash(j_str(j_get(a, "command")), err, sizeof err))
+        {
+            j_free(a);
+            return xstrdup(err);
+        }
+    }
     {
         int ok;
         DWORD t0 = GetTickCount();
@@ -689,9 +697,17 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
     else if (t.kind == 0)
     {
         void *snap = sub ? NULL : fs_snap(t.rname, a); /* a file change: the diff view shows what it did */
+        char note[480];
         res = fs_call(t.rname, a);
         free(t_tool_diff);
         t_tool_diff = fs_snap_diff(snap, res);
+        if (res && a && tc_slash_note(a, note, sizeof note))
+        { /* "/tmp/x" went to <root>\tmp\x: say so (tools_core.h tc_slash_note) */
+            SB s = {0};
+            sb_printf(&s, "%s\n%s", res, note);
+            free(res);
+            res = s.p;
+        }
     }
     else
         res = mcp_call_tool(t.srv, t.rname, a);

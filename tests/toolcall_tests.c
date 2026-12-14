@@ -365,9 +365,54 @@ static void t_cmd_multiline(void)
     CHECK(tc_cmd_multiline("python -c \"\nimport os\nprint(os.getcwd())\""));
     CHECK(tc_cmd_multiline("cd src\r\nbuild.bat"));
 }
+static void t_cmd_unix(void)
+{ /* bash / Linux commands are refused; cmd.exe and PowerShell commands are not */
+    char b[1200];
+    CHECK(!tc_cmd_bash("dir /b && type a.txt 2>&1", b, sizeof b) && !b[0]);
+    CHECK(!tc_cmd_bash("python -m unittest discover -s tests 2>&1 | findstr FAIL", b, sizeof b));
+    CHECK(!tc_cmd_bash("cd /d src && build.bat", b, sizeof b));
+    CHECK(!tc_cmd_bash("git rm old.c && git status", b, sizeof b));
+    CHECK(!tc_cmd_bash("powershell -NoProfile -Command \"Remove-Item x; ls\"", b, sizeof b));
+    CHECK(!tc_cmd_bash("python -c \"import os; print(os.listdir('.'))\"", b, sizeof b));
+    CHECK(!tc_cmd_bash("curl -s http://host/tmp/x", b, sizeof b));
+    CHECK(!tc_cmd_bash("find \"TODO\" src\\a.c", b, sizeof b));
+    CHECK(!tc_cmd_bash(NULL, b, sizeof b));
+    CHECK(tc_cmd_bash("rm -rf tmp && ls", b, sizeof b) && strstr(b, "rm -> del <file> / rmdir /s /q <folder>; ls -> dir"));
+    CHECK(!strncmp(b, "Error: run_command runs Windows cmd.exe, not bash: Linux commands are refused. Nothing was run. Replace rm", 105));
+    CHECK(tc_cmd_bash("git status --short 2>&1 | head -20", b, sizeof b) && strstr(b, "head -> findstr /n"));
+    CHECK(tc_cmd_bash("python a.py ship TAPE 5; echo done", b, sizeof b) && strstr(b, "cmd1 && cmd2") && !strstr(b, "Replace;"));
+    CHECK(tc_cmd_bash("mkdir -p a/b && cd a", b, sizeof b) && strstr(b, "mkdir -p -> mkdir"));
+    CHECK(tc_cmd_bash("python cli.py --file /tmp/demo.csv list", b, sizeof b) && strstr(b, "/tmp -> a folder"));
+    CHECK(tc_cmd_bash("python x.py && echo \"exit: $?\"", b, sizeof b) && strstr(b, "%ERRORLEVEL%"));
+    CHECK(tc_cmd_bash("del x 2>/dev/null", b, sizeof b) && strstr(b, "/dev/null -> nul"));
+    CHECK(tc_cmd_bash("(cat a.txt)", b, sizeof b) && strstr(b, "cat -> type"));
+    CHECK(tc_cmd_bash("find . -name \"*.py\"", b, sizeof b) && strstr(b, "dir /s /b"));
+    CHECK(tc_cmd_bash("bash -c \"make test\"", b, sizeof b) && strstr(b, "bash -> cmd.exe or PowerShell"));
+}
+static void t_slash_note(void)
+{ /* "/tmp/x" for a file tool means <root>\tmp\x */
+    char b[480];
+    J *a = json_parse("{\"path\":\"/tmp/circ/a.py\",\"content\":\"x\"}");
+    CHECK(tc_slash_note(a, b, sizeof b) && strstr(b, "\"/tmp/circ/a.py\" is tmp/circ/a.py inside it"));
+    j_free(a);
+    a = json_parse("{\"from\":\"src/a.c\",\"to\":[\"src/b.c\",\"/out/c.c\"]}");
+    CHECK(tc_slash_note(a, b, sizeof b) && strstr(b, "out/c.c inside"));
+    j_free(a);
+    a = json_parse("{\"path\":\"src/a.c\",\"pattern\":\"/x/\"}");
+    CHECK(!tc_slash_note(a, b, sizeof b) && !b[0]);
+    j_free(a);
+    a = json_parse("{\"path\":\"/\"}");
+    CHECK(!tc_slash_note(a, b, sizeof b));
+    j_free(a);
+    a = json_parse("{\"path\":\"//server/share\"}");
+    CHECK(!tc_slash_note(a, b, sizeof b));
+    j_free(a);
+}
 int main(void)
 {
     t_cmd_multiline();
+    t_cmd_unix();
+    t_slash_note();
     t_lazy_plan();
     t_schema();
     t_json_err();

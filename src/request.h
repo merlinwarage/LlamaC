@@ -369,6 +369,134 @@ static int g_keep_caps; /* /props chat_template_caps.supports_preserve_reasoning
 static int g_ptc_caps; /* /props chat_template_caps.supports_parallel_tool_calls: parallel_tool_calls may be sent */
 static char g_effort_levels[128];
 #define EFFORT_STD "|low|medium|high|"
+/* ---- effort levels when /props lists none (Bonsai: supports_reasoning_effort but no reasoning_effort_levels; the
+   built-in low|medium|high then offered "high", which its template rejects, and not its default "xhigh") ---- */
+static int effort_rank(const char *w, size_t n)
+{ /* menu order: weakest first; unknown words last, in the order found */
+    static const char *const R[] = {"minimal", "low", "medium", "high", "xhigh", "max", NULL};
+    for (int i = 0; R[i]; i++)
+        if (strlen(R[i]) == n && !strncmp(w, R[i], n))
+            return i;
+    return 100;
+}
+/* adds word w[0..n) to the "|a|b|" list out (no duplicates, no off / none / default, kept in effort_rank order) */
+static void effort_list_add(char *out, size_t cap, const char *w, size_t n)
+{
+    char k[24], *p, tmp[128];
+    int r;
+    if (!n || n > 12 || (n == 3 && !strncmp(w, "off", 3)) || (n == 4 && !strncmp(w, "none", 4)) || (n == 7 && !strncmp(w, "default", 7)) ||
+        (n == 3 && !strncmp(w, "and", 3)) || (n == 2 && !strncmp(w, "or", 2)))
+        return;
+    snprintf(k, sizeof k, "|%.*s|", (int)n, w);
+    if (strstr(out, k))
+        return;
+    r = effort_rank(w, n);
+    for (p = out[0] ? out + 1 : out; *p;)
+    { /* insert before the first entry ranked higher */
+        char *e = strchr(p, '|');
+        if (!e || effort_rank(p, (size_t)(e - p)) > r)
+            break;
+        p = e + 1;
+    }
+    if (!out[0])
+    {
+        if (strlen(k) < cap)
+            strcpy(out, k);
+        return;
+    }
+    if (strlen(out) + n + 1 >= cap || strlen(out) + n + 1 >= sizeof tmp)
+        return;
+    snprintf(tmp, sizeof tmp, "%.*s%.*s|%s", (int)(p - out), out, (int)n, w, p);
+    strcpy(out, tmp);
+}
+static size_t effort_word(const char *s)
+{
+    size_t n = 0;
+    while ((s[n] >= 'a' && s[n] <= 'z') || s[n] == '_' || (n && s[n] >= '0' && s[n] <= '9'))
+        n++;
+    return n;
+}
+/* the levels a Jinja chat template compares reasoning_effort with: "reasoning_effort|default('xhigh')",
+   "x_reasoning_effort == 'low'", "... reasoning_effort not in ('xhigh', 'medium', 'low')". Into out as "|a|b|";
+   returns how many (0: none found, the caller keeps its fallback) */
+static int effort_levels_from_template(const char *t, char *out, size_t cap)
+{
+    int k = 0;
+    out[0] = 0;
+    for (const char *p = t; p && (p = strstr(p, "reasoning_effort")) != NULL;)
+    {
+        const char *s = p + 16;
+        p = s;
+        while ((*s >= 'a' && *s <= 'z') || *s == '_')
+            s++; /* reasoning_effort_x */
+        while (*s == ' ')
+            s++;
+        if (!strncmp(s, "|default(", 9))
+            s += 9;
+        else if ((s[0] == '=' || s[0] == '!') && s[1] == '=')
+            s += 2;
+        else if (!strncmp(s, "in ", 3) || !strncmp(s, "not in ", 7))
+        {
+            s += s[0] == 'n' ? 7 : 3;
+            while (*s == ' ')
+                s++;
+            if (*s != '(' && *s != '[')
+                continue;
+            for (s++; *s && *s != ')' && *s != ']' && *s != '%' && *s != '\n'; s++)
+                if ((*s == '\'' || *s == '"') && effort_word(s + 1) && s[1 + effort_word(s + 1)] == *s)
+                {
+                    effort_list_add(out, cap, s + 1, effort_word(s + 1));
+                    k++;
+                    s += effort_word(s + 1) + 1;
+                }
+            continue;
+        }
+        else
+            continue;
+        while (*s == ' ')
+            s++;
+        if ((*s == '\'' || *s == '"') && effort_word(s + 1) && s[1 + effort_word(s + 1)] == *s)
+        {
+            effort_list_add(out, cap, s + 1, effort_word(s + 1));
+            k++;
+        }
+    }
+    return out[0] ? k : 0;
+}
+/* a server error that names the accepted levels: "Unexpected reasoning effort high. Supported types are xhigh
+   (default), medium, and low." (llama-server, a template's raise_exception). Into out as "|a|b|"; 1 when it named
+   at least two */
+static int effort_levels_from_error(const char *msg, char *out, size_t cap)
+{
+    const char *s = NULL, *q;
+    int c = 0;
+    out[0] = 0;
+    if (!msg || (!strstr(msg, "reasoning effort") && !strstr(msg, "reasoning_effort") && !strstr(msg, "Reasoning effort")))
+        return 0;
+    for (q = msg; (q = strstr(q, "upported")) != NULL; q++)
+        s = q; /* the last one: the message may quote the template source before it */
+    if (!s || !(q = strstr(s, " are")) || q - s > 40 || (q[4] != ' ' && q[4] != ':'))
+        return 0; /* "Supported types are x", "Supported values are: 'x'" */
+    for (s = q + 4; *s && *s != '.' && *s != '\n'; s++)
+    { /* words that start here: "xhigh (default), medium, and low", 'low', "low" */
+        size_t L = effort_word(s);
+        if (L && !((s[-1] >= 'a' && s[-1] <= 'z') || s[-1] == '_'))
+        {
+            effort_list_add(out, cap, s, L);
+            s += L - 1;
+        }
+    }
+    for (const char *z = out; *z; z++)
+        c += *z == '|';
+    return c >= 3; /* "|a|b|": two levels or more */
+}
+/* levels a server error named, for one model (so a refresh of /props does not bring the wrong list back) */
+static char g_effort_learned[128], g_effort_lmodel[256];
+static void effort_learned_apply(const char *model)
+{
+    if (g_effort_caps && !g_effort_levels[0] && g_effort_learned[0] && model && !strcmp(model, g_effort_lmodel))
+        strcpy(g_effort_levels, g_effort_learned);
+}
 static void props_effort(J *props)
 {
     J *caps = j_get(props, "chat_template_caps"), *se = j_get(caps, "supports_reasoning_effort"), *lv = j_get(caps, "reasoning_effort_levels");
@@ -390,6 +518,8 @@ static void props_effort(J *props)
             if (L + strlen(v) + 3 < sizeof g_effort_levels)
                 snprintf(g_effort_levels + L, sizeof g_effort_levels - L, "%s%s|", L ? "" : "|", v);
         }
+    if (g_effort_caps && !g_effort_levels[0] && j_str(j_get(props, "chat_template")))
+        effort_levels_from_template(j_str(j_get(props, "chat_template")), g_effort_levels, sizeof g_effort_levels);
 }
 static void effort_reset(void) /* OpenAI-compatible mode or no /props */
 {

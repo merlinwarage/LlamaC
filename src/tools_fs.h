@@ -651,12 +651,59 @@ static void fs_diag(const wchar_t *p, SB *o)
     free(u8);
     sb_puts(o, b);
 }
+static char *fs_crlf(const char *s)
+{
+    SB o = {0};
+    for (; *s; s++)
+    {
+        if (*s == '\n' && (o.n == 0 || o.p[o.n - 1] != '\r'))
+            sb_putc(&o, '\r');
+        sb_putc(&o, *s);
+    }
+    return o.p ? o.p : xstrdup("");
+}
+/* the line breaks of the start of file p: 1 CRLF, 0 LF, -1 none seen (missing, empty, one line) */
+static int fs_eol_style(const wchar_t *p)
+{
+    char b[65536];
+    DWORD got = 0;
+    int crlf = 0, lf = 0;
+    HANDLE f = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return -1;
+    if (!ReadFile(f, b, sizeof b, &got, NULL))
+        got = 0;
+    CloseHandle(f);
+    for (DWORD i = 0; i < got; i++)
+        if (b[i] == '\n')
+            (i && b[i - 1] == '\r') ? crlf++ : lf++;
+    return crlf + lf == 0 ? -1 : crlf > lf;
+}
+/* s with every line break as "\r\n" (crlf) or "\n"; NULL when s already has only that kind */
+static char *fs_eol_to(const char *s, int crlf)
+{
+    SB o = {0};
+    int change = 0;
+    for (const char *q = s; *q && !change; q++)
+        if (*q == '\n')
+            change = crlf ? (q == s || q[-1] != '\r') : (q > s && q[-1] == '\r');
+    if (!change)
+        return NULL;
+    if (crlf)
+        return fs_crlf(s);
+    for (; *s; s++)
+        if (!(*s == '\r' && s[1] == '\n'))
+            sb_putc(&o, *s);
+    return o.p ? o.p : xstrdup("");
+}
+
 static char *fs_write(J *a)
 {
     const char *path = j_str(j_get(a, "path")), *content = j_str(j_get(a, "content"));
     wchar_t p[MAX_PATH], d[MAX_PATH];
     const char *e;
-    int app = j_get(a, "append") && j_get(a, "append")->num != 0, ok;
+    int app = j_get(a, "append") && j_get(a, "append")->num != 0, ok, eol = -1;
+    char *conv = NULL;
     if (!path || !content)
         return fs_err("'path' and 'content' are required");
     if ((e = fs_resolve(path, p)) != NULL)
@@ -679,6 +726,8 @@ static char *fs_write(J *a)
         }
     }
     cp_record(p);
+    if (app && (eol = fs_eol_style(p)) >= 0 && (conv = fs_eol_to(content, eol)) != NULL)
+        content = conv; /* appended lines take the file's line breaks: a mixed file confuses edits and diffs (eval 2026-12-14) */
     if (app)
     {
         HANDLE f = CreateFileW(p, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -705,26 +754,17 @@ static char *fs_write(J *a)
         fs_diag(p, &m);
         r = fs_err(sbs(&m));
         free(m.p);
+        free(conv);
         return r;
     }
     {
         char *rel = fs_rel(p), msg[400];
-        snprintf(msg, sizeof msg, "%s %llu bytes to %.250s", app ? "Appended" : "Wrote", (unsigned long long)strlen(content), rel);
+        snprintf(msg, sizeof msg, "%s %llu bytes to %.250s%s", app ? "Appended" : "Wrote", (unsigned long long)strlen(content), rel,
+                 conv ? (eol ? " (line breaks written as CRLF, like the rest of the file)" : " (line breaks written as LF, like the rest of the file)") : "");
         free(rel);
+        free(conv);
         return xstrdup(msg);
     }
-}
-
-static char *fs_crlf(const char *s)
-{
-    SB o = {0};
-    for (; *s; s++)
-    {
-        if (*s == '\n' && (o.n == 0 || o.p[o.n - 1] != '\r'))
-            sb_putc(&o, '\r');
-        sb_putc(&o, *s);
-    }
-    return o.p ? o.p : xstrdup("");
 }
 
 static int fs_count(const char *h, const char *n)
@@ -2512,7 +2552,7 @@ static void fs_register(void)
              "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}", 0, 0, "delete_file", 0, 0);
     }
     if (G.shell)
-    tool_add("run_command", "Run a Windows shell command (cmd.exe) in a folder inside the root folder and return its exit code and output. Use it to build, run tests, run git, etc. The command can reach outside the root folder. Long output keeps its beginning and its end.",
+    tool_add("run_command", "Run a Windows shell command (cmd.exe) in a folder inside the root folder and return its exit code and output. Windows commands only: Linux / bash commands (rm, ls, cat, grep, head, sed, mkdir -p, ';' between commands, /tmp) are refused. Use it to build, run tests, run git, etc. The command can reach outside the root folder. Long output keeps its beginning and its end.",
              "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"One command line, e.g. cargo test or git status. No line breaks: cmd.exe runs the first line only.\"},\"cwd\":{\"type\":\"string\",\"description\":\"Start folder relative to the root folder. Default: the root.\"},\"timeout_seconds\":{\"type\":\"integer\",\"description\":\"Default 60, max 600. The process tree is killed on timeout.\"}},\"required\":[\"command\"]}", 0, 0, "run_command", 0, 0);
 }
 

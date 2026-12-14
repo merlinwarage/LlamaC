@@ -213,13 +213,28 @@ static void loop_plan_add(LoopState *st, char s, const char *text, size_t n)
     st->nplan++;
     st->have_plan = 1;
 }
+/* a tool path as the file tools resolve it, inside the root folder: "/tmp/x.py", "./tmp\\x.py" -> "tmp/x.py" (the record
+   showed "/tmp/..." where nothing was written, eval 2026-12-14). Malloc'd, one line. */
+static char *loop_path(const char *path)
+{
+    char *p, *q;
+    while (path[0] == '.' && (path[1] == '/' || path[1] == '\\'))
+        path += 2;
+    if (path[0] == '/' && path[1] && path[1] != '/')
+        path++; /* "/x" is read as root\x (a leading backslash is refused as outside the root instead) */
+    p = loop_line(path, strlen(path), 400);
+    for (q = p; *q; q++)
+        if (*q == '\\')
+            *q = '/';
+    return p;
+}
 static LoopFile *loop_file(LoopState *st, const char *path, unsigned op)
 {
     char *p;
     int i;
     if (!path || !*path)
         return NULL;
-    p = loop_line(path, strlen(path), 400);
+    p = loop_path(path);
     for (i = 0; i < st->nfiles; i++)
         if (!strcmp(st->files[i].path, p))
             break;
@@ -252,7 +267,7 @@ static void loop_copied(LoopFile *f, const char *from, int s, int e, int append)
     char *fr;
     if (!f || !from || !*from || s < 1 || e < s)
         return;
-    fr = loop_line(from, strlen(from), 300);
+    fr = loop_path(from);
     if (!append)
     {
         free(f->src);

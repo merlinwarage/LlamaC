@@ -91,7 +91,8 @@ def run_one(args, task, rep, overrides):
         with open(os.path.join(rdir, "data", "mcp.json"), "w", encoding="utf-8", newline="\n") as f:
             json.dump({"mcpServers": fill(task["mcp"])}, f, indent=2)
     with open(os.path.join(rdir, "prompt.txt"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(task["prompt"])
+        # "prompts": several user turns in one chat (evalrun.h sends each when the one before has finished)
+        f.write("\n=== next turn ===\n".join(task["prompts"]) if task.get("prompts") else task["prompt"])
     tmo = int(task.get("timeout", args.timeout))
     outp = os.path.join(rdir, "out.json")
     t0 = time.time()

@@ -453,7 +453,8 @@ static void models_apply(ModelsJob *j)
         int aud = mod && j_get(mod, "audio") && j_get(mod, "audio")->num != 0;
         const char *tp = j_str(j_get(r, "chat_template"));
         setstr(&g_tmpl, tp ? tp : "");
-        props_effort(r); /* g_effort_off, levels for the Think menu */
+        props_effort(r);              /* g_effort_off, levels for the Think menu (from the template when /props lists none) */
+        effort_learned_apply(G.model); /* or the levels an error of this model named */
         srv_parse(r, srvdef);
         snprintf(info + strlen(info), sizeof info - strlen(info), "  |  n_ctx %d%s%s", (int)nctx, vis ? "  |  vision" : "", aud ? "  |  audio" : "");
         snprintf(info + strlen(info), sizeof info - strlen(info), "  |  server defaults: temp %s, top_k %s, top_p %s, min_p %s, repeat %s",

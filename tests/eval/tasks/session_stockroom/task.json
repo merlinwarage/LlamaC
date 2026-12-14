@@ -1,0 +1,10 @@
+{
+  "prompts": [
+    "I just inherited this project. Give me a short overview: what the modules do and the main classes and functions. Then run the tests and tell me where we stand.",
+    "Behaviour change: ship() and adjust() quietly clamp the stock at 0 when you take out more than there is. That hides mistakes. Instead they should raise a new InsufficientStock error (a StockError, with sku, requested and available attributes) and leave the stock and the history unchanged. On the command line this should print a clear one-line error and exit with code 2, not 1. Update the existing tests that expect the old behaviour and add tests for the new one.",
+    "Next: a reorder report. For every item at or below its reorder level, suggest an order quantity: the item's reorder_qty rounded UP to a whole number of supplier packs (pack_size). Put the logic in reports.py and add a `reorder` command to the CLI that prints a table (SKU, name, qty, level, order qty, packs). With `--csv FILE` it writes the same columns to a CSV file instead of printing. Add tests, including the rounding.",
+    "inventory.py mixes the stock logic with the file storage. Move the CSV part (FIELDS, the parse/format helpers, load_csv, save_csv) into a new module stockroom/csvio.py without changing that code. Old imports like `from stockroom.inventory import load_csv` must keep working. Make sure the moved code is an exact copy of the original before you delete it from inventory.py, and that the tests still pass.",
+    "Finally add a CHANGELOG.md with today's date as the heading and a short list of what we changed in this session, then run the whole test suite one last time and give me a two-line summary."
+  ],
+  "timeout": 2400
+}

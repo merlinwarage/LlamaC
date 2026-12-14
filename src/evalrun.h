@@ -1,6 +1,7 @@
 /* evalrun.h - Developer test mode, only in builds with /DLLAMAC_TOOLTEST:
      llamac.exe --run <prompt.txt> <out.json> [seconds]
-   Sends the prompt as a user message in a new chat with the saved settings, with the window hidden, waits until the
+   Sends the prompt as a user message in a new chat (a line "=== next turn ===" splits it into turns: each is sent in
+   the same chat when the one before has finished) with the saved settings, with the window hidden, waits until the
    task is finished (no generation, no tool round, no compression a send waits for), writes what happened as JSON
    and exits. Meant for a COPY of the exe with its own data\ folder: tests/eval/run_eval.py makes one per run, writes
    the settings and checks the result. ask_user is answered "not available"; approvals need autoappr=1 in the
@@ -17,6 +18,11 @@ static int g_ev_tmo = 600, g_ev_state, g_ev_idle, g_ev_errs, g_ev_gens;
 static long long g_ev_ptok, g_ev_ctok, g_ev_gtok;
 static DWORD g_ev_t0, g_ev_tstop;
 static SB g_ev_errtxt;
+#define EV_TURNS 16
+#define EV_TURN_SEP "\n=== next turn ===\n"
+static char *g_ev_turn[EV_TURNS];
+static int g_ev_nturn, g_ev_cur;
+static DWORD g_ev_tturn[EV_TURNS]; /* when each turn was sent */
 
 /* wWinMain: 1 when the command line asks for a run (g_ev_on set), -1 when it does but the prompt is unreadable */
 static int ev_args(void)
@@ -31,6 +37,13 @@ static int ev_args(void)
         return -1;
     if (!strncmp(g_ev_prompt, "\xEF\xBB\xBF", 3))
         memmove(g_ev_prompt, g_ev_prompt + 3, strlen(g_ev_prompt + 3) + 1);
+    for (char *q = g_ev_prompt, *z; q && g_ev_nturn < EV_TURNS; q = z ? z + strlen(EV_TURN_SEP) : NULL)
+    {
+        z = strstr(q, EV_TURN_SEP);
+        if (z)
+            *z = 0;
+        g_ev_turn[g_ev_nturn++] = q;
+    }
     wcsncpy(g_ev_out, argv[3], MAX_PATH - 1);
     if (argc > 4 && _wtoi(argv[4]) > 0)
         g_ev_tmo = _wtoi(argv[4]);
@@ -93,10 +106,13 @@ static void ev_finish(const char *status)
     for (int ci = 0; ci < nconv; ci++)
     {
         Conv *c = convs[ci];
+        int turn = 0;
         for (int i = 0; i < c->cnt; i++)
         {
             Node *m = &c->n[i];
             J *arr;
+            if (turn_start(m))
+                turn++;
             if (m->role == ROLE_SYS && !m->loop && m->content && *m->content)
                 summaries++;
             if (m->role != ROLE_ASSIST || !m->tcalls || !*m->tcalls)
@@ -114,7 +130,7 @@ static void ev_finish(const char *status)
                 sb_puts(&o, first ? "\n{\"tool\":" : ",\n{\"tool\":");
                 first = 0;
                 sb_json(&o, nm ? nm : "");
-                sb_printf(&o, ",\"chat\":%d,\"args\":", ci);
+                sb_printf(&o, ",\"chat\":%d,\"turn\":%d,\"args\":", ci, turn);
                 ev_clip(&o, ar, 400);
                 sb_puts(&o, ",\"result\":");
                 ev_clip(&o, res ? res : "(no result)", 400);
@@ -124,6 +140,9 @@ static void ev_finish(const char *status)
             j_free(arr);
         }
     }
+    sb_puts(&o, "],\"turn_ms\":[");
+    for (int k = 0; k < g_ev_cur; k++)
+        sb_printf(&o, "%s%lu", k ? "," : "", (unsigned long)((k + 1 < g_ev_cur ? g_ev_tturn[k + 1] : GetTickCount()) - g_ev_tturn[k]));
     sb_printf(&o, "],\"tool_calls\":%d,\"tool_errors\":%d,\"chats\":%d,\"summaries\":%d", calls, terrs, nconv, summaries);
     ms_lock();
     {
@@ -173,11 +192,12 @@ static void ev_tick(void)
         wchar_t *w;
         if (G.tools_on && g_booting)
             return; /* MCP servers (the run's mcp.json) still starting: their tools belong in the first request */
-        w = w_from(g_ev_prompt);
+        w = w_from(g_ev_turn[0]);
         new_chat();
         SetWindowTextW(hInput, w);
         free(w);
-        g_ev_t0 = GetTickCount();
+        g_ev_t0 = g_ev_tturn[0] = GetTickCount();
+        g_ev_cur = 1;
         g_ev_state = 1;
         do_send();
         return;
@@ -194,7 +214,16 @@ static void ev_tick(void)
         }
         if (!busy && !g_wait_gen && !g_queue_text)
         {
-            if (++g_ev_idle >= 3) /* idle for 3 ticks: a tool round or a loop session would have started meanwhile */
+            if (++g_ev_idle >= 3 && g_ev_cur < g_ev_nturn)
+            { /* the next turn, in the same chat */
+                wchar_t *w = w_from(g_ev_turn[g_ev_cur]);
+                SetWindowTextW(hInput, w);
+                free(w);
+                g_ev_tturn[g_ev_cur++] = GetTickCount();
+                g_ev_idle = 0;
+                do_send();
+            }
+            else if (g_ev_idle >= 3) /* idle for 3 ticks: a tool round or a loop session would have started meanwhile */
                 ev_finish("done");
         }
         else

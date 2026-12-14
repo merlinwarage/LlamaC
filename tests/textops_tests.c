@@ -636,8 +636,19 @@ static void t_glob(void)
     CHECK(glob_match("SRC/A.C", "src/a.c") && glob_match("?.c", "a.c") && !glob_match("?.c", "ab.c"));
     CHECK(!glob_match("*a*a*a*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")); /* budget, no hang */
 }
+static void t_numbered(void)
+{ /* numbered lines of a CRLF text carry no \r */
+    SB o = {0};
+    tx_numbered(&o, "a\r\nb\r\nc", 7, 5);
+    CHECK(!strcmp(sbs(&o), "     5\ta\n     6\tb\n     7\tc"));
+    o.n = 0;
+    tx_numbered(&o, "x\n\r\n", 4, 1);
+    CHECK(!strcmp(sbs(&o), "     1\tx\n     2\t\n"));
+    free(o.p);
+}
 int main(void)
 {
+    t_numbered();
     t_fences();
     t_glob();
     t_clip_cmd();

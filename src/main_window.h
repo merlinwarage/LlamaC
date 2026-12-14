@@ -452,6 +452,30 @@ static void msg_error(const char *t)
         else
             g_ovf_pending = 1; /* no error line: MSG_DONE sends again */
     }
+    if (!cfg_compat(&G) && G.effort[0] && !G.nothink)
+    { /* the template rejected the effort level and named the ones it takes: offer those from now on */
+        char lv[128];
+        if (effort_levels_from_error(t, lv, sizeof lv))
+        {
+            size_t L = strlen(b);
+            strcpy(g_effort_learned, lv);
+            snprintf(g_effort_lmodel, sizeof g_effort_lmodel, "%s", G.model);
+            strcpy(g_effort_levels, lv);
+            g_effort_caps = 1;
+            think_btn_update();
+            {
+                SB sh = {0}; /* "|low|medium|xhigh|" -> "low, medium, xhigh" */
+                for (const char *z = lv + 1; *z; z++)
+                    if (*z != '|')
+                        sb_putc(&sh, *z);
+                    else if (z[1])
+                        sb_puts(&sh, ", ");
+                snprintf(b + L, sizeof b - L, "This model accepts reasoning effort %s only: the Think menu now offers those. "
+                                              "Pick one (or On) and send again.\n", sbs(&sh));
+                free(sh.p);
+            }
+        }
+    }
     if (cur == genConv && !g_ovf_pending)
     {
         ScrollKeep k;

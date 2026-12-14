@@ -1301,8 +1301,32 @@ static void t_ptc(Cfg *g0)
     conv_free(c);
 }
 
+static void t_effort_levels(void)
+{ /* levels from a template that /props does not list (Bonsai), and from the error a wrong level gets */
+    char o[128];
+    const char *bonsai =
+        "{%- set reasoning_instructions = '' %}\n{%- if enable_thinking is undefined or enable_thinking is true %}\n"
+        "    {%- set resolved_reasoning_effort = reasoning_effort|default('xhigh') %}\n"
+        "    {%- if resolved_reasoning_effort not in ('xhigh', 'medium', 'low') %}\n"
+        "        {{- raise_exception('Unexpected reasoning effort ' ~ reasoning_effort ~ '. Supported types are xhigh (default), medium, and low.') }}\n"
+        "    {%- endif %}\n    {%- if resolved_reasoning_effort == 'xhigh' %}\n"
+        "    {%- elif resolved_reasoning_effort == 'low' %}\n    {%- endif %}\n{%- endif %}\n";
+    CHECK(effort_levels_from_template(bonsai, o, sizeof o) > 0 && !strcmp(o, "|low|medium|xhigh|"));
+    CHECK(effort_levels_from_template("{% if reasoning_effort == \"high\" %}x{% elif reasoning_effort in [\"low\", \"off\"] %}", o, sizeof o) &&
+          !strcmp(o, "|low|high|"));
+    CHECK(!effort_levels_from_template("{% if message.role == 'assistant' %}{{ reasoning_effort }}{% endif %}", o, sizeof o) && !o[0]);
+    CHECK(effort_levels_from_error("\n------------\nWhile executing CallExpression at line 49, column 28 in source:\n...', 'low') %}\xe2\x86\xb5"
+                                   "        {{- raise_exception('Unexpected reasoning effort ' ~ reason...\n          ^\nError: Jinja Exception: "
+                                   "Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low.", o, sizeof o) &&
+          !strcmp(o, "|low|medium|xhigh|"));
+    CHECK(!effort_levels_from_error("Unexpected reasoning effort high.", o, sizeof o));
+    CHECK(!effort_levels_from_error("Supported types are a, b and c.", o, sizeof o)); /* not about reasoning effort */
+    CHECK(effort_levels_from_error("Invalid reasoning_effort 'x'. Supported values are: 'low', 'medium' or 'high'", o, sizeof o) &&
+          !strcmp(o, "|low|medium|high|"));
+}
 int main(int argc, char **argv)
 {
+    t_effort_levels();
     Cfg g;
     cfg_defaults(&g);
     g_out = argc > 1 ? argv[1] : NULL;

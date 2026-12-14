@@ -1225,5 +1225,137 @@ static int tc_cmd_multiline(const char *cmd)
             return 1;
     return 0;
 }
+/* 1 when s starts with the word w (ASCII case ignored), followed by an end, a blank or a separator */
+static int tc_word_at(const char *s, const char *w)
+{
+    size_t n = strlen(w);
+    for (size_t i = 0; i < n; i++)
+        if (tolower((unsigned char)s[i]) != w[i])
+            return 0;
+    return !s[n] || strchr(" \t\"'&|;()<>", s[n]) != NULL;
+}
+/* run_command: llamac is Windows only and runs cmd.exe, so a command written for bash / Linux is refused before it
+   runs (and before the approval). cmd.exe has no rm / sed / head, ';' does not chain commands (it reaches the program
+   as text: "ship TAPE 5; echo" ran "ship" with "5;"), and /tmp, $?, /dev/null mean nothing; Git for Windows puts some
+   of those tools on PATH on some machines, so a run could half work. Eval 2026-12-14: 6-12 of ~65 calls per session
+   were bash commands, although the tool description and the work rules both say cmd.exe. bash / sh / wsl calls are
+   refused too (Linux commands). 1 with the error text in buf; 0 for a cmd.exe or PowerShell command. */
+static int tc_cmd_bash(const char *cmd, char *buf, size_t cap)
+{
+    static const char *const U[] = {"rm", "sed", "head", "tail", "cat", "ls", "touch", "diff", "printf", "export", "which",
+                                    "cp", "mv", "chmod", "grep", "awk", "wc", "pwd", "xargs", "source", "bash", "sh", "wsl", NULL};
+    static const char *const W[] = {/* the Windows way for each word of U, same order */
+                                    "del <file> / rmdir /s /q <folder>", "findstr or python -c", "findstr /n or read_file",
+                                    "read_file with offset", "type", "dir", "type nul > <file>", "fc or compare_lines",
+                                    "echo or write_file", "set", "where", "copy", "move", "attrib", "findstr or the grep tool",
+                                    "python -c", "find /c /v \"\"", "cd", "a for loop or python", "call", "cmd.exe or PowerShell",
+                                    "cmd.exe or PowerShell", "cmd.exe or PowerShell"};
+    static const char *const PS[] = {"powershell", "pwsh", NULL}; /* Windows shells with their own syntax */
+    int found[4], nf = 0, semi = 0, mkp = 0, fnd = 0, seg = 1;
+    char q = 0;
+    SB o = {0};
+    if (!cmd || !cap)
+        return 0;
+    buf[0] = 0;
+    while (*cmd == ' ' || *cmd == '\t')
+        cmd++;
+    for (int i = 0; PS[i]; i++)
+        if (tc_word_at(cmd, PS[i]) || (!strncmp(cmd, PS[i], strlen(PS[i])) && !strncmp(cmd + strlen(PS[i]), ".exe", 4)))
+            return 0;
+    for (const char *s = cmd; *s; s++)
+    {
+        if (q)
+        {
+            if (*s == q)
+                q = 0;
+            continue;
+        }
+        if (seg)
+        { /* the first word of a command in the line */
+            while (*s == ' ' || *s == '\t' || *s == '(')
+                s++;
+            seg = 0;
+            for (int i = 0; U[i] && nf < 4; i++)
+                if (tc_word_at(s, U[i]))
+                {
+                    int dup = 0;
+                    for (int k = 0; k < nf; k++)
+                        dup |= found[k] == i;
+                    if (!dup)
+                        found[nf++] = i;
+                }
+            if (tc_word_at(s, "mkdir") && !strncmp(s + 5, " -p", 3))
+                mkp = 1;
+            if (tc_word_at(s, "find") && s[4] == ' ' && (s[5] == '.' || s[5] == '/' || s[5] == '-'))
+                fnd = 1; /* find . -name x (Windows find searches text: find "x" file) */
+            if (!*s)
+                break;
+        }
+        if (*s == '"' || *s == '\'')
+            q = *s;
+        else if (*s == ';')
+            semi = seg = 1;
+        else if (*s == '|' || (*s == '&' && s > cmd && s[-1] != '>' && s[-1] != '<'))
+        {
+            if (s[1] == *s)
+                s++;
+            seg = 1;
+        }
+    }
+    for (int k = 0; k < nf; k++)
+        sb_printf(&o, "; %s -> %s", U[found[k]], W[found[k]]);
+    if (mkp)
+        sb_puts(&o, "; mkdir -p -> mkdir (it creates the parent folders by itself)");
+    if (fnd)
+        sb_puts(&o, "; find . -name -> dir /s /b <pattern>, or the glob tool");
+    if (semi)
+        sb_puts(&o, "; cmd1; cmd2 -> cmd1 && cmd2 (';' does not separate commands in cmd.exe)");
+    {
+        const char *t = cmd;
+        int tmp = 0;
+        while (!tmp && (t = strstr(t, "/tmp")) != NULL)
+        { /* /tmp as a path start, not inside a URL or another path */
+            tmp = (t == cmd || strchr(" \t\"'=(", t[-1])) && (!t[4] || strchr("/\\ \t\"'", t[4]));
+            t += 4;
+        }
+        if (tmp)
+            sb_puts(&o, "; /tmp -> a folder inside the root folder (/tmp is \\tmp on the current drive here)");
+    }
+    if (strstr(cmd, "$?") || strstr(cmd, "$("))
+        sb_puts(&o, "; $? -> %ERRORLEVEL% ($(...) is not expanded)");
+    if (strstr(cmd, "/dev/null"))
+        sb_puts(&o, "; /dev/null -> nul");
+    if (!o.n)
+        return 0;
+    snprintf(buf, cap, "Error: run_command runs Windows cmd.exe, not bash: Linux commands are refused. Nothing was run. "
+                       "Replace%s. For more than one line use python -c \"...\", a script file, or powershell -NoProfile -Command \"...\"; "
+                       "read_file, grep, glob and compare_lines need no command.", o.p + 1); /* o.p starts with ";" */
+    free(o.p);
+    return 1;
+}
+/* a file tool path written as a Unix absolute path ("/tmp/x.py"): it is read inside the root folder (tmp\x.py),
+   which models did not expect (eval 2026-12-14: Python was then run as if the files were in /tmp). The note for
+   the first such path among "path", "from" and "to" (a list too) into buf; 0 when there is none. */
+static int tc_slash_note(J *a, char *buf, size_t cap)
+{
+    static const char *const K[] = {"path", "from", "to", NULL};
+    if (!cap)
+        return 0;
+    buf[0] = 0;
+    for (int i = 0; K[i]; i++)
+    {
+        J *v = j_get(a, K[i]);
+        for (J *e = v && v->t == J_ARR ? v->child : v; e; e = v->t == J_ARR ? e->next : NULL)
+        {
+            const char *p = e->t == J_STR ? e->str : NULL;
+            if (p && p[0] == '/' && p[1] && p[1] != '/')
+            {
+                snprintf(buf, cap, "Note: paths are relative to the root folder: \"%.200s\" is %.200s inside it, not a system folder.", p, p + 1);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
 
 #endif /* LLAMAC_TOOLS_CORE_H */

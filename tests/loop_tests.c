@@ -591,8 +591,20 @@ static void t_relink(void)
     conv_free(b);
     conv_free(c);
 }
+static void t_path(void)
+{ /* the record shows paths as the file tools resolve them */
+    const char *in[] = {"/tmp/circ/a.py", "./src\\a.c", "src/a.c", "//srv/x", "\\tmp\\x", "/", NULL};
+    const char *want[] = {"tmp/circ/a.py", "src/a.c", "src/a.c", "//srv/x", "/tmp/x", "/", NULL};
+    for (int i = 0; in[i]; i++)
+    {
+        char *p = loop_path(in[i]);
+        CHECK(!strcmp(p, want[i]));
+        free(p);
+    }
+}
 int main(void)
 {
+    t_path();
     t_scan();
     t_carry();
     t_limits();

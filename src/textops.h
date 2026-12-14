@@ -21,7 +21,7 @@ static void tx_numbered(SB *o, const char *s, size_t n, int first)
         while (j < n && s[j] != '\n')
             j++;
         sb_printf(o, "%6d\t", no++);
-        sb_add(o, s + i, j - i);
+        sb_add(o, s + i, j - i - (j > i && s[j - 1] == '\r')); /* CRLF files: no stray \r per line */
         if (j < n)
             sb_putc(o, '\n');
         i = j + 1;
