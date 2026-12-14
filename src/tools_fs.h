@@ -2110,7 +2110,9 @@ static char *fs_preview(const char *tool, J *a)
 /* copy_lines: lines start..end (1-based, inclusive) of one text file to the end of another (or over it), byte for byte.
    Splitting or moving code then costs a few tokens instead of retyping it (LlamaC Loop test: a 59 KB file had to be
    read and typed out again through a 16k context). A missing final line break is added, so later appends start on a
-   new line; a destination without one at its end gets one first. */
+   new line; a destination without one at its end gets one first. move = cut and paste: the lines are then removed from
+   the source (session eval: without it every run improvised the delete - a python script, or the whole block retyped
+   as old_text - and the longest thinking of the session went into planning it). */
 static void fs_line_at(SB *o, const unsigned char *b, size_t from, size_t to)
 { /* one line of b[from, to) for the result, trimmed, at most 100 bytes */
     while (from < to && (b[from] == ' ' || b[from] == '\t'))
@@ -2125,8 +2127,10 @@ static char *fs_copy(J *a)
 {
     const char *from = j_str(j_get(a, "from")), *to = j_str(j_get(a, "to")), *e;
     int s = (int)j_num(j_get(a, "start"), 0), en = (int)j_num(j_get(a, "end"), 0), total = 1, ln = 1, app, dlines = 0;
-    J *ap = j_get(a, "append");
+    J *ap = j_get(a, "append"), *mv = j_get(a, "move");
+    int move = mv && mv->num != 0, rest = 0, src_ok = 1;
     wchar_t ps[MAX_PATH], pd[MAX_PATH], dir[MAX_PATH];
+    SB left = {0};
     unsigned char *b, *db = NULL;
     size_t len, dlen = 0, i0 = 0, sp = (size_t)-1, ep, q;
     const char *nl;
@@ -2227,6 +2231,19 @@ static char *fs_copy(J *a)
         free(out.p);
         return fs_err(t);
     }
+    if (move)
+    { /* the source without the copied lines */
+        sb_add(&left, (const char *)b, sp);
+        sb_add(&left, (const char *)b + ep, len - ep);
+        if (!left.p)
+            left.p = xstrdup("");
+        for (q = i0; q < left.n; q++)
+            rest += left.p[q] == '\n';
+        if (left.n > i0 && left.p[left.n - 1] != '\n')
+            rest++;
+        cp_record(ps);
+        src_ok = write_atomic(ps, left.p, left.n) || write_file(ps, left.p, left.n);
+    }
     {
         char *rs = fs_rel(ps), *rd = fs_rel(pd);
         size_t l1 = sp;
@@ -2235,17 +2252,26 @@ static char *fs_copy(J *a)
         q = ep - 1;
         while (q > sp && b[q - 1] != '\n')
             q--;
-        sb_printf(&m, "Copied lines %d-%d of %s (%d lines, %llu bytes) to %s (%s; it now has %d lines).\nFirst line: ", s, en, rs,
-                  en - s + 1, (unsigned long long)(ep - sp), rd, app ? "appended" : "overwritten", dlines);
+        if (move && !src_ok)
+            sb_printf(&m, "Error: lines %d-%d were copied to %s, but %s could not be rewritten (Win32 error %lu): it still has them. "
+                          "Remove them from %s before going on.\n", s, en, rd, rs, (unsigned long)GetLastError(), rs);
+        sb_printf(&m, "%s lines %d-%d of %s (%d lines, %llu bytes) to %s (%s; it now has %d lines).\nFirst line: ", move && src_ok ? "Moved" : "Copied",
+                  s, en, rs, en - s + 1, (unsigned long long)(ep - sp), rd, app ? "appended" : "overwritten", dlines);
         fs_line_at(&m, b, sp, l1);
         sb_puts(&m, "\nLast line: ");
         fs_line_at(&m, b, q, ep);
+        if (move && src_ok)
+        { /* the seam left in the source: blank lines doubled or a lost line show here */
+            sb_printf(&m, "\nRemoved from %s, which now has %d lines (later lines moved up by %d). Around the place:\n", rs, rest, en - s + 1);
+            tx_snippet(&m, left.p + i0, s - 2, s + 1);
+        }
         free(rs);
         free(rd);
     }
     free(b);
     free(db);
     free(out.p);
+    free(left.p);
     return m.p;
 }
 
@@ -2507,12 +2533,14 @@ static void fs_register(void)
              "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"append\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"content\"]}", 0, 0, "write_file", 0, 0);
     tool_add("edit_file", "Replace an exact piece of text in an existing file. old_text must match exactly once (include enough surrounding lines to make it unique) unless replace_all is true. Returns the edited region so you can verify it.",
              "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_text\":{\"type\":\"string\"},\"new_text\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"old_text\",\"new_text\"]}", 0, 0, "edit_file", 0, 0);
-    tool_add("copy_lines", "Copy lines start..end (1-based, inclusive) of a text file into another file, byte for byte, without retyping them: "
-                           "for splitting a file or moving code exactly. Appends to the destination (created if missing) unless append is false. "
+    tool_add("copy_lines", "Copy or move lines start..end (1-based, inclusive) of a text file into another file, byte for byte, without retyping them: "
+                           "for splitting a file or moving code exactly. To move code, set move to true: the lines are removed from the source "
+                           "in the same call, exactly (no edit to delete them, no compare_lines check needed). Appends to the destination (created if missing) unless append is false. "
                            "The result shows the first and last copied line, so check the boundaries there; compare_lines "
                            "checks a finished copy or split in one call.",
              "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\",\"description\":\"Source file\"},\"start\":{\"type\":\"integer\"},\"end\":{\"type\":\"integer\"},"
-             "\"to\":{\"type\":\"string\",\"description\":\"Destination file\"},\"append\":{\"type\":\"boolean\",\"description\":\"Default true; false overwrites the destination\"}},"
+             "\"to\":{\"type\":\"string\",\"description\":\"Destination file\"},\"append\":{\"type\":\"boolean\",\"description\":\"Default true; false overwrites the destination\"},"
+             "\"move\":{\"type\":\"boolean\",\"description\":\"Default false; true deletes the lines from the source after copying\"}},"
              "\"required\":[\"from\",\"start\",\"end\",\"to\"]}",
              0, 0, "copy_lines", 0, 0);
     tool_add("create_directory", "Create a directory (and missing parents) inside the root folder.",

@@ -180,7 +180,8 @@ static void tv_label(const char *nm, J *a, SB *verb, SB *tgt, SB *det)
     if (!strcmp(nm, "copy_lines") || !strcmp(nm, "compare_lines"))
     {
         int s = tv_n(a, "start", 0), e = tv_n(a, "end", 0);
-        sb_puts(verb, nm[1] == 'o' && nm[2] == 'p' ? "Copy" : "Compare");
+        J *mv = j_get(a, "move");
+        sb_puts(verb, nm[1] == 'o' && nm[2] == 'p' ? (mv && mv->num != 0 ? "Move" : "Copy") : "Compare");
         tv_val(tgt, tv_s(a, "from"), 120);
         if (s > 0 && e >= s)
             sb_printf(det, "lines %d\xE2\x80\x93%d ", s, e);

@@ -602,8 +602,24 @@ static void t_path(void)
         free(p);
     }
 }
+static void t_copy_move(void)
+{ /* copy_lines with move edits the source: it is in "Files touched" as edited, not only read */
+    Conv *c = conv_new();
+    LoopState st;
+    int k = add(c, c->root, ROLE_USER, "move the CSV code");
+    k = call(c, k, "copy_lines", "{\"from\":\"inv.py\",\"start\":5,\"end\":9,\"to\":\"csvio.py\",\"move\":true}");
+    k = call(c, k, "copy_lines", "{\"from\":\"b.py\",\"start\":1,\"end\":2,\"to\":\"c.py\",\"move\":false}");
+    loop_scan(c, &st);
+    CHECK(st.nfiles == 4);
+    CHECK(!strcmp(st.files[0].path, "inv.py") && st.files[0].ops == LF_EDIT);
+    CHECK(!strcmp(st.files[2].path, "b.py") && st.files[2].ops == LF_READ);
+    CHECK(st.saves == 2);
+    loop_free(&st);
+    conv_free(c);
+}
 int main(void)
 {
+    t_copy_move();
     t_path();
     t_scan();
     t_carry();

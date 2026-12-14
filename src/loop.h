@@ -367,8 +367,8 @@ static void loop_call(LoopState *st, const char *name, J *args)
     }
     else if (!strcmp(name, "copy_lines"))
     {
-        J *ap = j_get(args, "append");
-        loop_file(st, j_str(j_get(args, "from")), LF_READ);
+        J *ap = j_get(args, "append"), *mv = j_get(args, "move");
+        loop_file(st, j_str(j_get(args, "from")), mv && mv->num != 0 ? LF_EDIT : LF_READ);
         loop_copied(loop_file(st, j_str(j_get(args, "to")), LF_WRITE), j_str(j_get(args, "from")), (int)j_num(j_get(args, "start"), 0),
                     (int)j_num(j_get(args, "end"), 0), !ap || ap->num != 0);
     }

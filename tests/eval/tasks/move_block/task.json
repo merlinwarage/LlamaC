@@ -1,0 +1,4 @@
+{
+  "prompt": "geo/shapes.py mixes the shapes with the file storage. Move the JSON storage part (the section from '# ----- JSON storage -----' to the end: KINDS, _from_dict, load_json, save_json) into a new module geo/shapes_io.py without changing that code. Old imports like `from geo.shapes import load_json` must keep working. Make sure the moved code is an exact copy of the original, that it is no longer defined in shapes.py, and that the tests still pass.",
+  "timeout": 900
+}
