@@ -147,7 +147,7 @@ static char *mem_digest_for(const char *query)
         return NULL;
     mem_lock();
     mem_load_locked();
-    sb_puts(&o, "## Long-term memory\nFacts saved from earlier conversations with this user. Use them naturally; do not recite them unless asked.\n");
+    sb_puts(&o, MEM_HEAD);
     if (g_nmem)
     {
         size_t start = o.n;
@@ -179,15 +179,15 @@ static char *mem_digest_for(const char *query)
                 sb_putc(&o, '\n');
             }
         if (shown < g_nmem)
-            sb_printf(&o, "(%d more saved; use memory_search to find them.)\n", g_nmem - shown);
+            sb_printf(&o, MEM_MORE_FMT, g_nmem - shown);
         free(sc);
         free(used);
     }
     else
-        sb_puts(&o, "(nothing saved yet)\n");
+        sb_puts(&o, MEM_NONE);
     mem_unlock();
     if (G.tools_on)
-        sb_puts(&o, "When you learn a durable fact about the user (identity, preferences, environment, decisions, corrections, recurring constraints) or they ask you to remember something, call memory_save immediately, without asking. Write each memory as a standalone sentence. Do not save small talk or facts already listed above. Use memory_search before answering questions about past context that is not listed.\n");
+        sb_puts(&o, MEM_RULE);
     return o.p;
 }
 

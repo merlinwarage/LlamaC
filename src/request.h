@@ -14,8 +14,6 @@ static size_t g_req_chars;                      /* characters of the last reques
 static int g_req_fit_elided, g_req_fit_clipped; /* what fitting did to the last request (status line) */
 static int g_req_fit_dropped;
 
-/* sent instead of an old knowledge passage (Att.elided, ctx_elide) */
-#define ATT_STUB "[Passage left out to save context; it is attached again when a later message needs it.]"
 /* head (2/3) + tail (1/3) of s, at most cap bytes, UTF-8 safe */
 static void put_clipped(SB *o, const char *s, size_t cap)
 {
@@ -30,7 +28,7 @@ static void put_clipped(SB *o, const char *s, size_t cap)
     while (t < n && ((unsigned char)s[t] & 0xC0) == 0x80)
         t++;
     sb_add(o, s, h);
-    sb_printf(o, "\n[... %llu characters left out to fit the context; ask again for a narrower range ...]\n", (unsigned long long)(t - h));
+    sb_printf(o, FIT_CLIP_FMT, (unsigned long long)(t - h));
     sb_puts(o, s + t);
 }
 static void put_msg_content(SB *s, Node *m, const char *suffix)
@@ -116,7 +114,7 @@ static void tool_stub(SB *o, Conv *c, const int *p, int i)
     size_t lines = 1, n = strlen(m->content);
     for (const char *q = m->content; *q; q++)
         lines += *q == '\n';
-    sb_puts(o, "[Earlier result of ");
+    sb_puts(o, FIT_STUB_HEAD);
     sb_puts(o, m->tname && *m->tname ? m->tname : "a tool");
     if (args)
     {
@@ -128,10 +126,10 @@ static void tool_stub(SB *o, Conv *c, const int *p, int i)
         sb_putc(o, ')');
     }
     if (m->elided == 2)
-        sb_printf(o, " removed: the same call was made again later, its newer result follows below (%llu lines, %llu characters here).]",
+        sb_printf(o, FIT_STUB_AGAIN_FMT,
                   (unsigned long long)lines, (unsigned long long)n);
     else
-        sb_printf(o, " removed to save context: %llu lines, %llu characters. Call the tool again if you still need it.]",
+        sb_printf(o, FIT_STUB_FMT,
                   (unsigned long long)lines, (unsigned long long)n);
     free(args);
 }
@@ -179,10 +177,6 @@ static char *tool_call_key(const char *nm, const char *args)
    stub (elided 1) do not count: the model could no longer see them, so calling again was right. A result that
    changed (a file edited in between, a command whose output moved on) is not a repeat. */
 #define TOOL_REPEAT_MIN 3
-#define TOOL_REPEAT_HEAD "\n\n[llamac: this is call number"
-#define TOOL_REPEAT_NOTE TOOL_REPEAT_HEAD " %d with exactly these arguments in this task, and the result is the same " \
-                         "each time. Calling it again will not change it. Use the result you have, change the arguments or the " \
-                         "approach, or tell the user what blocks you.]"
 static int tool_repeat_count(Conv *c, int t)
 {
     int *p, n = conv_path(c, &p), i = -1, start = 0, cnt = 1;
@@ -727,13 +721,13 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
             sb_puts(&sy, c->n[p[0]].content);
         else
         {
-            sb_puts(&sy, "Summary of the earlier part of this conversation (older messages were compressed):\n");
+            sb_puts(&sy, SYS_SUMMARY_HEAD);
             sb_puts(&sy, c->n[p[0]].content);
         }
         if (c->n[p[0]].reasoning[0])
         {
-            sb_puts(&sy, c->n[p[0]].loop ? "\n\n## The user's messages in this task (verbatim, oldest first)\n"
-                                         : "\n\nThe user's original prompt that started this conversation:\n");
+            sb_puts(&sy, c->n[p[0]].loop ? SYS_LOOP_USERS_HEAD
+                                         : SYS_ORIG_PROMPT_HEAD);
             sb_puts(&sy, c->n[p[0]].reasoning);
         }
         i0 = 1;
@@ -779,7 +773,7 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
         fit_plan(c, p, n, i0, total - budget, slack, mode, cap); /* also when it fits: releases or keeps the earlier plan */
     }
     if (g_req_fit_dropped)
-        sb_printf(&sy, "%s[%d earlier message(s) were left out of this request to fit the context window.]", sy.n ? "\n\n" : "", g_req_fit_dropped);
+        sb_printf(&sy, "%s" FIT_DROPPED_FMT, sy.n ? "\n\n" : "", g_req_fit_dropped);
     if (sy.n)
     {
         sb_puts(s, "{\"role\":\"system\",\"content\":");
@@ -802,7 +796,7 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
                 if (!first)
                     sb_putc(s, ',');
                 first = 0;
-                sb_puts(s, "{\"role\":\"user\",\"content\":\"Continue from the summary above.\"}");
+                sb_puts(s, "{\"role\":\"user\",\"content\":\"" SYS_CONTINUE "\"}");
             }
         }
     }

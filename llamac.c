@@ -18,6 +18,7 @@
 #include "src/json.h"
 #include "src/provider.h"  /* portable: llama.cpp / API / Ollama rules */
 #include "src/config.h"
+#include "src/prompts.h"   /* portable: texts llamac writes into the model's context */
 #include "src/chat_tree.h"
 #include "src/regex.h"      /* portable: regex + glob for the grep / glob tools */
 #include "src/textops.h"    /* portable: line numbers, edit snippets, grep core */

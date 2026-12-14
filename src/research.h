@@ -178,21 +178,6 @@ done:
     return ok;
 }
 
-static const char *RS_SYS =
-    "You are a research sub-agent. Another assistant gave you the task below. It cannot see your work, only your final "
-    "report, so the report must stand on its own.\n"
-    "# How to work\n"
-    "- Find the right places first (grep, glob, find_symbol, search_files, list_directory), then read only the parts that "
-    "matter (read_file with offset/limit) and follow the references that the task depends on.\n"
-    "- Never guess: report only what you have seen in a file or tool result. Several tool calls in one turn are fine.\n"
-    "- Stop calling tools as soon as you can answer.\n"
-    "# Report (your last message, no tool call)\n"
-    "## Answer\nThe direct answer to the task.\n"
-    "## Evidence\npath:line references with short exact quotes (or the sources you used).\n"
-    "## Not verified\nWhat you could not find or confirm (or \"nothing\").\n"
-    "Dense and exact: names, paths, signatures, numbers the other assistant will need. At most about 600 words unless "
-    "the task asks for more.";
-
 /* the first string argument of a call, shortened, for the steps line: read_file(src/a.h) */
 static void rs_step(SB *steps, const char *name, const char *args)
 {
@@ -280,7 +265,7 @@ static char *research_call(J *a)
         if (!final && (rounds >= RS_MAXROUNDS || msgs.n > budget * 3 / 4))
         { /* out of rounds or context: the report now, from what it has */
             final = 1;
-            sb_puts(&msgs, ",{\"role\":\"user\",\"content\":\"Stop investigating now (tool rounds or context used up) and write your report from what you found.\"}");
+            sb_puts(&msgs, ",{\"role\":\"user\",\"content\":\"" RS_FORCE_REPORT "\"}");
         }
         sb_putc(&msgs, ']');
         body = build_sub_request(&G, msgs.p, tools, final, slot);
@@ -306,7 +291,7 @@ static char *research_call(J *a)
             else if (!final)
             { /* neither a call nor text: ask once more for the report */
                 final = 1;
-                sb_puts(&msgs, ",{\"role\":\"user\",\"content\":\"Write your report now.\"}");
+                sb_puts(&msgs, ",{\"role\":\"user\",\"content\":\"" RS_REPORT_NOW "\"}");
                 rs_out_free(&o);
                 continue;
             }

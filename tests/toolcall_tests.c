@@ -17,6 +17,7 @@
 #include "../src/json.h"
 #include "../src/provider.h"
 #include "../src/config.h"
+#include "../src/prompts.h"
 #include "../src/chat_tree.h"
 #include "../src/regex.h"
 #include "../src/textops.h"

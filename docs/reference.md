@@ -508,6 +508,7 @@ src/
   json.h            tiny JSON DOM parser
   provider.h        what differs between llama.cpp, OpenAI-compatible APIs and Ollama
   config.h          settings struct, field table, serialisation
+  prompts.h         texts llamac writes into the model's context (summary, system parts, loop, research)
   chat_tree.h       conversation tree, attachments
   regex.h           linear-time regex and glob matcher (grep, glob, find_symbol)
   textops.h         text helpers: edits, diff, log folding, BM25, symbol patterns

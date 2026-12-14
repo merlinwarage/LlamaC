@@ -60,57 +60,6 @@ typedef struct
     int nnotes;
 } LoopState;
 
-static const char *LOOP_HANDOFF =
-    "[LlamaC Loop] The context window is nearly full, so this session ends here. The task continues in a fresh session that "
-    "will NOT see this conversation. It gets automatically: the user's messages, your latest update_plan checklist, your "
-    "save_note notes, the list of files touched and the recent commands. Everything else must be in your notes. Do not "
-    "call any tools now. Write "
-    "handoff notes for your successor with exactly these sections:\n"
-    "## Status\nWhat is finished and what is in progress - exactly where you stopped, including half-done edits.\n"
-    "## Next steps\nThe very next action first, concretely (file, function, command).\n"
-    "## Decisions\nOne line each, the rule with its reason: \"do not X because Y\", \"use only X because Y\"; approaches that "
-    "failed with how they failed. Keep the earlier sessions' decisions that still hold.\n"
-    "## Already used\nWhat the finished work contains that later steps must stay consistent with or must not repeat: names, "
-    "values, choices, interfaces (list them all, briefly).\n"
-    "## Findings\nFacts learned that are not obvious from the files: causes, how things work, results of builds and tests, exact error messages. "
-    "Tag each: [VERIFIED: how - command, test or what you saw], [UNCHECKED] or [HYPOTHESIS]. Never state a guess as a fact; "
-    "keep a tag from the previous notes unless you checked it this session.\n"
-    "Be exact with paths, names and numbers; keep every not, only, before, unless and because. Dense bullet points, at most "
-    "%d words. Do not repeat the user's request, nor what your saved notes, the checklist, the files touched or the commands "
-    "already say: refer to a saved note in a few words instead.";
-/* tags and rule+reason (2026-12-12): the model-written sections are rewritten every session, so a guess could become a
-   fact ("might be a race" -> "race") and a rule could lose the reason that keeps it from being broken later.
-   Order: the short, most used sections first - an over-long reply is cut at the end (LOOP_MAX_NOTES; never seen in a
-   13-session chat, the word limit keeps it well under). No repeats of the carried sections: they come word for word
-   anyway, a paraphrase only costs tokens and can drift from them. */
-/* measured: "re-read the files you will change" made every session start with a 400-line read of the source file, and
-   a model that then read on had no room left to write - sessions saved nothing. Hence: check cheaply. */
-static const char *LOOP_CONTINUE =
-    "[LlamaC Loop] Session %d. Continue the task from the handoff note in the system message. Check the state cheaply "
-    "first: the plan and the notes say what is done; use list_directory, and read only the lines your next step needs "
-    "(offset/limit) - not whole files; to verify a copy, use compare_lines with the ranges in Files touched. Then do the "
-    "next step and save its result at once. Keep the checklist current "
-    "with update_plan. When everything is done, mark every item done and give the final answer.";
-static const char *LOOP_STALL =
-    "\n\nWarning: the previous session filled its context by reading and saved nothing. Read at most about %d lines at "
-    "a time and save each result right after reading it (a file, or save_note).";
-/* in the system message of every request while the loop is on (request.h g_loop_txt): without it a model read a
-   59 KB file part by part "to have everything" before writing anything, and lost it all at the handoff */
-static const char *LOOP_SYS_FMT =
-    "LlamaC Loop is on: when the context (%d tokens) fills up, this task continues in a fresh session that sees only "
-    "your handoff notes, the user's messages, your update_plan checklist and the list of files touched - not this "
-    "conversation. So keep an update_plan checklist with exact positions (for example \"copy lines 401-600\"), and work "
-    "in small steps that save their result at once: read at most about %d lines, then save what you got from them - "
-    "write the file (copy_lines copies line ranges exactly, if you have it), or save_note for findings, sources and "
-    "conclusions - and go on. What you have only read is lost at a handoff. To check that copied text is exact, use "
-    "compare_lines (if you have it): one call per file, or one for all parts of a split, instead of reading both sides.";
-/* appended to a tool result when much has been read since the last save (loop_ui.h loop_tool_result) */
-static const char *LOOP_UNSAVED =
-    "\n\n[LlamaC Loop: about %d KB read since your last save. Save your results now (write the output file, or "
-    "save_note for findings) before reading more - unsaved reading is lost at the handoff.]";
-static const char *LOOP_NUDGE =
-    "[LlamaC Loop] The plan still has open items (next: \"%s\"). Continue working on them. If they are already done, call "
-    "update_plan and mark them done; if you are blocked, say why.";
 
 static void loop_free(LoopState *st)
 {
@@ -581,13 +530,13 @@ static void loop_user(LoopState *st, const Node *m)
         if (m->att[a].kind == ATT_TEXT && strncmp(m->att[a].name, "knowledge: ", 11))
         { /* the user's own attachments (a spec, a pasted text); knowledge passages are found again by search */
             size_t L = strlen(m->att[a].data);
-            sb_printf(&st->users, "\n[attached file: %s]\n", m->att[a].name);
+            sb_printf(&st->users, LOOP_ATT_FMT, m->att[a].name);
             sb_add(&st->users, m->att[a].data, tx_cut(m->att[a].data, L, LOOP_MAX_ATT));
             if (L > LOOP_MAX_ATT)
-                sb_puts(&st->users, "\n[... rest of the attachment left out ...]");
+                sb_puts(&st->users, LOOP_ATT_CUT);
         }
         else if (m->att[a].kind != ATT_TEXT)
-            sb_printf(&st->users, "\n[attached %s: %s - not carried over]\n", m->att[a].kind == ATT_IMAGE ? "image" : "audio", m->att[a].name);
+            sb_printf(&st->users, LOOP_MEDIA_FMT, m->att[a].kind == ATT_IMAGE ? "image" : "audio", m->att[a].name);
 }
 /* what is carried over from the first k nodes of the path p of c: an earlier handoff note or compression summary
    (first node), the user's messages, the latest plan, files and commands from the tool calls */
@@ -676,7 +625,7 @@ static void loop_record(LoopState *st, SB *o)
             ns = q + 1;
         }
         if (ns != st->notes.p)
-            sb_puts(o, "(older notes were left out for space)\n");
+            sb_puts(o, LOOP_NOTES_CUT);
         sb_add(o, ns, nl);
     }
 }
@@ -860,7 +809,7 @@ static void loop_clip(SB *o, const char *s, size_t cap)
     while (t < n && ((unsigned char)s[t] & 0xC0) == 0x80)
         t++;
     sb_add(o, s, h);
-    sb_printf(o, "\n\n[... %llu characters of the user's messages left out ...]\n\n", (unsigned long long)(t - h));
+    sb_printf(o, LOOP_USERS_CUT_FMT, (unsigned long long)(t - h));
     sb_puts(o, s + t);
 }
 /* the handoff note of session `part` (content of the new ROLE_SYS node) and the user's messages (its reasoning).

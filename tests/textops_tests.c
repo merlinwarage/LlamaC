@@ -9,6 +9,7 @@
 #include <math.h>
 #include <ctype.h>
 #include "../src/util.h"
+#include "../src/prompts.h"
 #include "../src/regex.h"
 #include "../src/textops.h"
 

@@ -95,23 +95,6 @@ static size_t compact_tlen(Conv *c, const int *ids, int k, size_t cap, size_t tc
 /* Tier 1: old tool results, results of calls repeated later, old knowledge passages (request.h ctx_elide).
    Returns the characters saved. */
 static size_t compact_elide(Conv *c) { return ctx_elide(c); }
-#define SUMMARY_SECTIONS                                                                                \
-    "## Goal\nWhat the user wants overall.\n"                                                           \
-    "## Current state\nWhat is done, what is in progress, the latest results.\n"                       \
-    "## Decisions and constraints\nChoices made, requirements, preferences, things to avoid.\n"        \
-    "## Facts and identifiers\nFile paths, names, commands, numbers, versions, error messages - exact.\n" \
-    "## Open questions and next steps\n"
-static const char *SUMMARY_PROMPT =
-    "You compress a conversation so it can continue in a fresh context. Write a summary with exactly these sections:\n" SUMMARY_SECTIONS
-    "If the transcript starts with an earlier summary, merge it in and keep its facts. Dense and factual, under 600 words, "
-    "bullet points, no commentary, do not invent anything.";
-/* the same summary asked for inside the chat (build_summary_request): the cached prompt is reused */
-static const char *SUMMARY_IN_CHAT =
-    "[Context compression - a message from the app, not from the user] Pause the task for this one reply and call no tools. "
-    "The conversation above is about to be compressed: its older part will be replaced by the summary you write now, and "
-    "the most recent messages stay as they are after it. Write the summary with exactly these sections:\n" SUMMARY_SECTIONS
-    "If the system message holds a summary of an even earlier part, merge it in and keep its facts. Dense and factual, "
-    "under 600 words, bullet points, no commentary, do not invent anything. Reply with the summary only.";
 static char *llm_stream(const char *body, volatile HINTERNET *hslot, volatile LONG *cancel, const char *what, char *err, size_t es);
 /* One streaming completion without tools, used for summaries (compression, summarize_file). Streaming, so closing
    the request stops generation on the server and progress can be shown. Closing *hslot cancels it; *cancel tells the
@@ -316,9 +299,9 @@ static char *compact_summarize(const char *transcript, char *err, size_t es)
 {
     SB t = {0};
     char *r;
-    sb_puts(&t, "--- CONVERSATION ---\n");
+    sb_puts(&t, SUM_TRANSCRIPT_HEAD);
     sb_puts(&t, transcript);
-    sb_puts(&t, "\n--- END ---\nWrite the summary now.");
+    sb_puts(&t, SUM_TRANSCRIPT_END);
     r = llm_complete(SUMMARY_PROMPT, sbs(&t), 6144, -1, &g_creq, &g_ccancel, "Compressing older messages", err, es);
     free(t.p);
     return r;

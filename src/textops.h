@@ -1371,15 +1371,15 @@ static void tx_clip_cmd(SB *o, const char *s, size_t cap)
     if (we > ws && we < t)
     {
         if (ws > h) /* else the kept lines follow the start directly */
-            sb_printf(o, "\n[... %llu characters omitted to fit the context ...]\n", (unsigned long long)(ws - h));
+            sb_printf(o, FIT_OMIT_FMT, (unsigned long long)(ws - h));
         sb_add(o, s + ws, we - ws);
-        sb_printf(o, "\n[... %llu characters omitted to fit the context ...]\n", (unsigned long long)(t - we));
+        sb_printf(o, FIT_OMIT_FMT, (unsigned long long)(t - we));
     }
     else
     {
         if (we > ws && ws < t)
             t = ws; /* the error is right before the end: one cut */
-        sb_printf(o, "\n[... %llu characters omitted to fit the context ...]\n", (unsigned long long)(t - h));
+        sb_printf(o, FIT_OMIT_FMT, (unsigned long long)(t - h));
     }
     sb_puts(o, s + t);
 }

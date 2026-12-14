@@ -592,9 +592,7 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
                           !strcmp(t.rname, "find_symbol") || !strcmp(t.rname, "summarize_file")))
     { /* LlamaC Loop read gate (loop_ui.h loop_gate_tools): models ignored "save first" advice and read until the handoff */
         char m[600];
-        snprintf(m, sizeof m, "Not run: LlamaC Loop - about %d KB read since your last save (the limit is %d KB). First save what you "
-                              "have learned: save_note (findings, the structure you found, exact line numbers) or write / copy the output. "
-                              "Then read on.", g_loop_unsaved_kb, g_loop_gate_kb);
+        snprintf(m, sizeof m, LOOP_GATE_FMT, g_loop_unsaved_kb, g_loop_gate_kb);
         return xstrdup(m);
     }
     /* the arguments are repaired BEFORE the approval: the dialog shows exactly what will run (it used to parse the

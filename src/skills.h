@@ -832,7 +832,7 @@ static void agm_add(SB *o, const wchar_t *path, const char *head)
         sb_puts(o, head);
         sb_add(o, t, k);
         if (k < L)
-            sb_printf(o, "\n[... AGENTS.md cut at %d of %llu characters ...]", AGM_MAX, (unsigned long long)L);
+            sb_printf(o, AGM_CUT_FMT, AGM_MAX, (unsigned long long)L);
     }
     free(b);
 }
@@ -867,13 +867,13 @@ static void sys_extra_refresh(void)
         {
             _snwprintf(p, MAX_PATH, L"%ls\\.agents\\AGENTS.md", up);
             p[MAX_PATH - 1] = 0;
-            agm_add(&o, p, "# Your standing instructions (AGENTS.md of the user, for every project)\n");
+            agm_add(&o, p, AGM_USER_HEAD);
         }
         if (G.fsroot[0] && fs_root(rfull, rfinal))
         {
             _snwprintf(p, MAX_PATH, L"%ls\\AGENTS.md", rfull);
             p[MAX_PATH - 1] = 0;
-            agm_add(&o, p, "# Project instructions (AGENTS.md in the root folder of the file tools; they win over the user's general ones)\n");
+            agm_add(&o, p, AGM_PROJECT_HEAD);
         }
     }
     same = (!o.n && !g_agents_txt) || (o.n && g_agents_txt && !strcmp(g_agents_txt, o.p));
