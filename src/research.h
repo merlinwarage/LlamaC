@@ -149,7 +149,7 @@ static int rs_stream(const char *body, RsOut *o, const char *what, char *err, si
             char st[240];
             last = GetTickCount();
             snprintf(st, sizeof st, "%s: %ld thinking + %ld answer tokens ...", what, o->nreason, o->ntok);
-            post_msg(9, st);
+            post_msg(MSG_STATUS, st);
         }
     }
     if (status != 200 && !g_stop)
@@ -267,7 +267,7 @@ static char *research_call(J *a)
             slot = 1;
         else if (g_slot_conv[0] && slot_action("save", g_slot_conv))
         {
-            post_msg(14, g_slot_conv);
+            post_msg(MSG_KVSAVED, g_slot_conv);
             restore = 1;
         }
     }
@@ -286,7 +286,7 @@ static char *research_call(J *a)
         body = build_sub_request(&G, msgs.p, tools, final, slot);
         msgs.p[--msgs.n] = 0;
         snprintf(what, sizeof what, final ? "Research: writing the report" : "Research: step %d", rounds + 1);
-        post_msg(9, what);
+        post_msg(MSG_STATUS, what);
         if (!rs_stream(body, &o, what, err, sizeof err))
         {
             free(body);
@@ -343,7 +343,7 @@ static char *research_call(J *a)
                 if (!ar)
                     ar = "{}";
                 snprintf(st, sizeof st, "Research step %d: %.150s ...", rounds, nm);
-                post_msg(9, st);
+                post_msg(MSG_STATUS, st);
                 if (g_stop)
                     res = xstrdup("Stopped by the user.");
                 else if (!rs_allowed(nm))

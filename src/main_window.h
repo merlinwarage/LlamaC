@@ -346,6 +346,568 @@ static void act_cog(void)
     else if (cmd == IDC_TEMPLATE)
         act_template();
 }
+/* ---------- worker messages (WM_APP_MSG) ----------
+   Worker and tool threads post a Msg (worker.h post_msg); app_msg runs the handler of its kind on the UI thread and
+   frees it. Kinds: win_base.h MSG_*. */
+
+/* stats, token info, progress and tool states arrive while text streams: they must not force a flush (it would bypass
+   pacing, fade and live markdown) */
+static int msg_flushes(int kind) { return kind != MSG_STATS && kind < MSG_UNCERTAIN; }
+
+/* stopped: the queued message goes back to the input box */
+static void queue_restore(void)
+{
+    wchar_t *qw = w_from(g_queue_text);
+    SetWindowTextW(hInput, qw);
+    free(qw);
+    queue_att_to_pend();
+    free(g_queue_text);
+    g_queue_text = NULL;
+}
+
+/* MSG_CONTENT / MSG_REASONING of the reply being generated */
+static void msg_stream(HWND h, Msg *g)
+{
+    Node *n = &genConv->n[genNode];
+    app_amort(g->kind ? &n->reasoning : &n->content, &gl[g->kind], &gc[g->kind], g->text);
+    if (g_prog_shown)
+    { /* the prompt is read: without the live speed line the progress text would stay up during the reply */
+        g_prog_shown = 0;
+        if (!G.stats)
+            set_status(g->kind ? "Thinking..." : "Generating...");
+    }
+    if (g->kind == MSG_REASONING && !g_think_t0)
+        g_think_t0 = GetTickCount();
+    if (cur == genConv && g->kind == MSG_REASONING && !G.thoughts && !g_lt.on && genPhase != 2)
+    { /* reasoning hidden: only the animated "Thinking" line */
+        ScrollKeep k;
+        flush_stream();
+        keep_begin(&k);
+        lt_begin(NULL);
+        keep_end(&k);
+    }
+    if (cur == genConv && (g->kind == MSG_CONTENT || G.thoughts))
+    {
+        if (g_pend.n && g_pend_kind != g->kind)
+            flush_stream();
+        g_pend_kind = g->kind;
+        sb_puts(&g_pend, g->text);
+        pace_arrival();
+        if (!g_timer_on)
+        {
+            SetTimer(h, 1, flush_interval(), NULL);
+            g_timer_on = 1;
+        }
+    }
+}
+
+/* MSG_UNCERTAIN: uncertain token of the answer, "off\tlen\tp\talternatives" */
+static void msg_uncertain(char *a)
+{
+    if (genConv && genNode < genConv->cnt)
+    {
+        char *b = strchr(a, '\t'), *c = b ? strchr(b + 1, '\t') : NULL, *d = c ? strchr(c + 1, '\t') : NULL;
+        int off = atoi(a), len = d ? atoi(b + 1) : 0;
+        if (d && off >= 0 && len >= 0 && (size_t)off + (size_t)len <= gl[0]) /* gl[0]: its length (app_amort), no strlen per token */
+            tk_add(&genConv->n[genNode], off, len, (float)atof(c + 1), d + 1);
+    }
+}
+
+/* MSG_PROGRESS: prompt processing progress, "processed\ttotal\tcache\tms" */
+static void msg_progress(const char *t)
+{
+    int pr = 0, tot = 0, ca = 0, ms = 0;
+    char st[200];
+    sscanf(t, "%d\t%d\t%d\t%d", &pr, &tot, &ca, &ms);
+    if (tot > 0 && pr < tot)
+    {
+        snprintf(st, sizeof st, "Reading the prompt: %d%%  (%d of %d tokens, %d from cache)%s", (int)((long long)pr * 100 / tot), pr, tot, ca,
+                 tot - ca > 2000 ? "  -  a long prompt takes a while" : "");
+        set_status(st);
+        g_prog_shown = 1;
+    }
+}
+
+/* MSG_ERROR: the request failed. An API that refused the prompt as too long: learn the size, then (MSG_DONE)
+   compress and send once more */
+static void msg_error(const char *t)
+{
+    char b[700];
+    int ovl = 0;
+    snprintf(b, sizeof b, "\n[Error] %s\n", t);
+    g_loop_err = 1; /* no handoff / nudge after a failed request */
+    ev_note_err(t);
+    if (cfg_compat(&G) && !g_stop && api_ctx_overflow(t, &ovl))
+    {
+        int guess = (int)(g_req_chars / g_cpt * 0.9); /* no size in the message: 90% of the refused prompt */
+        if (ovl || guess >= 1000)
+            ms_ctx_learn(ovl ? ovl : guess, ovl != 0);
+        g_ovf_lim = ovl ? ovl : guess;
+        if (G.ctx_limit > 0)
+            snprintf(b, sizeof b, "\n[Error] %.500s\nThe prompt is too long for this model: lower Settings > Context limit "
+                                  "(now %d).\n", t, G.ctx_limit);
+        else if (g_ovf_retry || g_loop_phase || cur != genConv)
+            snprintf(b, sizeof b, "\n[Error] %.500s\nStill too long after fitting it to %d tokens: set Settings > Context "
+                                  "limit lower.\n", t, ctx_lim());
+        else
+            g_ovf_pending = 1; /* no error line: MSG_DONE sends again */
+    }
+    if (cur == genConv && !g_ovf_pending)
+    {
+        ScrollKeep k;
+        keep_begin(&k);
+        lt_end();
+        re_add(b, strlen(b), cErr, 0, FACE);
+        keep_end(&k);
+    }
+    set_status(g_ovf_pending ? "The prompt is too long for this model: compressing, then sending again ..." : t);
+    if (!g_stop && prov_watched(G.provider) && !g_ev_on)
+        srv_check(); /* restarted, another model, a smaller context? (silent when nothing changed) */
+}
+
+/* ----- MSG_DONE, the reply is finished: the steps below run in this order (msg_done) ----- */
+
+/* measurements of the finished request: silent-drop check, calibration, reply reserve, eval and cache counters */
+static void done_measure(Node *n)
+{
+    int sd = !g_stop ? drop_check(genConv) : 0; /* the server left out part of the prompt silently */
+    if (!g_stop)
+    {
+        ms_note_gen(g_last_prompt_n, sd ? 0 : g_job_chars, n->trunc); /* a cut prompt must not calibrate */
+        pred_note(G.model, g_last_pred_n); /* reply reserve (request.h pred_reserve) */
+    }
+    ev_note_gen(g_last_prompt_n, g_last_cache_n, g_last_pred_n);
+    if (g_last_prompt_n > 0 && g_last_cache_n >= 0)
+    { /* how much of the prompt the server reused: shown in the context view */
+        genConv->cache_req++;
+        genConv->cache_hit += g_last_cache_n;
+        genConv->cache_tot += g_last_prompt_n;
+    }
+    if (sd)
+        drop_apply(sd); /* learn the smaller size; the measurement becomes the real prompt size */
+}
+/* run the reply's tool calls? 1 = yes; Stop or the round limit drops them (*rlim = 1 for the limit) */
+static int done_tool_calls(Node *n, int *rlim)
+{
+    int maxr = atoi(G.toolmax);
+    if (maxr <= 0)
+        maxr = 10;
+    if (!g_stop && !g_loop_phase)
+        tool_text_calls(n); /* calls the server left in the text (not in a handoff: tool_choice none) */
+    if (!n->tcalls || !*n->tcalls)
+        return 0;
+    if (g_stop)
+    {
+        free(n->tcalls);
+        n->tcalls = NULL;
+        return 0;
+    }
+    if (g_toolround >= maxr)
+    {
+        free(n->tcalls);
+        n->tcalls = NULL;
+        *rlim = 1;
+        set_status("Tool round limit reached (Settings > Max tool rounds)");
+        return 0;
+    }
+    return 1;
+}
+/* compress after the reply when the context is over the mark (or prepare early while idle) */
+static void done_compact_check(int cont)
+{
+    int lim = ctx_lim(), used = g_last_prompt_n + g_last_pred_n;
+    if (G.autocompact && lim > 0 && !g_stop && !loop_owns(genConv)) /* the loop decides before the next generation */
+    {
+        int trig = ctx_trigger(lim);
+        if (used > trig)
+            compact_maybe(genConv, used, trig, 0);
+        else if (!cont && G.precompact && used > trig * 85 / 100)
+            compact_maybe(genConv, used, trig * 85 / 100, 1); /* idle now: prepare early */
+    }
+}
+/* an empty reply without tool calls (error, Stop before the first token) is taken out of the tree */
+static void done_drop_empty(Node *n, int cont)
+{
+    if (!cont && !n->content[0] && !n->reasoning[0])
+    {
+        Node *pn = &genConv->n[n->parent];
+        for (int k = 0; k < pn->nk; k++)
+            if (pn->kids[k] == genNode)
+            {
+                memmove(&pn->kids[k], &pn->kids[k + 1], (size_t)(pn->nk - k - 1) * sizeof(int));
+                pn->nk--;
+                break;
+            }
+        if (genConv->leaf == genNode)
+            genConv->leaf = n->parent;
+    }
+}
+/* start the tool round of the reply; stays busy until the tools finish (MSG_TOOLSDONE) */
+static void done_run_tools(void)
+{
+    int lim = ctx_lim();
+    size_t cap = 60000;
+    g_toolround++;
+    set_status("Running tools...");
+    if (lim > 0)
+    { /* each result may use at most ~40% of the free context, shared between the calls */
+        long long fr = (long long)lim - g_last_prompt_n - g_last_pred_n - reply_reserve(&G, lim);
+        int nc = tc_count(genConv->n[genNode].tcalls);
+        cap = fr > 0 ? (size_t)(fr * 0.4 * g_cpt / (nc > 0 ? nc : 1)) : 4000;
+    }
+    loop_gate_tools(genConv); /* LlamaC Loop: reading waits for a save when much is unsaved */
+    tool_run_start(genConv->n[genNode].tcalls, cap, genConv->id);
+}
+/* what the status line says about the finished reply: cut tool call, cut reply, silently dropped messages */
+static void done_status(int cont)
+{
+    LONG dropped = InterlockedExchange(&g_w_dropped, 0);
+    if (!cont && dropped && !g_stop)
+        set_status("A tool call was cut at Max tokens and was not run. Raise Max tokens in Settings, or ask for "
+                   "smaller steps (e.g. write a long file in parts).");
+    else if (!cont && genConv && genNode < genConv->cnt && genConv->n[genNode].trunc && !g_stop)
+        set_status("The reply was cut at Max tokens. Edit reply -> Continue from here lets the model go on.");
+    if (g_sd_note[0])
+    { /* drop_apply: the server left out older messages without an error */
+        set_status(g_sd_note);
+        g_sd_note[0] = 0;
+    }
+}
+/* MSG_ERROR found the prompt too long for an API: the empty reply is gone (done_drop_empty), so the leaf is the
+   message it answered. Send it again with the smaller size - start_gen_px compresses first (the character estimate
+   is over the new mark) and fitting trims the rest. Once per send. */
+static void done_overflow_retry(void)
+{
+    if (g_ovf_pending)
+    {
+        g_ovf_pending = 0;
+        if (!busy && !g_stop && genConv && cur == genConv)
+        {
+            int parent = genConv->leaf;
+            g_ovf_retry = 1;
+            start_gen_ex(parent, genConv->n[parent].role == ROLE_TOOL);
+            if (busy && g_compacting)
+            {
+                char st[200];
+                snprintf(st, sizeof st, "The prompt was too long for this model (limit ~%d tokens): compressing, then sending again ...",
+                         g_ovf_lim);
+                set_status(st);
+            }
+        }
+    }
+    else
+        g_ovf_retry = 0; /* a reply came back (or a failure that is not an overflow): the next send may retry again */
+}
+static void msg_done(HWND h)
+{
+    int cont = 0, rlim = 0, looped;
+    g_gen_live = 0; /* the next render_all() shows the reply as finished (no live thinking block) */
+    if (g_timer_on)
+    {
+        KillTimer(h, 1);
+        g_timer_on = 0;
+    }
+    if (genConv && genNode < genConv->cnt)
+    {
+        Node *n = &genConv->n[genNode];
+        done_measure(n);
+        cont = done_tool_calls(n, &rlim);
+        done_compact_check(cont);
+        g_cpt = ms_cpt();
+        done_drop_empty(n, cont);
+    }
+    /* LlamaC Loop: handoff reply -> new session, open plan items -> continue (starts a generation) */
+    looped = loop_after_reply(genConv, genNode, &cont, rlim);
+    if (genConv)
+        genConv->mod = now_ms();
+    if (looped)
+        ; /* busy with the next generation */
+    else if (cont)
+        done_run_tools();
+    else
+        set_busy(0);
+    refresh_list();
+    render_all();
+    save_all();
+    ms_save();
+    done_status(cont);
+    done_overflow_retry();
+    if (!busy)
+    {
+        if (g_stop && g_queue_text)
+            queue_restore();
+        else
+            queue_flush();
+    }
+    InvalidateRect(hMain, &rcGauge, FALSE);
+}
+
+/* MSG_TOOLRESULT: "id\nname\n[\x02DIFF <len>\n<diff>][\x01IMAGE <dataurl>\n]result" -> a tool node under the leaf */
+static void msg_tool_result(char *id)
+{
+    char *nm = strchr(id, '\n'), *res = NULL;
+    if (nm)
+    {
+        *nm++ = 0;
+        res = strchr(nm, '\n');
+    }
+    if (res && genConv)
+    {
+        *res++ = 0;
+        int t = node_add(genConv, genConv->leaf, ROLE_TOOL);
+        Node *tn = &genConv->n[t];
+        if (!strncmp(res, "\x02" "DIFF ", 6))
+        { /* the diff of a file change (tools.h): "\x02DIFF <len>\n<diff>" before the result */
+            char *e = NULL;
+            unsigned long dl = strtoul(res + 6, &e, 10);
+            if (e && *e == '\n' && strlen(e + 1) >= dl)
+            {
+                free(tn->diff);
+                tn->diff = xstrndup(e + 1, dl);
+                res = e + 1 + dl;
+            }
+        }
+        if (!strncmp(res, "\x01IMAGE ", 7) && strchr(res, '\n'))
+        { /* screenshot: the image is attached to the tool result */
+            char *nl2 = strchr(res, '\n');
+            *nl2 = 0;
+            att_add(tn, ATT_IMAGE, "screenshot.png", res + 7, "image/png");
+            res = nl2 + 1;
+        }
+        setstr(&tn->content, res);
+        setstr(&tn->tcid, id);
+        setstr(&tn->tname, nm);
+        genConv->leaf = t;
+        {
+            int rc = tool_repeat_count(genConv, t); /* the same call with the same result again */
+            if (rc >= TOOL_REPEAT_MIN)
+            {
+                SB m = {0};
+                sb_puts(&m, tn->content);
+                sb_printf(&m, TOOL_REPEAT_NOTE, rc);
+                free(tn->content);
+                tn->content = m.p;
+                ms_note(MS_REPEAT);
+            }
+        }
+        loop_tool_result(genConv, t); /* LlamaC Loop: "save before reading more" when much is unsaved */
+        if (cur == genConv)
+            render_all();
+    }
+}
+
+/* MSG_TOOLSDONE: all tools of this round finished */
+static void msg_tools_done(void)
+{
+    if (g_stop || !genConv)
+    {
+        set_busy(0);
+        refresh_list();
+        render_all();
+        save_all();
+        if (g_queue_text)
+            queue_restore();
+    }
+    else if (g_queue_text && cur == genConv && !g_compacting && !g_loop_phase)
+    { /* a message queued while the model worked: it joins the task now, between two tool rounds, as a
+         user message after the tool results (instead of waiting for the end of the whole task) */
+        Conv *wc = genConv; /* the working chat */
+        save_all();
+        set_busy(0);
+        g_send_mid = 1;
+        queue_flush(); /* do_send: the user node under the last tool result, then the next generation */
+        g_send_mid = 0;
+        if (!busy && wc == cur) /* nothing was sent (an empty message): the task goes on as before */
+            start_gen_ex(wc->leaf, 1);
+        else if (busy)
+            set_status("Your message was added between two tool rounds: the model reads it now.");
+    }
+    else
+    {
+        if (cur != genConv)
+            select_conv(genConv);
+        save_all();
+        start_gen_ex(genConv->leaf, 1);
+    }
+}
+
+/* ----- MSG_COMPACTED ----- */
+
+/* the generation that waited for the compression (g_wait_*): send it now, with the compressed chat or (cancelled)
+   the uncompressed one - fitting keeps that inside the context. need_busy: only while still busy (cancelled) */
+static void compact_resume(int need_busy)
+{
+    int alive = 0;
+    if (!g_wait_gen)
+        return;
+    g_wait_gen = 0;
+    for (int i = 0; i < nconv; i++)
+        if (convs[i] == g_wait_conv)
+            alive = 1;
+    if (alive && g_wait_parent < g_wait_conv->cnt && (!need_busy || busy))
+    {
+        char *pf = g_wait_prefill;
+        g_wait_prefill = NULL;
+        if (cur != g_wait_conv)
+            select_conv(g_wait_conv);
+        start_gen_px(g_wait_parent, g_wait_cont, pf);
+        free(pf);
+    }
+    else
+        set_busy(0);
+}
+/* a summary "conv\nkeep\nsummary": a new ROLE_SYS node under the root takes the kept node; the original prefix stays a
+   sibling branch. 1 = applied */
+static int compact_apply(const char *text)
+{
+    char *nl1 = strchr(text, '\n'), *nl2 = nl1 ? strchr(nl1 + 1, '\n') : NULL;
+    if (nl2)
+    {
+        Conv *tc = (Conv *)(size_t)strtoull(text, NULL, 10);
+        int keep = atoi(nl1 + 1), alive = 0;
+        for (int i = 0; i < nconv; i++)
+            if (convs[i] == tc)
+                alive = 1;
+        if (alive && keep > 0 && keep < tc->cnt && tc->n[keep].parent >= 0)
+        {
+            int s = node_add(tc, tc->root, ROLE_SYS);
+            Node *kn;
+            Node *op;
+            setstr(&tc->n[s].content, nl2 + 1);
+            { /* keep the original prompt: the summary node's `reasoning` field holds it (inherited when
+                 an earlier summary is compressed again) */
+                int t = keep;
+                while (tc->n[t].parent >= 0 && tc->n[t].parent != tc->root)
+                    t = tc->n[t].parent;
+                const char *orig = tc->n[t].role == ROLE_SYS    ? tc->n[t].reasoning
+                                   : tc->n[t].role == ROLE_USER ? tc->n[t].content
+                                                                : "";
+                SB o = {0};
+                compact_clip(&o, orig, 20000);
+                setstr(&tc->n[s].reasoning, o.p ? o.p : "");
+                free(o.p);
+            }
+            kn = &tc->n[keep];
+            op = &tc->n[kn->parent];
+            for (int k = 0; k < op->nk; k++)
+                if (op->kids[k] == keep)
+                {
+                    memmove(op->kids + k, op->kids + k + 1, (size_t)(op->nk - k - 1) * sizeof(int));
+                    op->nk--;
+                    break;
+                }
+            kn->parent = s;
+            kid_add(tc, s, keep);
+            tc->mod = now_ms();
+            tc->dirty = 1;
+            if (cur == tc)
+                render_all();
+            save_all();
+            return 1;
+        }
+    }
+    return 0;
+}
+static void msg_compacted(const char *text)
+{
+    if (!strcmp(text, "!cancelled"))
+    { /* Stop, or the user's message went first: not a failure, may run again later */
+        g_compacting = 0;
+        g_clast_fail = 0;
+        set_status(g_compact_early ? "Early compression cancelled: your message went first." : "Compression cancelled.");
+        compact_resume(1);
+        queue_flush();
+        return;
+    }
+    {
+        int ok = 0;
+        const char *why = text && text[0] == '!' ? text + 1 : "the conversation changed while summarizing";
+        if (text && *text && text[0] != '!')
+            ok = compact_apply(text);
+        g_compacting = 0;
+        g_clast_fail = !ok;
+        if (ok)
+            g_meas_conv = NULL; /* the prompt shrank: the old measurement no longer applies */
+        if (ok)
+            set_status("Context compressed.");
+        else
+        {
+            char sb2[520];
+            snprintf(sb2, sizeof sb2, "Context compression failed: %.420s - will retry after a few more messages.", why);
+            set_status(sb2);
+        }
+        compact_resume(0);
+        queue_flush();
+        InvalidateRect(hMain, &rcGauge, FALSE);
+    }
+}
+
+static void app_msg(HWND h, Msg *g)
+{
+    if (g->kind <= MSG_REASONING && genConv && genNode < genConv->cnt)
+        msg_stream(h, g);
+    else
+    {
+        if (msg_flushes(g->kind))
+            flush_stream();
+        switch (g->kind)
+        {
+        case MSG_STATS:
+            if (G.stats)
+                set_status(g->text);
+            InvalidateRect(hMain, &rcGauge, FALSE);
+            break;
+        case MSG_UNCERTAIN:
+            msg_uncertain(g->text);
+            break;
+        case MSG_PROGRESS:
+            msg_progress(g->text);
+            break;
+        case MSG_LENGTH:
+            if (genConv && genNode < genConv->cnt)
+                genConv->n[genNode].trunc = 1;
+            break;
+        case MSG_KVSAVED:
+            kv_mark(g->text); /* this chat's KV cache is now saved on the server */
+            break;
+        case MSG_KVFAIL:
+            kv_forget(g->text); /* its saved KV cache could not be restored */
+            break;
+        case MSG_MCP:
+            mcp_btn_update(); /* MCP servers started / stopped */
+            break;
+        case MSG_ERROR:
+            msg_error(g->text);
+            break;
+        case MSG_DONE:
+            msg_done(h);
+            break;
+        case MSG_TOOLCALLS: /* tool_calls of the assistant message just streamed */
+            if (genConv && genNode < genConv->cnt)
+                setstr(&genConv->n[genNode].tcalls, g->text);
+            break;
+        case MSG_TOOLRESULT:
+            msg_tool_result(g->text);
+            break;
+        case MSG_TOOLSDONE:
+            msg_tools_done();
+            break;
+        case MSG_STATUS:
+            set_status(g->text);
+            break;
+        case MSG_TOOLSTATE: /* a tool call started / ended (tools.h tool_state_post): the call line shows it at once */
+            tstate_note(g->text);
+            tanim_tick(g_act_frame);
+            break;
+        case MSG_COMPACTED:
+            msg_compacted(g->text);
+            break;
+        }
+    }
+    free(g->text);
+    free(g);
+}
+
 static int g_insizemove; /* inside the move/size loop: WM_EXITSIZEMOVE re-renders once at the end */
 static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -820,505 +1382,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     case WM_APP_MSG:
-    {
-        Msg *g = (Msg *)l;
-        if (g->kind <= 1 && genConv && genNode < genConv->cnt)
-        {
-            Node *n = &genConv->n[genNode];
-            app_amort(g->kind ? &n->reasoning : &n->content, &gl[g->kind], &gc[g->kind], g->text);
-            if (g_prog_shown)
-            { /* the prompt is read: without the live speed line the progress text would stay up during the reply */
-                g_prog_shown = 0;
-                if (!G.stats)
-                    set_status(g->kind ? "Thinking..." : "Generating...");
-            }
-            if (g->kind == 1 && !g_think_t0)
-                g_think_t0 = GetTickCount();
-            if (cur == genConv && g->kind == 1 && !G.thoughts && !g_lt.on && genPhase != 2)
-            { /* reasoning hidden: only the animated "Thinking" line */
-                ScrollKeep k;
-                flush_stream();
-                keep_begin(&k);
-                lt_begin(NULL);
-                keep_end(&k);
-            }
-            if (cur == genConv && (g->kind == 0 || G.thoughts))
-            {
-                if (g_pend.n && g_pend_kind != g->kind)
-                    flush_stream();
-                g_pend_kind = g->kind;
-                sb_puts(&g_pend, g->text);
-                pace_arrival();
-                if (!g_timer_on)
-                {
-                    SetTimer(h, 1, flush_interval(), NULL);
-                    g_timer_on = 1;
-                }
-            }
-        }
-        else
-        {
-            if (g->kind != 2 && g->kind < 11)
-                flush_stream(); /* stats, token info and progress arrive while streaming; they must not force a flush */
-            if (g->kind == 2)
-            {
-                if (G.stats)
-                    set_status(g->text);
-                InvalidateRect(hMain, &rcGauge, FALSE);
-            }
-            else if (g->kind == 11)
-            { /* uncertain token of the answer: "off\tlen\tp\talternatives" */
-                if (genConv && genNode < genConv->cnt)
-                {
-                    char *a = g->text, *b = strchr(a, '\t'), *c = b ? strchr(b + 1, '\t') : NULL, *d = c ? strchr(c + 1, '\t') : NULL;
-                    int off = atoi(a), len = d ? atoi(b + 1) : 0;
-                    if (d && off >= 0 && len >= 0 && (size_t)off + (size_t)len <= gl[0]) /* gl[0]: its length (app_amort), no strlen per token */
-                        tk_add(&genConv->n[genNode], off, len, (float)atof(c + 1), d + 1);
-                }
-            }
-            else if (g->kind == 12)
-            { /* prompt processing progress: "processed\ttotal\tcache\tms" */
-                int pr = 0, tot = 0, ca = 0, ms = 0;
-                char st[200];
-                sscanf(g->text, "%d\t%d\t%d\t%d", &pr, &tot, &ca, &ms);
-                if (tot > 0 && pr < tot)
-                {
-                    snprintf(st, sizeof st, "Reading the prompt: %d%%  (%d of %d tokens, %d from cache)%s", (int)((long long)pr * 100 / tot), pr, tot, ca,
-                             tot - ca > 2000 ? "  -  a long prompt takes a while" : "");
-                    set_status(st);
-                    g_prog_shown = 1;
-                }
-            }
-            else if (g->kind == 13)
-            {
-                if (genConv && genNode < genConv->cnt)
-                    genConv->n[genNode].trunc = 1;
-            }
-            else if (g->kind == 14)
-                kv_mark(g->text); /* this chat's KV cache is now saved on the server */
-            else if (g->kind == 16)
-                mcp_btn_update(); /* MCP servers started / stopped */
-            else if (g->kind == 15)
-                kv_forget(g->text); /* its saved KV cache could not be restored */
-            else if (g->kind == 3)
-            {
-                char b[700];
-                int ovl = 0;
-                snprintf(b, sizeof b, "\n[Error] %s\n", g->text);
-                g_loop_err = 1; /* no handoff / nudge after a failed request */
-                ev_note_err(g->text);
-                if (cfg_compat(&G) && !g_stop && api_ctx_overflow(g->text, &ovl))
-                { /* the API refused the prompt as too long: learn the size, then (kind 4) compress and send once more */
-                    int guess = (int)(g_req_chars / g_cpt * 0.9); /* no size in the message: 90% of the refused prompt */
-                    if (ovl || guess >= 1000)
-                        ms_ctx_learn(ovl ? ovl : guess, ovl != 0);
-                    g_ovf_lim = ovl ? ovl : guess;
-                    if (G.ctx_limit > 0)
-                        snprintf(b, sizeof b, "\n[Error] %.500s\nThe prompt is too long for this model: lower Settings > Context limit "
-                                              "(now %d).\n", g->text, G.ctx_limit);
-                    else if (g_ovf_retry || g_loop_phase || cur != genConv)
-                        snprintf(b, sizeof b, "\n[Error] %.500s\nStill too long after fitting it to %d tokens: set Settings > Context "
-                                              "limit lower.\n", g->text, ctx_lim());
-                    else
-                        g_ovf_pending = 1; /* no error line: kind 4 sends again */
-                }
-                if (cur == genConv && !g_ovf_pending)
-                {
-                    ScrollKeep k;
-                    keep_begin(&k);
-                    lt_end();
-                    re_add(b, strlen(b), cErr, 0, FACE);
-                    keep_end(&k);
-                }
-                set_status(g_ovf_pending ? "The prompt is too long for this model: compressing, then sending again ..." : g->text);
-                if (!g_stop && cfg_compat(&G) != PROV_OPENAI && !g_ev_on)
-                    srv_check(); /* restarted, another model, a smaller context? (silent when nothing changed) */
-            }
-            else if (g->kind == 4)
-            {
-                int cont = 0, rlim = 0, looped;
-                g_gen_live = 0; /* the next render_all() shows the reply as finished (no live thinking block) */
-                if (g_timer_on)
-                {
-                    KillTimer(h, 1);
-                    g_timer_on = 0;
-                }
-                if (genConv && genNode < genConv->cnt)
-                {
-                    Node *n = &genConv->n[genNode];
-                    int maxr = atoi(G.toolmax);
-                    int sd = !g_stop ? drop_check(genConv) : 0; /* the server left out part of the prompt silently */
-                    if (!g_stop)
-                    {
-                        ms_note_gen(g_last_prompt_n, sd ? 0 : g_job_chars, n->trunc); /* a cut prompt must not calibrate */
-                        pred_note(G.model, g_last_pred_n); /* reply reserve (request.h pred_reserve) */
-                    }
-                    ev_note_gen(g_last_prompt_n, g_last_cache_n, g_last_pred_n);
-                    if (g_last_prompt_n > 0 && g_last_cache_n >= 0)
-                    { /* how much of the prompt the server reused: shown in the context view */
-                        genConv->cache_req++;
-                        genConv->cache_hit += g_last_cache_n;
-                        genConv->cache_tot += g_last_prompt_n;
-                    }
-                    if (sd)
-                        drop_apply(sd); /* learn the smaller size; the measurement becomes the real prompt size */
-                    if (maxr <= 0)
-                        maxr = 10;
-                    if (!g_stop && !g_loop_phase)
-                        tool_text_calls(n); /* calls the server left in the text (not in a handoff: tool_choice none) */
-                    if (n->tcalls && *n->tcalls)
-                    {
-                        if (g_stop)
-                        {
-                            free(n->tcalls);
-                            n->tcalls = NULL;
-                        }
-                        else if (g_toolround >= maxr)
-                        {
-                            free(n->tcalls);
-                            n->tcalls = NULL;
-                            rlim = 1;
-                            set_status("Tool round limit reached (Settings > Max tool rounds)");
-                        }
-                        else
-                            cont = 1;
-                    }
-
-                    {
-                        int lim = ctx_lim(), used = g_last_prompt_n + g_last_pred_n;
-                        if (G.autocompact && lim > 0 && !g_stop && !loop_owns(genConv)) /* the loop decides before the next generation */
-                        {
-                            int trig = ctx_trigger(lim);
-                            if (used > trig)
-                                compact_maybe(genConv, used, trig, 0);
-                            else if (!cont && G.precompact && used > trig * 85 / 100)
-                                compact_maybe(genConv, used, trig * 85 / 100, 1); /* idle now: prepare early */
-                        }
-                    }
-                    g_cpt = ms_cpt();
-
-                    if (!cont && !n->content[0] && !n->reasoning[0])
-                    {
-                        Node *pn = &genConv->n[n->parent];
-                        for (int k = 0; k < pn->nk; k++)
-                            if (pn->kids[k] == genNode)
-                            {
-                                memmove(&pn->kids[k], &pn->kids[k + 1], (size_t)(pn->nk - k - 1) * sizeof(int));
-                                pn->nk--;
-                                break;
-                            }
-                        if (genConv->leaf == genNode)
-                            genConv->leaf = n->parent;
-                    }
-                }
-                /* LlamaC Loop: handoff reply -> new session, open plan items -> continue (starts a generation) */
-                looped = loop_after_reply(genConv, genNode, &cont, rlim);
-                if (genConv)
-                    genConv->mod = now_ms();
-                if (looped)
-                    ; /* busy with the next generation */
-                else if (cont)
-                {
-                    int lim = ctx_lim();
-                    size_t cap = 60000;
-                    g_toolround++;
-                    set_status("Running tools...");
-                    if (lim > 0)
-                    { /* each result may use at most ~40% of the free context, shared between the calls */
-                        long long fr = (long long)lim - g_last_prompt_n - g_last_pred_n - reply_reserve(&G, lim);
-                        int nc = tc_count(genConv->n[genNode].tcalls);
-                        cap = fr > 0 ? (size_t)(fr * 0.4 * g_cpt / (nc > 0 ? nc : 1)) : 4000;
-                    }
-                    loop_gate_tools(genConv); /* LlamaC Loop: reading waits for a save when much is unsaved */
-                    tool_run_start(genConv->n[genNode].tcalls, cap, genConv->id);
-                } /* stays busy until the tools finish */
-                else
-                    set_busy(0);
-                refresh_list();
-                render_all();
-                save_all();
-                ms_save();
-                {
-                    LONG dropped = InterlockedExchange(&g_w_dropped, 0);
-                    if (!cont && dropped && !g_stop)
-                        set_status("A tool call was cut at Max tokens and was not run. Raise Max tokens in Settings, or ask for "
-                                   "smaller steps (e.g. write a long file in parts).");
-                    else if (!cont && genConv && genNode < genConv->cnt && genConv->n[genNode].trunc && !g_stop)
-                        set_status("The reply was cut at Max tokens. Edit reply -> Continue from here lets the model go on.");
-                    if (g_sd_note[0])
-                    { /* drop_apply: the server left out older messages without an error */
-                        set_status(g_sd_note);
-                        g_sd_note[0] = 0;
-                    }
-                }
-                if (g_ovf_pending)
-                { /* kind 3: the API refused the prompt as too long. The empty reply is gone (above), so the leaf is the
-                     message it answered: send it again with the smaller size - start_gen_px compresses first (the
-                     character estimate is over the new mark) and fitting trims the rest. Once per send. */
-                    g_ovf_pending = 0;
-                    if (!busy && !g_stop && genConv && cur == genConv)
-                    {
-                        int parent = genConv->leaf;
-                        g_ovf_retry = 1;
-                        start_gen_ex(parent, genConv->n[parent].role == ROLE_TOOL);
-                        if (busy && g_compacting)
-                        {
-                            char st[200];
-                            snprintf(st, sizeof st, "The prompt was too long for this model (limit ~%d tokens): compressing, then sending again ...",
-                                     g_ovf_lim);
-                            set_status(st);
-                        }
-                    }
-                }
-                else
-                    g_ovf_retry = 0; /* a reply came back (or a failure that is not an overflow): the next send may retry again */
-                if (!busy)
-                {
-                    if (g_stop && g_queue_text)
-                    { /* stopped: the queued message goes back to the input box */
-                        wchar_t *qw = w_from(g_queue_text);
-                        SetWindowTextW(hInput, qw);
-                        free(qw);
-                        queue_att_to_pend();
-                        free(g_queue_text);
-                        g_queue_text = NULL;
-                    }
-                    else
-                        queue_flush();
-                }
-                InvalidateRect(hMain, &rcGauge, FALSE);
-            }
-            else if (g->kind == 5)
-            { /* tool_calls of the assistant message just streamed */
-                if (genConv && genNode < genConv->cnt)
-                    setstr(&genConv->n[genNode].tcalls, g->text);
-            }
-            else if (g->kind == 6)
-            { /* tool result: "id\nname\nresult" */
-                char *id = g->text, *nm = strchr(id, '\n'), *res = NULL;
-                if (nm)
-                {
-                    *nm++ = 0;
-                    res = strchr(nm, '\n');
-                }
-                if (res && genConv)
-                {
-                    *res++ = 0;
-                    int t = node_add(genConv, genConv->leaf, ROLE_TOOL);
-                    Node *tn = &genConv->n[t];
-                    if (!strncmp(res, "\x02" "DIFF ", 6))
-                    { /* the diff of a file change (tools.h): "\x02DIFF <len>\n<diff>" before the result */
-                        char *e = NULL;
-                        unsigned long dl = strtoul(res + 6, &e, 10);
-                        if (e && *e == '\n' && strlen(e + 1) >= dl)
-                        {
-                            free(tn->diff);
-                            tn->diff = xstrndup(e + 1, dl);
-                            res = e + 1 + dl;
-                        }
-                    }
-                    if (!strncmp(res, "\x01IMAGE ", 7) && strchr(res, '\n'))
-                    { /* screenshot: the image is attached to the tool result */
-                        char *nl2 = strchr(res, '\n');
-                        *nl2 = 0;
-                        att_add(tn, ATT_IMAGE, "screenshot.png", res + 7, "image/png");
-                        res = nl2 + 1;
-                    }
-                    setstr(&tn->content, res);
-                    setstr(&tn->tcid, id);
-                    setstr(&tn->tname, nm);
-                    genConv->leaf = t;
-                    {
-                        int rc = tool_repeat_count(genConv, t); /* the same call with the same result again */
-                        if (rc >= TOOL_REPEAT_MIN)
-                        {
-                            SB m = {0};
-                            sb_puts(&m, tn->content);
-                            sb_printf(&m, TOOL_REPEAT_NOTE, rc);
-                            free(tn->content);
-                            tn->content = m.p;
-                            ms_note(MS_REPEAT);
-                        }
-                    }
-                    loop_tool_result(genConv, t); /* LlamaC Loop: "save before reading more" when much is unsaved */
-                    if (cur == genConv)
-                        render_all();
-                }
-            }
-            else if (g->kind == 8)
-            { /* all tools of this round finished */
-                if (g_stop || !genConv)
-                {
-                    set_busy(0);
-                    refresh_list();
-                    render_all();
-                    save_all();
-                    if (g_queue_text)
-                    { /* stopped: the queued message goes back to the input box */
-                        wchar_t *qw = w_from(g_queue_text);
-                        SetWindowTextW(hInput, qw);
-                        free(qw);
-                        queue_att_to_pend();
-                        free(g_queue_text);
-                        g_queue_text = NULL;
-                    }
-                }
-                else if (g_queue_text && cur == genConv && !g_compacting && !g_loop_phase)
-                { /* a message queued while the model worked: it joins the task now, between two tool rounds, as a
-                     user message after the tool results (instead of waiting for the end of the whole task) */
-                    Conv *gc = genConv;
-                    save_all();
-                    set_busy(0);
-                    g_send_mid = 1;
-                    queue_flush(); /* do_send: the user node under the last tool result, then the next generation */
-                    g_send_mid = 0;
-                    if (!busy && gc == cur) /* nothing was sent (an empty message): the task goes on as before */
-                        start_gen_ex(gc->leaf, 1);
-                    else if (busy)
-                        set_status("Your message was added between two tool rounds: the model reads it now.");
-                }
-                else
-                {
-                    if (cur != genConv)
-                        select_conv(genConv);
-                    save_all();
-                    start_gen_ex(genConv->leaf, 1);
-                }
-            }
-            else if (g->kind == 9)
-            {
-                set_status(g->text);
-            }
-            else if (g->kind == 17)
-            { /* a tool call started / ended (tools.h tool_state_post): the call line shows it at once */
-                tstate_note(g->text);
-                tanim_tick(g_act_frame);
-            }
-            else if (g->kind == 10 && !strcmp(g->text, "!cancelled"))
-            { /* Stop, or the user's message went first: not a failure, may run again later */
-                g_compacting = 0;
-                g_clast_fail = 0;
-                set_status(g_compact_early ? "Early compression cancelled: your message went first." : "Compression cancelled.");
-                if (g_wait_gen)
-                { /* cancelled while a generation waited for it: send with the uncompressed chat (fitting keeps it inside the context) */
-                    int alive = 0;
-                    g_wait_gen = 0;
-                    for (int i = 0; i < nconv; i++)
-                        if (convs[i] == g_wait_conv)
-                            alive = 1;
-                    if (alive && g_wait_parent < g_wait_conv->cnt && busy)
-                    {
-                        char *pf = g_wait_prefill;
-                        g_wait_prefill = NULL;
-                        if (cur != g_wait_conv)
-                            select_conv(g_wait_conv);
-                        start_gen_px(g_wait_parent, g_wait_cont, pf);
-                        free(pf);
-                    }
-                    else
-                        set_busy(0);
-                }
-                queue_flush();
-                free(g->text);
-                free(g);
-                return 0;
-            }
-            else if (g->kind == 10)
-            {
-                int ok = 0;
-                const char *why = g->text && g->text[0] == '!' ? g->text + 1 : "the conversation changed while summarizing";
-                if (g->text && *g->text && g->text[0] != '!')
-                {
-                    char *nl1 = strchr(g->text, '\n'), *nl2 = nl1 ? strchr(nl1 + 1, '\n') : NULL;
-                    if (nl2)
-                    {
-                        Conv *tc = (Conv *)(size_t)strtoull(g->text, NULL, 10);
-                        int keep = atoi(nl1 + 1), alive = 0;
-                        for (int i = 0; i < nconv; i++)
-                            if (convs[i] == tc)
-                                alive = 1;
-                        if (alive && keep > 0 && keep < tc->cnt && tc->n[keep].parent >= 0)
-                        {
-                            int s = node_add(tc, tc->root, ROLE_SYS);
-                            Node *kn;
-                            Node *op;
-                            setstr(&tc->n[s].content, nl2 + 1);
-                            { /* keep the original prompt: the summary node's `reasoning` field holds it (inherited when
-                                 an earlier summary is compressed again) */
-                                int t = keep;
-                                while (tc->n[t].parent >= 0 && tc->n[t].parent != tc->root)
-                                    t = tc->n[t].parent;
-                                const char *orig = tc->n[t].role == ROLE_SYS    ? tc->n[t].reasoning
-                                                   : tc->n[t].role == ROLE_USER ? tc->n[t].content
-                                                                                : "";
-                                SB o = {0};
-                                compact_clip(&o, orig, 20000);
-                                setstr(&tc->n[s].reasoning, o.p ? o.p : "");
-                                free(o.p);
-                            }
-                            kn = &tc->n[keep];
-                            op = &tc->n[kn->parent];
-                            for (int k = 0; k < op->nk; k++)
-                                if (op->kids[k] == keep)
-                                {
-                                    memmove(op->kids + k, op->kids + k + 1, (size_t)(op->nk - k - 1) * sizeof(int));
-                                    op->nk--;
-                                    break;
-                                }
-                            kn->parent = s;
-                            kid_add(tc, s, keep);
-                            tc->mod = now_ms();
-                            tc->dirty = 1;
-                            if (cur == tc)
-                                render_all();
-                            save_all();
-                            ok = 1;
-                        }
-                    }
-                }
-                g_compacting = 0;
-                g_clast_fail = !ok;
-                if (ok)
-                    g_meas_conv = NULL; /* the prompt shrank: the old measurement no longer applies */
-                if (ok)
-                    set_status("Context compressed.");
-                else
-                {
-                    char sb2[520];
-                    snprintf(sb2, sizeof sb2, "Context compression failed: %.420s - will retry after a few more messages.", why);
-                    set_status(sb2);
-                }
-                if (g_wait_gen)
-                { /* resume the generation that waited for the compression */
-                    int alive = 0;
-                    g_wait_gen = 0;
-                    for (int i = 0; i < nconv; i++)
-                        if (convs[i] == g_wait_conv)
-                            alive = 1;
-                    if (alive && g_wait_parent < g_wait_conv->cnt)
-                    {
-                        char *pf = g_wait_prefill;
-                        g_wait_prefill = NULL;
-                        if (cur != g_wait_conv)
-                            select_conv(g_wait_conv);
-                        start_gen_px(g_wait_parent, g_wait_cont, pf);
-                        free(pf);
-                    }
-                    else
-                        set_busy(0);
-                }
-                queue_flush();
-                InvalidateRect(hMain, &rcGauge, FALSE);
-                free(g->text);
-                free(g);
-                return 0;
-            }
-        }
-
-        free(g->text);
-        free(g);
+        app_msg(h, (Msg *)l);
         return 0;
-    }
     case WM_TIMER:
         if (w == 1)
         {

@@ -12,6 +12,7 @@
 #include <ctype.h>
 #include "../src/util.h"
 #include "../src/json.h"
+#include "../src/provider.h"
 #include "../src/config.h"
 #include "../src/chat_tree.h"
 #include "../src/regex.h"
@@ -504,6 +505,35 @@ static void t_ollama_url(void)
     g.provider = PROV_OPENAI;
     CHECK(!cfg_ollama(&g) && !strcmp(ep_chat(&g), "/chat/completions"));
     CHECK(!strcmp(cfg_olurl(&g), "http://127.0.0.1:11434")); /* an API's URL is not Ollama's */
+}
+/* provider.h: the rules per provider in one place */
+static void t_provider(void)
+{
+    /* context size: the setting wins; llama.cpp = n_ctx; Ollama = n_ctx, else learned, else the fallback; an API =
+       learned below the default, else the default */
+    CHECK(prov_ctx_lim(PROV_LLAMA, 0, 32768, 9000) == 32768);
+    CHECK(prov_ctx_lim(PROV_LLAMA, 0, 0, 9000) == 0);
+    CHECK(prov_ctx_lim(PROV_OPENAI, 12000, 0, 9000) == 12000 && prov_ctx_lim(PROV_OLLAMA, 12000, 8192, 0) == 12000);
+    CHECK(prov_ctx_lim(PROV_OLLAMA, 0, 8192, 5000) == 8192);
+    CHECK(prov_ctx_lim(PROV_OLLAMA, 0, 0, 5000) == 5000);
+    CHECK(prov_ctx_lim(PROV_OLLAMA, 0, 0, 0) == OLLAMA_CTX_FALLBACK);
+    CHECK(prov_ctx_lim(PROV_OPENAI, 0, 0, 0) == API_CTX_DEFAULT);
+    CHECK(prov_ctx_lim(PROV_OPENAI, 0, 0, 128000) == 128000);
+    CHECK(prov_ctx_lim(PROV_OPENAI, 0, 0, 1000000) == API_CTX_DEFAULT); /* a learned size above the default is not used */
+    CHECK(prov_ctx_lim(PROV_OPENAI, 0, 4096, 0) == API_CTX_DEFAULT);    /* an API's n_ctx (none) is never read */
+    /* connection and request rules */
+    CHECK(prov_proxy(PROV_OPENAI) && !prov_proxy(PROV_LLAMA) && !prov_proxy(PROV_OLLAMA));
+    CHECK(!prov_watched(PROV_OPENAI) && prov_watched(PROV_LLAMA) && prov_watched(PROV_OLLAMA));
+    CHECK(!prov_autopick(PROV_OPENAI) && prov_autopick(PROV_LLAMA) && prov_autopick(PROV_OLLAMA));
+    CHECK(!strcmp(prov_maxtok_key(PROV_OPENAI), "max_completion_tokens") && !strcmp(prov_maxtok_key(PROV_OLLAMA), "max_tokens") &&
+          !strcmp(prov_maxtok_key(PROV_LLAMA), "max_tokens"));
+    CHECK(!strcmp(prov_ep_chat(PROV_LLAMA), "/v1/chat/completions") && !strcmp(prov_ep_models(PROV_OLLAMA), "/v1/models") &&
+          !strcmp(prov_ep_chat(PROV_OPENAI), "/chat/completions"));
+    CHECK(prov_sends_param(PROV_LLAMA, "top_k") && !prov_sends_param(PROV_OLLAMA, "top_k") && !prov_sends_param(PROV_OPENAI, "min_p") &&
+          prov_sends_param(PROV_OPENAI, "temperature") && prov_sends_param(PROV_OLLAMA, "seed"));
+    /* Ollama model names */
+    CHECK(ollama_same("qwen", "qwen:latest") && ollama_same("qwen:latest", "qwen") && ollama_same("a:7b", "a:7b"));
+    CHECK(!ollama_same("qwen", "qwen:7b") && !ollama_same("qwen2", "qwen:latest"));
 }
 /* Settings greys out what a provider does not get: the same lists put_gen_params / build_request use */
 static void t_key_used(void)
@@ -1309,6 +1339,7 @@ int main(int argc, char **argv)
     t_ollama_url();
     t_ollama_maxtok(&g);
     t_key_used();
+    t_provider();
     printf("%d checks, %d failed\n", runs, fails);
     return fails != 0;
 }

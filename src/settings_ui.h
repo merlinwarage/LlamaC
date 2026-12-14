@@ -1672,7 +1672,7 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 else if (!strcmp(f->key, "provider"))
                 {
                     int s = (int)SendMessageW(setCtl[i], CB_GETCURSEL, 0, 0);
-                    n->provider = s >= PROV_LLAMA && s <= PROV_OLLAMA ? s : PROV_LLAMA;
+                    n->provider = s >= 0 && s < PROV_COUNT ? s : PROV_LLAMA;
                 }
                 else
                 {

@@ -1626,7 +1626,7 @@ static char *fs_summarize(J *a)
             slot = 1;
         else if (g_slot_conv[0] && slot_action("save", g_slot_conv))
         {
-            post_msg(14, g_slot_conv);
+            post_msg(MSG_KVSAVED, g_slot_conv);
             restore = 1;
         }
     }
@@ -1640,7 +1640,7 @@ static char *fs_summarize(J *a)
         while (a1 < len && a1 > a0 && ((unsigned char)text[a1] & 0xC0) == 0x80) /* never inside a UTF-8 character */
             a1--;
         snprintf(what, sizeof what, "Summarizing %.120s (part %u of %u)", rel, (unsigned)(i + 1), (unsigned)parts);
-        post_msg(9, what);
+        post_msg(MSG_STATUS, what);
         sb_printf(&u, "Document: %s%s\n-----\n", rel, parts > 1 ? " (one part of it)" : "");
         sb_add(&u, text + a0, a1 - a0);
         sb_puts(&u, parts > 1 ? "\n-----\nSummarize this part in at most 300 words." : "\n-----\nSummarize the document in at most 500 words.");

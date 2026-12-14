@@ -953,11 +953,11 @@ static DWORD WINAPI mcp_boot(LPVOID arg)
     mcp_stop_all();
     tools_clear(1, -1);
     sum = mcp_connect_all();
-    post_msg(9, sum);
+    post_msg(MSG_STATUS, sum);
     free(sum);
     InterlockedExchange(&g_mcp_reload, 0);
     InterlockedExchange(&g_booting, 0);
-    post_msg(16, ""); /* update the MCP button */
+    post_msg(MSG_MCP, ""); /* update the MCP button */
     return 0;
 }
 /* ---------- switching one server on or off (MCP button in the input box) ---------- */
@@ -1000,8 +1000,8 @@ static DWORD WINAPI mcp_toggle_thread(LPVOID arg)
     }
     InterlockedExchange(&s->busy, 0);
     InterlockedExchange(&g_booting, 0);
-    post_msg(9, st);
-    post_msg(16, "");
+    post_msg(MSG_STATUS, st);
+    post_msg(MSG_MCP, "");
     return 0;
 }
 static int mcp_toggle(int idx)

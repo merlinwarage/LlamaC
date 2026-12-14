@@ -506,6 +506,7 @@ res/
 src/
   util.h            string builder, allocation helpers
   json.h            tiny JSON DOM parser
+  provider.h        what differs between llama.cpp, OpenAI-compatible APIs and Ollama
   config.h          settings struct, field table, serialisation
   chat_tree.h       conversation tree, attachments
   regex.h           linear-time regex and glob matcher (grep, glob, find_symbol)

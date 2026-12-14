@@ -114,11 +114,34 @@ enum
 #define WM_APP_KB (WM_APP + 5)   /* knowledge folder scan: lParam = status text (malloc'd), kb_ui.h */
 #define WM_APP_UPDATE (WM_APP + 7) /* update.h: wParam 0 = check done (UpdJob), 1 = download done (UpdDl); malloc'd */
 
+/* WM_APP_MSG: worker and tool threads post a Msg (worker.h post_msg), main_window.h app_msg handles it on the UI
+   thread. MSG_CONTENT / MSG_REASONING must stay 0 / 1 (they index gl / gc). MSG_STATS and every kind from
+   MSG_UNCERTAIN on arrive while text streams and must not flush it (msg_flushes): add new kinds of that sort at the end. */
+enum
+{
+    MSG_CONTENT = 0,     /* answer text */
+    MSG_REASONING = 1,   /* reasoning text */
+    MSG_STATS = 2,       /* stats line (timings / usage / estimate), with every token */
+    MSG_ERROR = 3,       /* request failed: the reason */
+    MSG_DONE = 4,        /* the reply is finished (also after an error) */
+    MSG_TOOLCALLS = 5,   /* the reply's tool_calls JSON */
+    MSG_TOOLRESULT = 6,  /* "id\nname\n[\x02DIFF <len>\n<diff>][\x01IMAGE <dataurl>\n]result" */
+    MSG_TOOLSDONE = 8,   /* every tool of the round finished */
+    MSG_STATUS = 9,      /* status line text */
+    MSG_COMPACTED = 10,  /* compression result: "conv\nkeep\nsummary", "!reason" or "!cancelled" */
+    MSG_UNCERTAIN = 11,  /* uncertain token: "off\tlen\tp\talts" */
+    MSG_PROGRESS = 12,   /* prompt processing: "processed\ttotal\tcache\tms" */
+    MSG_LENGTH = 13,     /* finish_reason length: the reply was cut at Max tokens */
+    MSG_KVSAVED = 14,    /* a chat's KV cache was saved on the server: chat id */
+    MSG_KVFAIL = 15,     /* a chat's KV cache could not be restored: chat id */
+    MSG_MCP = 16,        /* MCP servers started / stopped */
+    MSG_TOOLSTATE = 17   /* a tool call started / ended: "s\tid" / "e\tid\t<o|x|d>" */
+};
 typedef struct
 {
-    int kind;
+    int kind; /* MSG_* */
     char *text;
-} Msg; /* 0 content,1 reasoning,2 stats,3 error,4 done,5 tool_calls,6 tool result,8 tools finished,9 status */
+} Msg;
 
 static HWND hMain, hSearch, hList, hChat, hInput, hStatus, hModel, hHot;
 static HFONT hFont, hFontB, hFontT;

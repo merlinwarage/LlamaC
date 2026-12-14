@@ -8,7 +8,7 @@ static COLORREF tv_green(void) { return G.dark ? RGB(74, 222, 128) : RGB(22, 163
 static COLORREF tv_red(void) { return G.dark ? RGB(248, 113, 113) : RGB(220, 38, 38); }
 static COLORREF tv_amber(void) { return G.dark ? RGB(251, 191, 36) : RGB(217, 119, 6); }
 
-/* ---------- per-call state from the runner (tools.h tool_state_post, kind 17) ----------
+/* ---------- per-call state from the runner (tools.h tool_state_post, MSG_TOOLSTATE) ----------
    Results reach the chat only when the whole round has finished (the verify command is added to the last change),
    so the runner reports each call's start and end separately. Memory only: a ring of the latest calls. */
 typedef struct

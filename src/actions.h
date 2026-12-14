@@ -34,7 +34,7 @@ static void loop_arch_set(Conv *c)
    WM_CTLCOLORSTATIC, so it looks as before in the main window and in the copilot panel. */
 #define ACT_TICK 90
 static int g_act_timer, g_act_frame;
-static int g_prog_shown; /* the status shows prompt progress (main_window.h kind 12) */
+static int g_prog_shown; /* the status shows prompt progress (main_window.h MSG_PROGRESS) */
 static DWORD g_act_t0;
 static int act_on(void) { return busy || g_compacting; }
 /* the colour of the working chat's bar on background bg: green faded in and out, ~1.4 s per cycle (green, not the
@@ -634,19 +634,12 @@ static int est_tokens(Conv *c)
    error taught for this model (modelstats.h ms_ctx_learn) */
 static int ctx_lim(void)
 {
-    int l;
-    if (G.ctx_limit > 0)
-        return G.ctx_limit;
-    if (!cfg_compat(&G))
-        return g_nctx;
-    if (cfg_ollama(&G) && g_nctx > 0)
-        return g_nctx; /* what Ollama loaded the model with (/api/ps) or its Modelfile's num_ctx (http.h) */
-    l = ms_ctxlim();
-    if (cfg_ollama(&G))
-        return l > 0 ? l : OLLAMA_CTX_FALLBACK; /* size not read (yet): what its errors / drops taught, else small */
-    return l > 0 && l < API_CTX_DEFAULT ? l : API_CTX_DEFAULT;
+    int learned = 0;
+    if (G.ctx_limit <= 0 && G.provider != PROV_LLAMA && !(G.provider == PROV_OLLAMA && g_nctx > 0))
+        learned = ms_ctxlim(); /* looked up only when the rule uses it (ctx_lim runs on every gauge paint) */
+    return prov_ctx_lim(G.provider, G.ctx_limit, g_nctx, learned);
 }
-/* an OpenAI-compatible API refused the prompt as too long (main_window kind 3): kind 4 compresses and sends once
+/* an OpenAI-compatible API refused the prompt as too long (MSG_ERROR): MSG_DONE compresses and sends once
    more (g_ovf_retry: only once per send; a second refusal is shown as the error) */
 static int g_ovf_pending, g_ovf_retry, g_ovf_lim;
 
@@ -804,8 +797,8 @@ static void start_gen_px(int parent, int cont, const char *prefill)
         CloseHandle(h);
     else
     { /* the worker's own failure path: error, then done (removes the empty reply, ends busy) */
-        post_msg(3, "Could not start the request thread (out of memory?)");
-        post_msg(4, "");
+        post_msg(MSG_ERROR, "Could not start the request thread (out of memory?)");
+        post_msg(MSG_DONE, "");
         free(j->body);
         SecureZeroMemory(j->key, sizeof j->key);
         free(j);
@@ -856,7 +849,7 @@ static void queue_att_to_pend(void)
     g_queue_natt = 0;
 }
 static int skill_attach(Node *u, const char *text); /* skills.h: "/name" attaches a skill */
-static int g_send_mid; /* the next do_send joins a running task between tool rounds (main_window.h kind 8) */
+static int g_send_mid; /* the next do_send joins a running task between tool rounds (main_window.h MSG_TOOLSDONE) */
 /* a send waits for the server check (http.h srv_check_due): Send shows Stop meanwhile; the text stays in the box until
    the check answers, then do_send runs again (g_send_nocheck) - or, when the server cannot be reached, nothing is
    sent and the text stays there */

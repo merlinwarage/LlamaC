@@ -1,0 +1,179 @@
+/* provider.h - what differs between llama.cpp, an OpenAI-compatible API and Ollama (portable)
+   Every provider rule lives here as a function of the provider number, so a new difference is added in one place.
+   Code that builds requests or talks to servers keeps its own small branches, but asks these functions for the
+   rule. Settings greys out what a provider does not get (config.h cfg_key_used -> settings_ui.h prov_dim).
+
+   llama.cpp (llama-server): the URL is the server root, paths start with /v1; requests may carry llama-server's own
+   fields (timings, progress, slots, sampling extras, template kwargs) and its own endpoints are used (/props,
+   /tokenize, /slots, /apply-template).
+   OpenAI-compatible API: the URL is the API base INCLUDING its version path, as OpenAI's SDKs take it
+   (https://api.openai.com/v1, https://generativelanguage.googleapis.com/v1beta/openai, https://api.anthropic.com/v1).
+   Only OpenAI Chat Completions fields are sent: cloud APIs answer unknown fields with an error.
+   Ollama: the OpenAI wire format too (its /v1 endpoints), so it takes every "compat" path; its URL is the server
+   address like llama-server's, its context size comes from /api/ps or /api/show (http.h ollama_fetch), it gets
+   max_tokens (it ignores max_completion_tokens: measured, 0.40.6) and no proxy. */
+#ifndef LLAMAC_PROVIDER_H
+#define LLAMAC_PROVIDER_H
+
+/* saved numbers (settings "provider" = the Settings combo index): never reorder */
+enum
+{
+    PROV_LLAMA,
+    PROV_OPENAI,
+    PROV_OLLAMA
+};
+#define PROV_COUNT 3
+
+/* OpenAI-compatible APIs report no context size: with Context limit 0 the client works with this one (compression
+   starts ~15% below it, at ~400k) or with a smaller size the API's own "too long" error taught (modelstats.h) */
+#define API_CTX_DEFAULT 470000
+/* Ollama before its context size is known (a send loads the model and reads it first, so this is only used when that
+   failed): small on purpose, Ollama's own default is small and it drops old messages silently when over it */
+#define OLLAMA_CTX_FALLBACK 4096
+
+/* ---------- endpoints and connection ---------- */
+/* the API URL already holds the version path; llama.cpp and Ollama are reached at the server root */
+static const char *prov_ep_chat(int p) { return p == PROV_OPENAI ? "/chat/completions" : "/v1/chat/completions"; }
+static const char *prov_ep_models(int p) { return p == PROV_OPENAI ? "/models" : "/v1/models"; }
+/* a cloud API goes through Windows' proxy settings (direct when none is set), as a browser does; llama.cpp and Ollama
+   are local / LAN servers, reached directly */
+static int prov_proxy(int p) { return p == PROV_OPENAI; }
+/* the server is watched (a check before sending, n_ctx changes reported) and its first listed model is picked when
+   none is set: not for an API (it lists hundreds, some expensive; a paid model is never switched silently) */
+static int prov_watched(int p) { return p != PROV_OPENAI; }
+static int prov_autopick(int p) { return p != PROV_OPENAI; }
+
+/* ---------- what a request carries ---------- */
+/* a sampling field (request key) sent with provider p: everything to llama.cpp; the OpenAI format has no top_k,
+   min_p, repeat_penalty, dry_multiplier or reasoning_budget_tokens */
+static int prov_sends_param(int p, const char *rkey)
+{
+    static const char *const ok[] = {"temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens", "seed", NULL};
+    if (p == PROV_LLAMA)
+        return 1;
+    for (int i = 0; ok[i]; i++)
+        if (!strcmp(ok[i], rkey))
+            return 1;
+    return 0;
+}
+/* the reply-length field: OpenAI deprecated max_tokens (o-series models reject it) and max_completion_tokens is also
+   what Claude's compatibility layer documents; Ollama ignores max_completion_tokens and honours max_tokens */
+static const char *prov_maxtok_key(int p) { return p == PROV_OPENAI ? "max_completion_tokens" : "max_tokens"; }
+/* settings (keys) that only llama.cpp gets: reasoning_format, chat_template_kwargs, reasoning replay, KV slots, the
+   summary's reasoning budget, parallel_tool_calls, logprobs. Keep in step with the compat branches of request.h,
+   compact.h and actions.h (test t_key_used) */
+static int prov_llama_only(const char *key)
+{
+    static const char *const only[] = {"rfmt", "kwargs", "keepthink", "kvslot", "kvdir", "kvmax", "sumbud", "ptc", "logprobs", NULL};
+    for (int i = 0; only[i]; i++)
+        if (!strcmp(only[i], key))
+            return 1;
+    return 0;
+}
+
+/* ---------- context size ---------- */
+/* the size compression and fitting work with. setting = Context limit (0 = none), nctx = the server's size (llama.cpp
+   /props n_ctx, Ollama /api/ps or /api/show; 0 = unknown), learned = the size an API's "too long" error or a silent
+   drop taught for this model (0 = none) */
+static int prov_ctx_lim(int p, int setting, int nctx, int learned)
+{
+    if (setting > 0)
+        return setting;
+    if (p == PROV_LLAMA)
+        return nctx;
+    if (p == PROV_OLLAMA)
+        return nctx > 0 ? nctx : learned > 0 ? learned : OLLAMA_CTX_FALLBACK;
+    return learned > 0 && learned < API_CTX_DEFAULT ? learned : API_CTX_DEFAULT;
+}
+/* Is an API error a "the prompt does not fit the context" error? 1 = yes; *limit = the context size named in the
+   message (0 = none found). Wording differs per provider, so this is best effort: phrases about the context /
+   prompt length, never rate limits ("tokens per min") or the reply size ("max_tokens is too large"). */
+static int api_ctx_overflow(const char *msg, int *limit)
+{
+    static const char *const hit[] = {"context length", "context_length", "context window", "context size", "context limit",
+                                      "maximum context", "prompt is too long", "input token count", "too many tokens",
+                                      "maximum number of tokens", "exceeds the context", "input is too long"};
+    /* the number after these is the limit ("maximum context length is 128000 tokens", "...allowed (1048576)") */
+    static const char *const before[] = {"context length is", "context length of", "context window is", "context window of",
+                                         "context size is", "context size of", "context limit is", "context limit of",
+                                         "maximum number of tokens allowed", "maximum context length",
+                                         "available context size"}; /* Ollama: "...exceeds the available context size (8192 tokens)" */
+    char *l;
+    int is = 0;
+    *limit = 0;
+    if (!msg || !*msg)
+        return 0;
+    l = xstrdup(msg);
+    for (char *p = l; *p; p++)
+        *p = (char)tolower((unsigned char)*p);
+    for (size_t i = 0; i < sizeof hit / sizeof *hit && !is; i++)
+        is = strstr(l, hit[i]) != NULL;
+    if (is && (strstr(l, "per min") || strstr(l, "rate limit") || strstr(l, "tpm")))
+        is = 0; /* "Request too large ... tokens per min (TPM)": a rate limit, not the context */
+    if (is)
+    {
+        for (size_t i = 0; i < sizeof before / sizeof *before && !*limit; i++)
+        {
+            const char *p = strstr(l, before[i]);
+            if (!p)
+                continue;
+            p += strlen(before[i]);
+            while (*p == ' ' || *p == '(' || *p == ':' || *p == '=' || *p == '~')
+                p++;
+            if (isdigit((unsigned char)*p))
+            {
+                long long v = 0;
+                for (; isdigit((unsigned char)*p) || (*p == ',' && isdigit((unsigned char)p[1])); p++)
+                    if (*p != ',' && v < 1000000000)
+                        v = v * 10 + (*p - '0');
+                if (v >= 1000 && v <= 100000000)
+                    *limit = (int)v;
+            }
+        }
+        if (!*limit)
+        { /* Anthropic style: "prompt is too long: 210000 tokens > 200000 maximum" */
+            const char *g = strstr(l, "> "), *m = g ? strstr(g, " maximum") : NULL;
+            if (m)
+            {
+                long long v = 0;
+                const char *p = g + 2;
+                for (; p < m && (isdigit((unsigned char)*p) || *p == ','); p++)
+                    if (*p != ',' && v < 1000000000)
+                        v = v * 10 + (*p - '0');
+                if (p == m && v >= 1000 && v <= 100000000)
+                    *limit = (int)v;
+            }
+        }
+    }
+    free(l);
+    return is;
+}
+
+/* ---------- Ollama ---------- */
+/* Ollama names a model "name:tag" and /v1/models lists that form; ":latest" is matched both ways */
+static int ollama_same(const char *a, const char *b)
+{
+    size_t la = strlen(a), lb = strlen(b);
+    if (!strcmp(a, b))
+        return 1;
+    if (la + 7 == lb && !strncmp(a, b, la) && !strcmp(b + la, ":latest"))
+        return 1;
+    return lb + 7 == la && !strncmp(a, b, lb) && !strcmp(a + lb, ":latest");
+}
+/* An Ollama URL is the server address: a "/v1" (or "/v1/", "/api") copied from Ollama's OpenAI docs is dropped, the
+   paths add it (else ".../v1/v1/chat/completions") */
+static void ollama_url_clean(char *u)
+{
+    size_t n = strlen(u);
+    while (n && (u[n - 1] == '/' || u[n - 1] == ' '))
+        u[--n] = 0;
+    if (n >= 3 && (!strcmp(u + n - 3, "/v1") || !strcmp(u + n - 3, "api")))
+    {
+        if (u[n - 3] == '/')
+            u[n - 3] = 0;
+        else if (n >= 4 && u[n - 4] == '/')
+            u[n - 4] = 0;
+    }
+}
+
+#endif /* LLAMAC_PROVIDER_H */

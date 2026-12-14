@@ -131,7 +131,7 @@ static char *llm_complete(const char *system, const char *user, int max_tokens, 
     if (cfg_compat(&G))
         /* OpenAI-compatible API: standard fields only. No temperature: current Claude models reject values below 1
            and OpenAI's reasoning models accept only the default; max_tokens is deprecated there */
-        sb_printf(&body, "}],\"stream\":true,\"%s\":%d", cfg_ollama(&G) ? "max_tokens" : "max_completion_tokens", max_tokens);
+        sb_printf(&body, "}],\"stream\":true,\"%s\":%d", prov_maxtok_key(G.provider), max_tokens);
     else
         sb_printf(&body, "}],\"stream\":true,\"max_tokens\":%d,\"temperature\":0.2", max_tokens);
     if (id_slot >= 0 && !cfg_compat(&G))
@@ -269,7 +269,7 @@ static char *llm_stream(const char *body, volatile HINTERNET *hslot, volatile LO
                          what, nreason, ntok, pn + cn, cn);
             else
                 snprintf(st, sizeof st, "%s: %ld thinking + %ld answer tokens so far ...", what, nreason, ntok);
-            post_msg(9, st);
+            post_msg(MSG_STATUS, st);
         }
     }
     if (status != 200 && !*cancel)
@@ -346,7 +346,7 @@ static DWORD WINAPI compact_worker(LPVOID arg)
         { /* a server or template that refuses it, or no usable answer: the separate transcript request */
             char st[520];
             snprintf(st, sizeof st, "In-chat summary failed (%s): summarizing a transcript instead ...", err);
-            post_msg(9, st);
+            post_msg(MSG_STATUS, st);
             err[0] = 0;
         }
     }
@@ -371,7 +371,7 @@ static DWORD WINAPI compact_worker(LPVOID arg)
             sb_puts(&m, "\n\n");
             sb_puts(&m, j->rec);
         }
-        post_msg(10, sbs(&m));
+        post_msg(MSG_COMPACTED, sbs(&m));
         free(m.p);
         free(sum);
     }
@@ -379,7 +379,7 @@ static DWORD WINAPI compact_worker(LPVOID arg)
     { /* "!reason" = failed */
         char m[420];
         snprintf(m, sizeof m, "!%s", err[0] ? err : "unknown error");
-        post_msg(10, m);
+        post_msg(MSG_COMPACTED, m);
     }
     free(j->txt);
     free(j->rec);

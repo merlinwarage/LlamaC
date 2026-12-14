@@ -54,7 +54,7 @@ static int url_parse_exact(const char *url, Url *u)
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4 /* Windows 8.1+ */
 #endif
 /* compat = PROV_*: a cloud API goes through the system proxy; llama-server and Ollama are local / LAN servers */
-static DWORD http_access(int compat) { return compat == PROV_OPENAI ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY; }
+static DWORD http_access(int compat) { return prov_proxy(compat) ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY; }
 /* what a WinHTTP / Win32 error code means, for status messages ("" when not one of these) */
 static const char *winhttp_err(DWORD e)
 {
@@ -186,7 +186,7 @@ static void conn_get(Conn *c)
     ReleaseSRWLockShared(&g_conn_lk);
 }
 static void conn_wipe(Conn *c) { SecureZeroMemory(c->key, sizeof c->key); }
-static const char *conn_ep_chat(const Conn *c) { return c->compat == PROV_OPENAI ? "/chat/completions" : "/v1/chat/completions"; }
+static const char *conn_ep_chat(const Conn *c) { return prov_ep_chat(c->compat); }
 static char *http_req_x(const wchar_t *method, const char *ep, const char *body, DWORD recv_ms, char *err, size_t es)
 {
     Conn c;
@@ -243,17 +243,8 @@ typedef struct
 } ModelsJob;
 static volatile LONG g_models_gen;
 /* Ollama's context size for model m: the running model's context_length (/api/ps: what it was really loaded with),
-   else num_ctx from its Modelfile parameters (/api/show); vision from /api/show capabilities. Ollama names a model
-   "name:tag" and /v1/models lists that form; ":latest" is matched both ways. */
-static int ollama_same(const char *a, const char *b)
-{
-    size_t la = strlen(a), lb = strlen(b);
-    if (!strcmp(a, b))
-        return 1;
-    if (la + 7 == lb && !strncmp(a, b, la) && !strcmp(b + la, ":latest"))
-        return 1;
-    return lb + 7 == la && !strncmp(a, b, lb) && !strcmp(a + lb, ":latest");
-}
+   else num_ctx from its Modelfile parameters (/api/show); vision from /api/show capabilities. Names are compared with
+   provider.h ollama_same. */
 static int ollama_ps_ctx(ModelsJob *j, const char *m)
 {
     char *b = http_req_cfg(j->url, j->key, j->compat, L"GET", "/api/ps", NULL, 15000, NULL, 0);
@@ -330,7 +321,7 @@ static void ollama_fetch(ModelsJob *j)
 }
 static void models_fetch(ModelsJob *j)
 {
-    j->models = http_req_cfg(j->url, j->key, j->compat, L"GET", j->compat == PROV_OPENAI ? "/models" : "/v1/models", NULL, 15000, j->err,
+    j->models = http_req_cfg(j->url, j->key, j->compat, L"GET", prov_ep_models(j->compat), NULL, 15000, j->err,
                              sizeof j->err);
     if (j->models && !j->compat)
         j->props = http_req_cfg(j->url, j->key, 0, L"GET", "/props", NULL, 15000, NULL, 0);
@@ -413,13 +404,13 @@ static void models_apply(ModelsJob *j)
             free(w);
         }
     }
-    if (sel < 0 && compat == PROV_OPENAI && G.model[0])
+    if (sel < 0 && !prov_autopick(compat) && G.model[0])
     { /* not in the list (the list may be partial): keep the model chosen in Settings, never switch a paid API silently */
         wchar_t *w = w_from(G.model);
         sel = (int)SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)w);
         free(w);
     }
-    if (sel < 0 && cnt > 0 && compat != PROV_OPENAI)
+    if (sel < 0 && cnt > 0 && prov_autopick(compat))
     { /* llama-server: usually one model; Ollama: local models, no cost; an API lists hundreds (some expensive): there
          the user picks one */
         sel = 0;
@@ -584,7 +575,7 @@ static void srv_result(ModelsJob *j)
             SB t = {0};
             if (strcmp(om, G.model))
                 sb_printf(&t, "model %.120s -> %.120s", om[0] ? om : "(none)", G.model[0] ? G.model : "(none)");
-            if (compat != PROV_OPENAI && on != g_nctx)
+            if (prov_watched(compat) && on != g_nctx)
                 sb_printf(&t, "%sn_ctx %d -> %d", t.n ? ", " : "", on, g_nctx);
             if (compat == PROV_OLLAMA && on <= 0 && g_nctx > 0 && !strcmp(om, G.model))
                 snprintf(st, sizeof st, "Ollama loaded %.120s with a %d-token context.", G.model, g_nctx); /* first load, not a change */
@@ -669,7 +660,7 @@ static void srv_check_send(void) { srv_check_x(1); }
    (Ollama without a known context size: do_send checks anyway, with srv_check_send) */
 static int srv_check_due(DWORD age_ms)
 {
-    if (cfg_compat(&G) == PROV_OPENAI || g_ev_on)
+    if (!prov_watched(G.provider) || g_ev_on)
         return 0;
     return !g_srv_ok || GetTickCount() - g_srv_t > age_ms;
 }

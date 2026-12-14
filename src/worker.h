@@ -21,7 +21,7 @@ static int g_last_cache_n = -1;            /* prompt tokens reused from the serv
 static int g_w_compat;                     /* the running job talks to an OpenAI-compatible API */
 static DWORD g_w_t0;                       /* tick of the job's first streamed output (speed from usage, which has no timings) */
 static int g_w_cut;                        /* worker: 1 = finish_reason "length", 2 = the server sent an error inside the stream */
-static volatile LONG g_w_dropped;          /* tool calls of the last reply not run because they were cut (read by the UI at kind 4) */
+static volatile LONG g_w_dropped;          /* tool calls of the last reply not run because they were cut (read by the UI at MSG_DONE) */
 /* OpenAI-compatible APIs: streamed characters / cpt give a live speed estimate (about one post per second) until the
    usage chunk arrives, and the final figure when it never does. The estimate is status text only: it never sets
    g_last_prompt_n / g_last_pred_n (they drive compression and the cpt calibration). */
@@ -52,7 +52,7 @@ static void est_post(int final)
         k += snprintf(b + k, sizeof b - (size_t)k, " @ ~%.1f t/s", n / secs);
     if (final && k > 0)
         snprintf(b + k, sizeof b - (size_t)k, " ");
-    post_msg(2, b);
+    post_msg(MSG_STATS, b);
 }
 static void handle_line(char *ln)
 {
@@ -73,7 +73,7 @@ static void handle_line(char *ln)
     {
         const char *m = j_str(j_get(err, "message"));
         g_w_cut = 2; /* the reply is not reliable: its tool calls are not run */
-        post_msg(3, m ? m : "Server error");
+        post_msg(MSG_ERROR, m ? m : "Server error");
         j_free(r);
         return;
     }
@@ -86,7 +86,7 @@ static void handle_line(char *ln)
             char b[80];
             snprintf(b, sizeof b, "%d\t%d\t%d\t%d", (int)j_num(j_get(pp, "processed"), 0), (int)j_num(j_get(pp, "total"), 0),
                      (int)j_num(j_get(pp, "cache"), 0), (int)j_num(j_get(pp, "time_ms"), 0));
-            post_msg(12, b);
+            post_msg(MSG_PROGRESS, b);
         }
     }
     {
@@ -94,17 +94,17 @@ static void handle_line(char *ln)
         if (fr && !strcmp(fr, "length"))
         {
             g_w_cut = 1;
-            post_msg(13, "");
+            post_msg(MSG_LENGTH, "");
         }
     }
     if (!g_w_t0 && ((rc && *rc) || (c && *c) || j_get(d, "tool_calls")))
         g_w_t0 = GetTickCount();
     if (rc && *rc)
-        post_msg(1, rc);
+        post_msg(MSG_REASONING, rc);
     if (c && *c)
     {
         J *lp = j_get(j_get(ch0, "logprobs"), "content");
-        post_msg(0, c);
+        post_msg(MSG_CONTENT, c);
         if (lp && lp->t == J_ARR)
         { /* token probabilities ride on the delta the token produced; offsets count from the answer start */
             int off = g_w_off;
@@ -126,7 +126,7 @@ static void handle_line(char *ln)
                         sb_puts(&m, at);
                         sb_printf(&m, "\x1F%.4f\x1E", al < -50 ? 0 : exp(al));
                     }
-                    post_msg(11, sbs(&m));
+                    post_msg(MSG_UNCERTAIN, sbs(&m));
                     free(m.p);
                 }
                 off += len;
@@ -207,7 +207,7 @@ static void handle_line(char *ln)
         g_last_pred_n = gn;
         g_last_cache_n = cn;
         g_w_usage = 1; /* real counts: no estimate over them (Ollama's /v1 sends timings with its usage chunk) */
-        post_msg(2, b);
+        post_msg(MSG_STATS, b);
     }
     else if (g_w_compat && (t = j_get(r, "usage")) != NULL && t->t == J_OBJ)
     { /* OpenAI-compatible API: stream_options.include_usage sends the counts in a last chunk (choices empty) */
@@ -226,7 +226,7 @@ static void handle_line(char *ln)
                 J *ct = j_get(j_get(t, "prompt_tokens_details"), "cached_tokens");
                 g_last_cache_n = ct && ct->t == J_NUM ? (int)ct->num : -1;
             }
-            post_msg(2, b);
+            post_msg(MSG_STATS, b);
         }
     }
     j_free(r);
@@ -258,16 +258,16 @@ static int slot_action_c(const Conn *c, const char *action, const char *conv_id)
         int n = (int)j_num(j_get(j, !strcmp(action, "save") ? "n_saved" : "n_restored"), -1);
         double ms = j_num(j_get(j_get(j, "timings"), !strcmp(action, "save") ? "save_ms" : "restore_ms"), 0);
         snprintf(st, sizeof st, !strcmp(action, "save") ? "KV cache of the previous chat saved (%d tokens, %.1f s)" : "KV cache of this chat restored (%d tokens, %.1f s)", n, ms / 1000);
-        post_msg(9, st);
+        post_msg(MSG_STATUS, st);
         j_free(j);
         free(r);
     }
     else if (strstr(err, "501"))
-        post_msg(9, "KV cache per chat: the server was not started with --slot-save-path");
+        post_msg(MSG_STATUS, "KV cache per chat: the server was not started with --slot-save-path");
     else
     {
         snprintf(st, sizeof st, "KV cache per chat: %s failed (%.300s) - the prompt is processed normally", action, err);
-        post_msg(9, st);
+        post_msg(MSG_STATUS, st);
     }
     return ok;
 }
@@ -306,27 +306,27 @@ static DWORD WINAPI worker(LPVOID arg)
         jc.compat = j->compat;
         if (j->save_id[0] && !j->compat)
         {
-            post_msg(9, "Saving the KV cache of the previous chat ...");
+            post_msg(MSG_STATUS, "Saving the KV cache of the previous chat ...");
             if (slot_action_c(&jc, "save", j->save_id))
-                post_msg(14, j->save_id); /* the UI remembers that this chat can be restored */
+                post_msg(MSG_KVSAVED, j->save_id); /* the UI remembers that this chat can be restored */
         }
         if (j->restore_id[0] && !j->compat && !g_stop)
         {
-            post_msg(9, "Restoring this chat's KV cache ...");
+            post_msg(MSG_STATUS, "Restoring this chat's KV cache ...");
             if (!slot_action_c(&jc, "restore", j->restore_id))
-                post_msg(15, j->restore_id); /* file gone (e.g. deleted by hand): stop asking for it */
+                post_msg(MSG_KVFAIL, j->restore_id); /* file gone (e.g. deleted by hand): stop asking for it */
         }
         conn_wipe(&jc);
     }
-    if (!url_parse(j->url, j->compat == PROV_OPENAI ? "/chat/completions" : "/v1/chat/completions", &u))
+    if (!url_parse(j->url, prov_ep_chat(j->compat), &u))
     {
-        post_msg(3, "Invalid server URL");
+        post_msg(MSG_ERROR, "Invalid server URL");
         goto done;
     }
     ses = WinHttpOpen(L"llamac/1.0", http_access(j->compat), NULL, NULL, 0);
     if (!ses)
     {
-        post_msg(3, "WinHttpOpen failed");
+        post_msg(MSG_ERROR, "WinHttpOpen failed");
         goto done;
     }
     WinHttpSetTimeouts(ses, 5000, 5000, 30000, 0);
@@ -335,7 +335,7 @@ static DWORD WINAPI worker(LPVOID arg)
         req = WinHttpOpenRequest(con, L"POST", u.path, NULL, NULL, NULL, u.secure ? WINHTTP_FLAG_SECURE : 0);
     if (!req)
     {
-        post_msg(3, "Cannot connect to server");
+        post_msg(MSG_ERROR, "Cannot connect to server");
         goto done;
     }
     InterlockedExchangePointer((PVOID volatile *)&g_req, req);
@@ -350,7 +350,7 @@ static DWORD WINAPI worker(LPVOID arg)
             char m[300];
             const char *why = winhttp_err(e);
             snprintf(m, sizeof m, "Connection to the server failed: %s (error %lu)", *why ? why : "network error", (unsigned long)e);
-            post_msg(3, m);
+            post_msg(MSG_ERROR, m);
         }
         goto done;
     }
@@ -397,7 +397,7 @@ static DWORD WINAPI worker(LPVOID arg)
         if (j->compat && !g_w_usage)
             est_post(1); /* the API sent no usage chunk: the final figure is the estimate */
         if (lost)
-            post_msg(3, "Connection to the server was lost - the reply is incomplete");
+            post_msg(MSG_ERROR, "Connection to the server was lost - the reply is incomplete");
     }
     else if (!g_stop)
     {
@@ -405,7 +405,7 @@ static DWORD WINAPI worker(LPVOID arg)
         const char *m = r ? j_str(j_get(j_get(r, "error"), "message")) : NULL;
         char e[600];
         snprintf(e, sizeof e, "HTTP %lu: %.500s", status, m ? m : sbs(&buf));
-        post_msg(3, e);
+        post_msg(MSG_ERROR, e);
         j_free(r);
     }
 done:
@@ -439,11 +439,11 @@ done:
         InterlockedExchange(&g_w_dropped, dropped);
         if (tj)
         {
-            post_msg(5, tj);
+            post_msg(MSG_TOOLCALLS, tj);
             free(tj);
         }
     }
-    post_msg(4, "");
+    post_msg(MSG_DONE, "");
     return 0;
 }
 

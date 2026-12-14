@@ -52,7 +52,7 @@ static int upd_get(const char *url, const wchar_t *accept, size_t max, SB *out, 
     agent[63] = 0;
     _snwprintf(hdr, 200, L"Accept: %ls\r\nX-GitHub-Api-Version: 2022-11-28\r\n", accept);
     hdr[199] = 0;
-    ses = WinHttpOpen(agent, http_access(PROV_OPENAI), NULL, NULL, 0); /* a cloud service: the system proxy applies */
+    ses = WinHttpOpen(agent, http_access(PROV_OPENAI), NULL, NULL, 0); /* GitHub is a cloud service like an API: the system proxy applies */
     if (ses)
     {
         WinHttpSetTimeouts(ses, 10000, 15000, 15000, 30000);

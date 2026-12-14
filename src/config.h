@@ -146,39 +146,12 @@ static const Field FIELDS[] = {
 };
 #define NFIELDS ((int)(sizeof FIELDS / sizeof FIELDS[0]))
 
-/* ---------- server type ----------
-   llama-server: the URL is the server root and the paths start with /v1; the request may carry llama-server's own
-   fields (timings, progress, slots, sampling extras, template kwargs) and its own endpoints are used (/props,
-   /tokenize, /slots, /apply-template).
-   OpenAI-compatible: the URL is the API base INCLUDING its version path, as OpenAI's SDKs take it, e.g.
-   https://api.openai.com/v1, https://generativelanguage.googleapis.com/v1beta/openai or https://api.anthropic.com/v1.
-   Only OpenAI Chat Completions fields are sent: cloud APIs answer unknown fields with an error. */
-/* Providers (saved numbers: never reorder). Ollama speaks the OpenAI wire format too (its /v1 endpoints), so it takes
-   every "compat" path (no llama-server fields, /props, slots, tokenize, template); what is Ollama's own is checked with
-   cfg_ollama: its URL is the server address like llama-server's (paths /v1/...), its context size comes from /api/ps
-   or /api/show (http.h), it gets max_tokens (it ignores max_completion_tokens: measured, 0.40.6) and no proxy. */
-enum
-{
-    PROV_LLAMA,
-    PROV_OPENAI,
-    PROV_OLLAMA
-};
+/* ---------- provider (rules in provider.h) ---------- */
 /* nonzero (the PROV_* value) = the OpenAI wire format: an API or Ollama */
 static int cfg_compat(const Cfg *g) { return g->provider; }
 static int cfg_ollama(const Cfg *g) { return g->provider == PROV_OLLAMA; }
-/* the URL is an API base including its version path (only PROV_OPENAI) */
-static const char *ep_chat(const Cfg *g) { return g->provider == PROV_OPENAI ? "/chat/completions" : "/v1/chat/completions"; }
-static const char *ep_models(const Cfg *g) { return g->provider == PROV_OPENAI ? "/models" : "/v1/models"; }
-/* request keys an OpenAI-compatible API accepts (llama-server's top_k, min_p, repeat_penalty, dry_multiplier and
-   reasoning_budget_tokens are not among them) */
-static int compat_key(const char *rkey)
-{
-    static const char *const ok[] = {"temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens", "seed", NULL};
-    for (int i = 0; ok[i]; i++)
-        if (!strcmp(ok[i], rkey))
-            return 1;
-    return 0;
-}
+static const char *ep_chat(const Cfg *g) { return prov_ep_chat(g->provider); }
+static const char *ep_models(const Cfg *g) { return prov_ep_models(g->provider); }
 static int fidx(const char *key)
 {
     for (int i = 0; i < NFIELDS; i++)
@@ -187,21 +160,17 @@ static int fidx(const char *key)
     return -1;
 }
 /* Does the setting `key` reach the server with provider `prov`? Settings greys out the ones that do not. Sampling
-   fields: compat_key's list (put_gen_params). The others are left out of compat requests in request.h / actions.h
-   (reasoning_format, chat_template_kwargs, reasoning replay, KV slots, the summary's reasoning budget,
-   parallel_tool_calls, logprobs). */
+   fields: provider.h prov_sends_param (put_gen_params); the others: prov_llama_only */
 static int cfg_key_used(const char *key, int prov)
 {
-    static const char *const llama_only[] = {"rfmt", "kwargs", "keepthink", "kvslot", "kvdir", "kvmax", "sumbud", "ptc", "logprobs", NULL};
     int fi;
     if (prov == PROV_LLAMA || !key)
         return 1;
-    for (int i = 0; llama_only[i]; i++)
-        if (!strcmp(llama_only[i], key))
-            return 0;
+    if (prov_llama_only(key))
+        return 0;
     fi = fidx(key);
     if (fi >= 0 && FIELDS[fi].kind == 1 && FIELDS[fi].rkey)
-        return compat_key(FIELDS[fi].rkey);
+        return prov_sends_param(prov, FIELDS[fi].rkey);
     return 1;
 }
 
@@ -317,27 +286,12 @@ static void url_list_add(char *list, size_t cap, const char *url)
 /* the llama-server URL: the saved one, else the current URL while in llama-server mode, else the default */
 static const char *cfg_llurl(const Cfg *g)
 {
-    return g->llurl[0] ? g->llurl : g->provider == 0 && g->url[0] ? g->url : "http://127.0.0.1:8080";
+    return g->llurl[0] ? g->llurl : g->provider == PROV_LLAMA && g->url[0] ? g->url : "http://127.0.0.1:8080";
 }
 /* the Ollama URL: the saved one, else the current URL while in Ollama mode, else Ollama's default address */
 static const char *cfg_olurl(const Cfg *g)
 {
     return g->olurl[0] ? g->olurl : g->provider == PROV_OLLAMA && g->url[0] ? g->url : "http://127.0.0.1:11434";
-}
-/* An Ollama URL is the server address: a "/v1" (or "/v1/", "/api") copied from Ollama's OpenAI docs is dropped, the
-   paths add it (else ".../v1/v1/chat/completions") */
-static void ollama_url_clean(char *u)
-{
-    size_t n = strlen(u);
-    while (n && (u[n - 1] == '/' || u[n - 1] == ' '))
-        u[--n] = 0;
-    if (n >= 3 && (!strcmp(u + n - 3, "/v1") || !strcmp(u + n - 3, "api")))
-    {
-        if (u[n - 3] == '/')
-            u[n - 3] = 0;
-        else if (n >= 4 && u[n - 4] == '/')
-            u[n - 4] = 0;
-    }
 }
 /* key map "url\tkey\n...": the key stored for url into out (1), or "" (0) */
 static int keymap_get(const char *map, const char *url, char *out, size_t cap)
@@ -467,7 +421,7 @@ static void cfg_parse(Cfg *g, char *txt)
         g->compact_pct = 0;
     if (g->toolset < 0 || g->toolset > 5)
         g->toolset = 0;
-    if (g->provider < PROV_LLAMA || g->provider > PROV_OLLAMA)
+    if (g->provider < 0 || g->provider >= PROV_COUNT)
         g->provider = PROV_LLAMA;
     if (g->sumbud < 0)
         g->sumbud = 0;

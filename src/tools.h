@@ -783,7 +783,7 @@ typedef struct
     char *res;
 } TPar;
 /* the chat's tool call lines (render.h tanim_*): "s\tid" when a call starts, "e\tid\t<o|x|d>" when it ended (ok, error,
-   denied); kind 17 */
+   denied); MSG_TOOLSTATE */
 static void tool_state_post(const char *id, int ended, const char *res)
 {
     char m[200];
@@ -793,7 +793,7 @@ static void tool_state_post(const char *id, int ended, const char *res)
         snprintf(m, sizeof m, "s\t%.150s", id);
     else
         snprintf(m, sizeof m, "e\t%.150s\t%c", id, !res ? 'x' : !strncmp(res, "The user denied", 15) ? 'd' : !strncmp(res, "Error", 5) || !strncmp(res, "Not run", 7) ? 'x' : 'o');
-    post_msg(17, m);
+    post_msg(MSG_TOOLSTATE, m);
 }
 static DWORD WINAPI tool_par_thread(LPVOID p)
 {
@@ -858,7 +858,7 @@ static DWORD WINAPI tool_runner(LPVOID arg)
         HANDLE *th = (HANDLE *)calloc((size_t)n, sizeof(HANDLE));
         char st[120];
         snprintf(st, sizeof st, "Running %d read-only tools in parallel ...", n);
-        post_msg(9, st);
+        post_msg(MSG_STATUS, st);
         for (int i = 0; i < n; i++)
         {
             tp[i].nm = nms[i];
@@ -887,7 +887,7 @@ static DWORD WINAPI tool_runner(LPVOID arg)
         {
             char st[200];
             snprintf(st, sizeof st, "Running tool: %.150s ...", nms[i]);
-            post_msg(9, st);
+            post_msg(MSG_STATUS, st);
             snprintf(g_cp_tcid, sizeof g_cp_tcid, "%s", ids[i] ? ids[i] : "");
             tool_state_post(ids[i], 0, NULL);
             t_tool_id = ids[i];
@@ -907,7 +907,7 @@ static DWORD WINAPI tool_runner(LPVOID arg)
         char *out, st[300];
         SB m = {0};
         snprintf(st, sizeof st, "Verifying: %.250s ...", G.verify);
-        post_msg(9, st);
+        post_msg(MSG_STATUS, st);
         out = fs_run_cmd(G.verify, NULL, 300, 0);
         { /* capped here, not by the loop below: that one keeps a file tool's BEGINNING and cut the check's errors
              (at the end) when the free context was small. The change's own result gets at most half the cap; the
@@ -960,7 +960,7 @@ static DWORD WINAPI tool_runner(LPVOID arg)
             free(img);
         }
         sb_puts(&m, res[i]);
-        post_msg(6, sbs(&m));
+        post_msg(MSG_TOOLRESULT, sbs(&m));
         free(m.p);
         free(res[i]);
     }
@@ -975,7 +975,7 @@ static DWORD WINAPI tool_runner(LPVOID arg)
     j_free(arr);
     free(r->calls);
     free(r);
-    post_msg(8, "");
+    post_msg(MSG_TOOLSDONE, "");
     return 0;
 }
 /* cap: most characters per result; conv_id: chat the calls belong to (file checkpoints) */
@@ -992,7 +992,7 @@ static void tool_run_start(const char *calls, size_t cap, const char *conv_id)
     {
         free(r->calls);
         free(r);
-        post_msg(8, "");
+        post_msg(MSG_TOOLSDONE, "");
     }
 }
 

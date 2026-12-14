@@ -16,6 +16,7 @@
 
 #include "src/util.h"
 #include "src/json.h"
+#include "src/provider.h"  /* portable: llama.cpp / API / Ollama rules */
 #include "src/config.h"
 #include "src/chat_tree.h"
 #include "src/regex.h"      /* portable: regex + glob for the grep / glob tools */

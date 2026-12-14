@@ -3,7 +3,7 @@
      session did some work, an auto user message (Node.loop) asks the model for handoff notes, in the same context
      (the server's prompt cache stays valid, only the notes are generated). Tools stay in the request (removing them
      would change the cached prefix); tool calls in that reply are dropped.
-   - After a reply (main_window.h kind 4 -> loop_after_reply): handoff reply -> new chat "<name> - part N+1" with
+   - After a reply (main_window.h msg_done -> loop_after_reply): handoff reply -> new chat "<name> - part N+1" with
      the note and a "continue" message, generation starts there. A reply without tool calls while the update_plan
      checklist has open items -> a "continue" nudge (3 in a row at most). The Max tool rounds limit counts per
      session: reaching it hands off as well.
@@ -149,7 +149,7 @@ static void loop_new_session(Conv *old, const char *notes)
     snprintf(stx, sizeof stx, "LlamaC Loop: session %d started with a fresh context.", part);
     set_status(stx);
 }
-/* main_window.h kind 6: tool result node t was added. When more than the line budget (~50 bytes a line) has been read
+/* main_window.h MSG_TOOLRESULT: tool result node t was added. When more than the line budget (~50 bytes a line) has been read
    since the last save, a reminder goes at its end - where the model looks, unlike the system note it ignored in tests */
 static void loop_tool_result(Conv *c, int t)
 {
@@ -165,7 +165,7 @@ static void loop_tool_result(Conv *c, int t)
         appstr(&c->n[t].content, m);
     }
 }
-/* main_window.h kind 4, before the tool round of the reply that ends the path runs: past 1.6 x the soft limit of
+/* main_window.h msg_done, before the tool round of the reply that ends the path runs: past 1.6 x the soft limit of
    unsaved reading, reading tools (read_file, grep, search_files, find_symbol, summarize_file, MCP) answer "save first"
    instead of running (tools.h tool_execute). A save in the same round counts (loop_unsaved_bytes then stops at it). */
 static void loop_gate_tools(Conv *c)
@@ -185,7 +185,7 @@ static void loop_gate_tools(Conv *c)
         set_status("LlamaC Loop: much read without saving - reading tools wait until the model saves something.");
     }
 }
-/* main_window.h, a reply is complete (kind 4). *cont = tool calls will run; rlim = the tool round limit dropped
+/* main_window.h, a reply is complete (msg_done). *cont = tool calls will run; rlim = the tool round limit dropped
    them. Returns 1 when it started a generation (stays busy). */
 static int loop_after_reply(Conv *c, int node, int *cont, int rlim)
 {

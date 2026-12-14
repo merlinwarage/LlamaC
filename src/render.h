@@ -483,7 +483,7 @@ static void flush_stream_n(size_t maxb)
     {
         ScrollKeep k;
         keep_begin(&k);
-        if (g_pend_kind == 1)
+        if (g_pend_kind == MSG_REASONING)
         {
             if (!g_lt.on && genPhase != 2)
                 lt_begin(NULL);
