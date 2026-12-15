@@ -12,3 +12,4 @@ backup
 CLAUDE.md
 data/chats.json
 *.res
+.claude/notes/
