@@ -104,7 +104,9 @@ enum
     IDC_CP_FLOAT,  /* 158: main window header, "Copilot": back to the floating panel (only in copilot mode) */
     IDC_UPDATE,    /* 159: main window header, "Update": shown when a newer release was found (update.h) */
     IDC_UPDCHECK,  /* 160: Settings, Updates > Check now */
-    IDC_SETSEARCH  /* 161: Settings, the search box above the section list */
+    IDC_SETSEARCH, /* 161: Settings, the search box above the section list */
+    IDC_PROMPTBTN, /* 162: the Prompt button in the input box (presets.h) */
+    IDC_SYSTOOLS   /* 163: Settings, the tool set of the saved prompt being edited */
 };
 #define WM_APP_MSG (WM_APP + 1)
 #define WM_APP_INIT (WM_APP + 2)

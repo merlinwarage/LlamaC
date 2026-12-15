@@ -67,6 +67,18 @@ static void conv_json(SB *s, Conv *c)
         if (c->loop_stall > 0)
             sb_printf(s, ",\"llamacLoopStall\":%d", c->loop_stall);
     }
+    if (c->prompt)
+    { /* the saved prompt this chat uses, and a tool set picked for it (presets.h; ignored by the WebUI) */
+        sb_puts(s, ",\"llamacPrompt\":");
+        sb_json(s, c->prompt);
+    }
+    if (c->tsov > 0)
+        sb_printf(s, ",\"llamacToolset\":%d", c->tsov - 1);
+    if (c->tooloff)
+    {
+        sb_puts(s, ",\"llamacToolsOff\":");
+        sb_json(s, c->tooloff);
+    }
     if (c->digest && c->digest[0])
     { /* the memory digest its system message was sent with (request.h digest_cached; ignored by the WebUI) */
         sb_puts(s, ",\"llamacDigest\":");
@@ -222,6 +234,15 @@ static Conv *conv_from_json(J *o, int newid)
         snprintf(c->loop_next, sizeof c->loop_next, "%s", s);
     if ((s = j_str(j_get(cj, "llamacDigest"))) != NULL && *s)
         c->digest = xstrdup(s);
+    if ((s = j_str(j_get(cj, "llamacPrompt"))) != NULL)
+        c->prompt = xstrdup(s);
+    if ((s = j_str(j_get(cj, "llamacToolsOff"))) != NULL)
+        c->tooloff = xstrdup(s);
+    if (j_get(cj, "llamacToolset"))
+    {
+        int t = (int)j_num(j_get(cj, "llamacToolset"), -1);
+        c->tsov = t >= 0 && t < 100 ? t + 1 : 0;
+    }
     for (J *e = ms->child; e; e = e->next, i++)
     {
         const char *type = j_str(j_get(e, "type"));

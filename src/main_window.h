@@ -202,9 +202,9 @@ static void layout(void)
             MoveWindow(B(IDC_DELM), xr - w2 - 2 - w1, yAct + 2, w1, actH - 4, TRUE);
         }
     }
-    { /* composer row: [+ | Think | T | S | M] [input .........] [Send] - all DOCK_H tall; the input grows upwards */
-        int nb = G.tools_on ? 5 : 2, gw = nb * 42 + 2;
-        const int gids[] = {IDC_ATTACH, IDC_THINKBTN, IDC_TOOLSBTN, IDC_SKILLSBTN, IDC_MCPBTN};
+    { /* composer row: [+ | P | Think | T | S | M] [input .........] [Send] - all DOCK_H tall; the input grows upwards */
+        int nb = G.tools_on ? 6 : 3, gw = nb * 42 + 2;
+        const int gids[] = {IDC_ATTACH, IDC_PROMPTBTN, IDC_THINKBTN, IDC_TOOLSBTN, IDC_SKILLSBTN, IDC_MCPBTN};
         SetRect(&rcTools, left, yRow, left + gw, yRow + DOCK_H);
         for (int i = 0; i < nb; i++)
             MoveWindow(B(gids[i]), left + 3 + i * 42, yRow + 4, 38, DOCK_H - 8, TRUE);
@@ -309,8 +309,8 @@ static void paint_main(HWND h)
             FillRect(dc, &v, lb);
         }
         rrect(dc, &rcTools, 14, cSurf, cBorder);
-        for (int i = 1; i < (G.tools_on ? 5 : 2); i++)
-            { /* thin separators between + / Think / T / S / M */
+        for (int i = 1; i < (G.tools_on ? 6 : 3); i++)
+            { /* thin separators between + / P / Think / T / S / M */
                 RECT v = {rcTools.left + 1 + i * 42, rcTools.top + 12, rcTools.left + 2 + i * 42, rcTools.bottom - 12};
                 FillRect(dc, &v, lb);
             }
@@ -1020,6 +1020,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         mkbtn(h, L"Tools", IDC_TOOLSBTN);
         mkbtn(h, L"Skills", IDC_SKILLSBTN);
         mkbtn(h, L"\x273B", IDC_THINKBTN);
+        mkbtn(h, L"P", IDC_PROMPTBTN);
         mkbtn(h, L"Send", IDC_SEND);
         hFontS = CreateFontW(-13, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
         hFontI = CreateFontW(-17, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
@@ -1359,6 +1360,9 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         case IDC_TOOLSBTN:
             act_tools();
             break;
+        case IDC_PROMPTBTN:
+            act_prompt();
+            break;
         case IDC_SKILLSBTN:
             act_skills();
             break;
@@ -1502,6 +1506,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show)
     cfg_defaults(&G);
     init_data_dir();
     load_all();
+    prompts_init(); /* saved prompts; the global values of what a prompt can set */
     set_theme();
 #ifdef LLAMAC_TOOLTEST
     if (ev_args() < 0) /* --run <prompt.txt> <out.json> [seconds] (evalrun.h) */

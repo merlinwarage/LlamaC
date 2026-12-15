@@ -39,151 +39,13 @@ static void strip_cr(char *s)
     *d = 0;
 }
 
-/* ---------- profiles (saved prompts): data\prompts.json = [{"name":..,"text":..,"remind":..,"toolset":..,"temp":..}, ...]
-   Besides the system prompt a profile keeps the settings that suit a kind of work and a model: the reminder, the
-   tool set, sampling values, the reasoning budget and the template kwargs. Entries of older versions have only
-   name and text; picking them changes only the prompt. */
-static const char *const PROF_KEYS[] = {"remind", "toolset", "temp", "top_k", "top_p", "min_p", "rbud", "kwargs", "tooloff", "skillon"};
-static char s_tooloff[1024]; /* the dialog's copy of G.tooloff (profiles load and save it); applied with OK. The ticks
-                                 themselves are set with the Tools button in the input box (Choose tools ...) */
-static char s_skillon[1024]; /* the dialog's copy of G.skillon (profiles); applied with OK */
-#define NPK ((int)(sizeof PROF_KEYS / sizeof PROF_KEYS[0]))
-typedef struct
-{
-    char name[80];
-    char *text;
-    char *vals[NPK]; /* NULL = not stored in this profile */
-} SysPrompt;
-static SysPrompt *sysP;
-static int nSysP;
-static HWND hSysEdit, hSysCombo;
+/* ---------- saved prompts: Settings only edits them; the Prompt button in the input box picks the one each chat uses
+   (presets.h). The editor: name combo, Save, Delete, the text, and the prompt's tool set (hSysTools). The other
+   values a prompt stores (reminder, sampling, thinking budget, kwargs, tools off, skills) stay as they are in
+   prompts.json; picking a prompt here applies nothing. */
+static HWND hSysEdit, hSysCombo, hSysTools;
+static Cfg *s_view; /* what the page shows: G with the global values of what a chat's prompt can set (prof_base_put) */
 
-static void sysp_free(void)
-{
-    for (int i = 0; i < nSysP; i++)
-    {
-        free(sysP[i].text);
-        for (int k = 0; k < NPK; k++)
-            free(sysP[i].vals[k]);
-    }
-    free(sysP);
-    sysP = NULL;
-    nSysP = 0;
-}
-/* the value a settings control shows (combo: its index), malloc'ed */
-static char *ctl_value(int fi)
-{
-    char b[16];
-    if (fi >= 0 && !strcmp(FIELDS[fi].key, "tooloff"))
-        return xstrdup(s_tooloff);
-    if (fi >= 0 && !strcmp(FIELDS[fi].key, "skillon"))
-        return xstrdup(s_skillon);
-    if (fi < 0 || !setCtl[fi])
-        return NULL;
-    if (!strcmp(FIELDS[fi].key, "toolset"))
-    {
-        snprintf(b, sizeof b, "%d", ts_combo_get(setCtl[fi]));
-        return xstrdup(b);
-    }
-    return get_text(setCtl[fi]);
-}
-static void ctl_set(int fi, const char *v)
-{
-    if (fi >= 0 && v && !strcmp(FIELDS[fi].key, "tooloff"))
-    {
-        snprintf(s_tooloff, sizeof s_tooloff, "%s", v);
-        return;
-    }
-    if (fi >= 0 && v && !strcmp(FIELDS[fi].key, "skillon"))
-    {
-        snprintf(s_skillon, sizeof s_skillon, "%s", v);
-        return;
-    }
-    if (fi < 0 || !setCtl[fi] || !v)
-        return;
-    if (!strcmp(FIELDS[fi].key, "toolset"))
-        ts_combo_set(setCtl[fi], atoi(v));
-    else
-    {
-        wchar_t *w = w_from(v);
-        SetWindowTextW(setCtl[fi], w);
-        free(w);
-    }
-}
-static void sysp_load(void)
-{
-    wchar_t p[MAX_PATH];
-    size_t n;
-    sysp_free();
-    data_path(L"prompts.json", p);
-    char *d = (char *)read_file(p, &n);
-    if (!d)
-        return;
-    J *a = json_parse(d), *c;
-    free(d);
-    if (a && a->t == J_ARR)
-    {
-        int cnt = 0;
-        for (c = a->child; c; c = c->next)
-            cnt++;
-        sysP = (SysPrompt *)calloc(cnt ? cnt : 1, sizeof *sysP);
-        for (c = a->child; c; c = c->next)
-        {
-            const char *nm = j_str(j_get(c, "name")), *tx = j_str(j_get(c, "text"));
-            if (!nm || !*nm)
-                continue;
-            snprintf(sysP[nSysP].name, sizeof sysP[nSysP].name, "%s", nm);
-            sysP[nSysP].text = xstrdup(tx ? tx : "");
-            for (int k = 0; k < NPK; k++)
-            {
-                J *v = j_get(c, PROF_KEYS[k]);
-                char nb[40];
-                sysP[nSysP].vals[k] = NULL;
-                if (v && v->t == J_STR)
-                    sysP[nSysP].vals[k] = xstrdup(v->str);
-                else if (v && v->t == J_NUM)
-                {
-                    fmt_num(nb, v->num);
-                    sysP[nSysP].vals[k] = xstrdup(nb);
-                }
-            }
-            nSysP++;
-        }
-    }
-    j_free(a);
-}
-static void sysp_save(void)
-{
-    wchar_t p[MAX_PATH];
-    SB o = {0};
-    sb_puts(&o, "[\n");
-    for (int i = 0; i < nSysP; i++)
-    {
-        sb_puts(&o, "  {\"name\": ");
-        sb_json(&o, sysP[i].name);
-        sb_puts(&o, ", \"text\": ");
-        sb_json(&o, sysP[i].text);
-        for (int k = 0; k < NPK; k++)
-            if (sysP[i].vals[k])
-            {
-                sb_printf(&o, ", \"%s\": ", PROF_KEYS[k]);
-                sb_json(&o, sysP[i].vals[k]);
-            }
-        sb_puts(&o, i + 1 < nSysP ? "},\n" : "}\n");
-    }
-    sb_puts(&o, "]\n");
-    data_path(L"prompts.json", p);
-    if (!write_atomic(p, o.p, strlen(o.p)))
-        save_fail("prompts.json");
-    free(o.p);
-}
-static int sysp_find(const char *name)
-{
-    for (int i = 0; i < nSysP; i++)
-        if (!_stricmp(sysP[i].name, name))
-            return i;
-    return -1;
-}
 /* combo box text, trimmed (caller frees) */
 static char *sysp_combo_name(void)
 {
@@ -215,47 +77,94 @@ static void sysp_fill_combo(const char *sel)
         free(w);
     }
 }
+/* the editor's tool set combo: item data -1 = the global setting, else the saved set number */
+static void sysp_tools_fill(HWND cb)
+{
+    SendMessageW(cb, CB_SETITEMDATA, (WPARAM)SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Tool set: the global setting"), (LPARAM)-1);
+    for (int i = 0; i < NTOOLSETS; i++)
+    {
+        char t[160];
+        wchar_t *w;
+        snprintf(t, sizeof t, "Tool set: %s", TOOLSETS[i].name);
+        w = w_from(t);
+        SendMessageW(cb, CB_SETITEMDATA, (WPARAM)SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)w), (LPARAM)TOOLSETS[i].id);
+        free(w);
+    }
+}
+static int sysp_ts(const SysPrompt *p) { return p->vals[PK_TOOLSET] && p->vals[PK_TOOLSET][0] ? atoi(p->vals[PK_TOOLSET]) : -1; }
 static void sysp_on_select(void)
 {
     int k = (int)SendMessageW(hSysCombo, CB_GETCURSEL, 0, 0);
+    wchar_t *w;
     if (k < 0 || k >= nSysP)
         return;
-    wchar_t *w = sys_to_edit(sysP[k].text);
+    w = sys_to_edit(sysP[k].text);
     SetWindowTextW(hSysEdit, w);
     free(w);
-    for (int i = 0; i < NPK; i++) /* the profile's other settings (only the ones it stores) */
-        ctl_set(fidx(PROF_KEYS[i]), sysP[k].vals[i]);
+    if (hSysTools)
+        ts_combo_set(hSysTools, sysp_ts(&sysP[k]));
 }
-static void sysp_on_save(HWND h)
+/* the editor's text and tool set under the name in the box (a new prompt or a changed one). quiet (OK): no message,
+   and an unnamed or empty new prompt is not made. 1 = stored or nothing to store */
+static int sysp_store(HWND h, int quiet)
 {
-    char *nm = sysp_combo_name();
+    char *nm = sysp_combo_name(), *tx, v[16];
+    int k, ts = hSysTools ? ts_combo_get(hSysTools) : -1;
     if (!*nm)
     {
+        free(nm);
+        if (quiet)
+            return 1;
         MessageBoxW(h, L"Type a name for this prompt in the box first.", L"Save prompt", MB_OK | MB_ICONINFORMATION);
         SetFocus(hSysCombo);
-        free(nm);
-        return;
+        return 0;
     }
-    char *tx = get_text(hSysEdit);
+    tx = get_text(hSysEdit);
     strip_cr(tx);
-    int k = sysp_find(nm);
-    if (k < 0)
+    k = sysp_find(nm);
+    if ((k >= 0 && !strcmp(sysP[k].text, tx) && sysp_ts(&sysP[k]) == ts) || (k < 0 && quiet && !*tx))
+    { /* unchanged, or a name typed without text */
+        free(tx);
+        free(nm);
+        return 1;
+    }
+    if (k < 0 && (k = sysp_add(nm, "")) < 0)
     {
-        sysP = (SysPrompt *)realloc(sysP, (nSysP + 1) * sizeof *sysP);
-        k = nSysP++;
-        memset(&sysP[k], 0, sizeof sysP[k]);
+        free(tx);
+        free(nm);
+        return 0;
     }
     snprintf(sysP[k].name, sizeof sysP[k].name, "%s", nm);
     free(sysP[k].text);
     sysP[k].text = tx;
-    for (int i = 0; i < NPK; i++)
-    {
-        free(sysP[k].vals[i]);
-        sysP[k].vals[i] = ctl_value(fidx(PROF_KEYS[i]));
-    }
+    free(sysP[k].vals[PK_TOOLSET]);
+    snprintf(v, sizeof v, "%d", ts);
+    sysP[k].vals[PK_TOOLSET] = ts < 0 ? NULL : xstrdup(v);
     sysp_save();
     sysp_fill_combo(sysP[k].name);
     free(nm);
+    return 1;
+}
+/* OK: edits made in the editor are kept, as Save would; text without a name stops OK. 0 = stay in the dialog */
+static int sysp_commit(HWND h)
+{
+    char *nm, *tx;
+    int empty;
+    if (!hSysCombo || !hSysEdit)
+        return 1;
+    nm = sysp_combo_name();
+    tx = get_text(hSysEdit);
+    empty = !*nm && *tx;
+    free(nm);
+    free(tx);
+    if (empty)
+    {
+        MessageBoxW(h, L"The prompt text has no name, so it would be lost. Type a name in the box above it (then OK saves it), or clear the text.",
+                    L"Saved prompts", MB_OK | MB_ICONINFORMATION);
+        SetFocus(hSysCombo);
+        return 0;
+    }
+    return sysp_store(h, 1);
 }
 static void sysp_on_delete(HWND h)
 {
@@ -264,9 +173,9 @@ static void sysp_on_delete(HWND h)
     free(nm);
     if (k < 0)
         return;
-    wchar_t q[160], *wn = w_from(sysP[k].name);
-    _snwprintf(q, 160, L"Delete the saved prompt \"%ls\"?", wn);
-    q[159] = 0;
+    wchar_t q[220], *wn = w_from(sysP[k].name);
+    _snwprintf(q, 220, L"Delete the saved prompt \"%ls\"? Chats that use it then send no system prompt until you pick another.", wn);
+    q[219] = 0;
     free(wn);
     if (MessageBoxW(h, q, L"Delete prompt", MB_YESNO | MB_ICONQUESTION) != IDYES)
         return;
@@ -277,6 +186,9 @@ static void sysp_on_delete(HWND h)
     nSysP--;
     sysp_save();
     sysp_fill_combo("");
+    SetWindowTextW(hSysEdit, L"");
+    if (hSysTools)
+        ts_combo_set(hSysTools, -1);
 }
 
 /* Windows folder dialog; path is the start folder on entry and the choice on return. 1 = chosen. */
@@ -348,9 +260,9 @@ static const SItem SLAY[] = {
     {"model", "Model", "Normally picked in the main window. Type one if the server does not list its models.",
      "Model name sent with each request. Normally chosen in the list at the top of the main window; type one here when the server does not list its models (the name from the provider's docs, e.g. gpt-4.1 or claude-opus-5-5)."},
 
-    {"#", "Prompt & profiles", "A profile keeps the prompt with the reminder, tool set, sampling, thinking budget and kwargs.", NULL, 0xE8BD},
-    {"sys", "System prompt", "Sent at the start of every request. Save stores it as a named profile.",
-     "Sent as the system message at the start of every request. Save / Delete keep named profiles in data\\prompts.json: the prompt together with the reminder, tool set, temperature, top-k/p, min-p, reasoning budget and template kwargs."},
+    {"#", "Prompts", "Saved prompts. The Prompt button in the input box picks one for each chat; here you write and edit them.", NULL, 0xE8BD},
+    {"sys", "Saved prompts", "Pick a prompt to edit it, or type a new name. Save (or OK) stores the text and its tool set.",
+     "Kept in data\\prompts.json. A chat sends its prompt's text as the system message, with the prompt's tool set. Other values a prompt stores (reminder, sampling, thinking budget, kwargs, tools switched off) are kept as they are; what a prompt does not set comes from the settings on this page."},
     {"remind", "Reminder", "Added to the end of your message when it is sent and kept with it; not shown.",
      "A few words added to the end of your message when it is sent, e.g. 'Answer in Hungarian. Keep it short.' Small models follow instructions at the end of the context better than ones at the start. It stays with each message it was sent with (not shown), so the server's prompt cache stays valid; a few tokens per message."},
 
@@ -412,7 +324,7 @@ static const SItem SLAY[] = {
     {"#", "Tools & memory", "What the model may do on its own.", NULL, 0xE90F},
     {"tools", "Enable tools", "Files, memory and MCP servers. Read-only tools run without asking.",
      "Lets the model call tools: file tools (need a root folder), memory and MCP servers. Read-only tools run without asking."},
-    {"toolset", "Tool set", "Which tools the model gets. The Tools button in the input box switches it too.",
+    {"toolset", "Tool set", "Which tools the model gets when the chat's prompt does not choose a tool set. The Tools button in the input box switches it too.",
      "Which tools the model gets; the Tools button in the input box switches it too. All: every tool. Coding: files, search, edit, shell, plan, research. Research: read-only files, summaries, research, memory. Writing: read and write documents, no shell. Chat: date, memory, guides and MCP. None: no tools at all (needed for token confidence shading). Smaller sets mean fewer tool definitions (often 1-3k tokens less per request) and fewer wrong tool choices. Tools unticked in the Tools list stay off in every set; MCP tools are in every set but None."},
     {"fsroot", "Root folder", "File tools work only inside this folder. Empty = no file tools.", "File tools work only inside this folder. Empty = no file tools."},
     {"fswrite", "Write tools", "Write, edit, move and delete files. Each call asks unless auto-approve is on.",
@@ -1601,7 +1513,7 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 sysp_on_select();
         }
         else if (LOWORD(w) == IDC_SYSSAVE)
-            sysp_on_save(h);
+            sysp_store(h, 0);
         else if (LOWORD(w) == IDC_SYSDEL)
             sysp_on_delete(h);
         else if (LOWORD(w) == IDC_BROWSE_FS || LOWORD(w) == IDC_BROWSE_KV || LOWORD(w) == IDC_BROWSE_KB)
@@ -1650,6 +1562,8 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         else if (LOWORD(w) == IDOK)
         {
             int cp_was = G.copilot, lmax0 = G.loop_max;
+            if (!sysp_commit(h)) /* the prompt editor's unsaved text: kept, or OK waits for a name */
+                break;
             char root0[sizeof G.fsroot];
             char conn0[1100]; /* server type, URL, key and model before: a change asks the server again */
             snprintf(conn0, sizeof conn0, "%d|%s|%s|%s", G.provider, G.url, G.key, G.model);
@@ -1663,7 +1577,8 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             for (int i = 0; i < NFIELDS; i++)
             {
                 const Field *f = &FIELDS[i];
-                if (!f->label || !setCtl[i]) /* not in the layout: keep the stored value */
+                if (!f->label || !setCtl[i] || !strcmp(f->key, "sys")) /* not in the layout: keep the stored value; the
+                                                                           prompt box is the saved prompts' editor */
                     continue;
                 if (f->kind == 3)
                     *(int *)((char *)n + f->off) = (SendMessageW(setCtl[i], BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -1687,11 +1602,6 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     free(t);
                 }
             }
-            {
-                char *nm = sysp_combo_name();
-                snprintf(n->sysname, sizeof n->sysname, "%s", nm);
-                free(nm);
-            }
             path_clean(n->fsroot);
             path_clean(n->kvdir);
             path_clean(n->kbdir);
@@ -1712,8 +1622,13 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             memcpy(n->keys, s_keys, sizeof n->keys);
             keymap_set(n->keys, sizeof n->keys, n->url, n->key); /* the key of the URL in use (empty: removed) */
             SecureZeroMemory(s_keys, sizeof s_keys);
-            snprintf(n->tooloff, sizeof n->tooloff, "%s", s_tooloff);
-            snprintf(n->skillon, sizeof n->skillon, "%s", s_skillon);
+            for (int k = 0; k < NPK; k++)
+            { /* what a chat's prompt can set and the page has no control for: the global value, not the prompt's */
+                int fi = fidx(PROF_KEYS[k]);
+                if (fi >= 0 && (!FIELDS[fi].label || !setCtl[fi]))
+                    pf_set(n, fi, g_pbase[k] ? g_pbase[k] : "");
+            }
+            prof_base_take(n); /* the page's values are the global ones; G gets the shown chat's prompt over them */
             AcquireSRWLockExclusive(&g_conn_lk);
             G = *n;
             ReleaseSRWLockExclusive(&g_conn_lk);
@@ -1765,8 +1680,10 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         DestroyWindow(h);
         return 0;
     case WM_DESTROY:
-        sysp_free();
-        hSysEdit = hSysCombo = NULL;
+        hSysEdit = hSysCombo = hSysTools = NULL;
+        free(s_view);
+        s_view = NULL;
+        prompt_sync(1); /* edited prompts or global values: the shown chat follows */
         hUrlEdit = hUrlCombo = NULL;
         SecureZeroMemory(s_keys, sizeof s_keys); /* Cancel: the typed keys go */
         s_keyurl[0] = 0;
@@ -1901,9 +1818,12 @@ static void show_settings(void)
         RegisterClassExW(&wc);
         reg = 1;
     }
-    sysp_load();
-    snprintf(s_tooloff, sizeof s_tooloff, "%s", G.tooloff);
-    snprintf(s_skillon, sizeof s_skillon, "%s", G.skillon);
+    sysp_load(); /* edited by hand meanwhile */
+    free(s_view);
+    if ((s_view = (Cfg *)malloc(sizeof *s_view)) == NULL)
+        return;
+    *s_view = G;
+    prof_base_put(s_view);
     cCard = G.dark ? adj(cPanel, 9) : cBg;
     cCardLn = G.dark ? adj(cPanel, 20) : adj(cBorder, 14);
     sfSec = CreateFontW(-21, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
@@ -2048,7 +1968,7 @@ static void show_settings(void)
         {
             rowH = isSys ? 170 : 34;
             rowY = y + 16 + th + 12;
-            ch = 16 + th + 12 + rowH + 16;
+            ch = 16 + th + 12 + rowH + 16 + (isSys ? 44 : 0); /* the prompt editor: its tool set under the text */
             ty = y + 16;
         }
         else
@@ -2082,37 +2002,43 @@ static void show_settings(void)
         if (f->kind == 3)
         {
             setCtl[fi] = c->tgl = sctl_add(CreateWindowExW(0, L"LCToggle", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, rx, mid - TGH / 2, TGW, TGH, pg, NULL, NULL, NULL));
-            SendMessageW(setCtl[fi], BM_SETCHECK, *(int *)((char *)&G + f->off) ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(setCtl[fi], BM_SETCHECK, *(int *)((char *)s_view + f->off) ? BST_CHECKED : BST_UNCHECKED, 0);
             tip_add(tt, setCtl[fi], it->tip);
             y += ch + 6;
             continue;
         }
         SB v = {0};
         if (f->kind <= 1)
-            sb_puts(&v, (const char *)&G + f->off); /* real text, not the file's escaped form */
+            sb_puts(&v, (const char *)s_view + f->off); /* real text, not the file's escaped form */
         else
-            field_get(&G, f, &v);
-        wchar_t *wv = isSys ? sys_to_edit(G.sys) : w_from(sbs(&v));
+            field_get(s_view, f, &v);
+        wchar_t *wv = isSys ? w_from("") : w_from(sbs(&v));
         if (isSys)
         { /* saved-prompt picker right of the title: [ name combo v ] [Save] [Delete]; the prompt under the text */
             int py = ty + 10;
             hSysCombo = set_combo(pg, rx, py, 220, CBS_DROPDOWN | CBS_AUTOHSCROLL, IDC_SYSLIST);
             SendMessageW(hSysCombo, CB_LIMITTEXT, (WPARAM)(sizeof G.sysname - 1), 0);
             SendMessageW(hSysCombo, CB_SETCUEBANNER, 0, (LPARAM)L"Saved prompts / new name");
-            sysp_fill_combo(G.sysname);
+            sysp_fill_combo(conv_prompt(cur)); /* the shown chat's prompt first */
             ShowWindow(hSysCombo, SW_SHOW);
             set_btn(pg, L"Save", IDC_SYSSAVE, rx + 228, py - 15, 70, 30);
             set_btn(pg, L"Delete", IDC_SYSDEL, rx + 306, py - 15, 76, 30);
-            tip_add(tt, hSysCombo, "Pick a saved prompt, or type a new name and press Save to store the text below under it.");
+            tip_add(tt, hSysCombo, "Pick a saved prompt to edit it, or type a new name and press Save to store the text below under it. The Prompt button in the input box picks the prompt of each chat.");
             hSysEdit = setCtl[fi] = set_field(pg, cx + 18, rowY, fw, rowH, wv, 1, 0);
             SendMessageW(setCtl[fi], EM_SETLIMITTEXT, (WPARAM)(sizeof G.sys - 1), 0);
-            SendMessageW(setCtl[fi], EM_SETCUEBANNER, TRUE, (LPARAM)L"Instructions sent to the model at the start of every chat");
+            SendMessageW(setCtl[fi], EM_SETCUEBANNER, TRUE, (LPARAM)L"Instructions sent to the model as the system message of the chats that use this prompt");
+            hSysTools = set_combo(pg, cx + 18, rowY + rowH + 26, 330, CBS_DROPDOWNLIST, IDC_SYSTOOLS);
+            sysp_tools_fill(hSysTools);
+            ts_combo_set(hSysTools, -1);
+            ShowWindow(hSysTools, SW_SHOW);
+            tip_add(tt, hSysTools, "The tool set of chats that use this prompt. \"The global setting\": the Tool set setting below. Saved with Save or OK.");
+            sysp_on_select();
         }
         else if (!strcmp(f->key, "toolset"))
         {
             setCtl[fi] = set_combo(pg, rx, mid, ctlw, CBS_DROPDOWNLIST, IDC_TOOLSET);
             ts_combo_fill(setCtl[fi]);
-            ts_combo_set(setCtl[fi], G.toolset);
+            ts_combo_set(setCtl[fi], s_view->toolset);
             ShowWindow(setCtl[fi], SW_SHOW);
         }
         else if (!strcmp(f->key, "provider"))

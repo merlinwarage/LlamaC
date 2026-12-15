@@ -53,7 +53,7 @@ The complete description of how LlamaC works: every setting, the exact behaviour
 
 ### Configuration and portability
 
-- **Profiles.** A saved prompt also keeps a reminder, a tool set, sampling values, a reasoning budget and template kwargs.
+- **Prompts per chat.** Saved prompts (`data\prompts.json`) are written in Settings and picked per chat with the **P** button in the input box. See [Prompts](#prompts).
 - **Server-default aware settings.** Sampling parameters left empty are _not sent_, so llama-server's own values apply. Settings are read from `GET /props`.
 - **Full sampling control:** temperature, top-k, top-p, min-p, repeat/presence/frequency penalty, DRY, max tokens, seed, stop strings.
 - **Advanced:** Jinja `chat_template_kwargs`, `reasoning_format`, extra request JSON, and a **Jinja template viewer** (`POST /apply-template`).
@@ -125,13 +125,22 @@ Use a cloud API only for content you are allowed to share with that provider.
 
 **Connection** has the **Provider** (llama.cpp, OpenAI-compatible API, or Ollama), the server URL, the API key (stored encrypted for your Windows account) and the **Model**, which is normally picked from the list in the main window.
 
-Settings is one scrolling page of sections: **Connection**, **Prompt & profiles**, **Sampling**, **Request & template**, **Context & compression**, **Knowledge folder**, **Tools & memory**, **LlamaC Loop**, **Display**, **Copilot** and **Updates**. The list on the left highlights the section in view; click one to glide there (Up / Down / Home / End work when the list has the focus). Each setting is a card with a short description; hover the card or its control for the full explanation of what it does and what an empty value or `0` means. On/off settings are switches, and a click anywhere on the card flips them. Folder fields (root folder, KV slot folder, knowledge folder) have a **Browse...** button that opens a folder picker. Nothing is applied until **OK**.
+Settings is one scrolling page of sections: **Connection**, **Prompts**, **Sampling**, **Request & template**, **Context & compression**, **Knowledge folder**, **Tools & memory**, **LlamaC Loop**, **Display**, **Copilot** and **Updates**. The list on the left highlights the section in view; click one to glide there (Up / Down / Home / End work when the list has the focus). Each setting is a card with a short description; hover the card or its control for the full explanation of what it does and what an empty value or `0` means. On/off settings are switches, and a click anywhere on the card flips them. Folder fields (root folder, KV slot folder, knowledge folder) have a **Browse...** button that opens a folder picker. Nothing is applied until **OK**.
 
 **Search**: the box above the section list (`Ctrl+F` anywhere in Settings) filters the page as you type. A setting stays when every word you type occurs in its name, description, tooltip or settings-file key, or in the name of its section (so `sampling` keeps the whole Sampling section). The list then shows only the sections that still have settings. `Enter` moves to the first setting found, `Esc` clears the search (a second `Esc` closes Settings).
 
 Sampling fields left empty are not sent, so llama-server's own values apply. With Ollama or an OpenAI-compatible API only Temperature, Top P, Presence / Frequency penalty, Max tokens and Seed are sent; Settings greys out the other sampling fields and the llama.cpp-only settings (reasoning format, template kwargs, reasoning replay, KV cache per chat, summary budget, parallel tool calls, token shading) while that provider is selected. Their values are kept and apply again with llama.cpp. The grey hint in each box shows the server value. **Reset** (at the end of Sampling) clears all sampling overrides.
 
-The **System prompt** can hold up to 4095 bytes (accented characters take 2 bytes). **Save** and **Delete** next to the name box keep named **profiles** in `data\prompts.json`. A profile stores the prompt together with the reminder, tool set, the built-in tools switched off, temperature, top-k, top-p, min-p, think budget and template kwargs. To change the prompt limit, edit the size of `sys` in `src/config.h` and rebuild. Model names of any length are supported.
+### Prompts
+
+Saved prompts live in `data\prompts.json`. **Settings only edits them**; the **P** button in the input box picks the one a chat uses.
+
+- **Editing (Settings, Prompts):** pick a prompt by name, or type a new name; change its text (up to 4095 bytes; accented characters take 2) and its **Tool set** (or "the global setting"); **Save** stores it, and **OK** stores unsaved edits too (text without a name stops OK and asks for one). **Delete** removes it; chats that used it then send no system prompt until another is picked (the P button's tooltip says so). Picking a prompt in Settings applies nothing.
+- **Picking (P button):** the menu lists the saved prompts, **No prompt** and **Edit prompts in Settings ...**. The choice is saved with the chat (`llamacPrompt`); new chats start with the prompt picked last (`sysname` in the settings). The button shows the first word of the name; the tooltip shows the whole name and the tool set. Not while a reply is being worked on. Switching in a chat that has messages changes its system message, so a local server reprocesses the chat once (the status line says so).
+- **What a chat sends:** its prompt's text as the system message; each value the prompt stores with a non-empty value (tool set, and if present in the file: reminder, temperature, top-k, top-p, min-p, think budget, template kwargs); for everything else the global value from Settings, never a value left from the prompt of another chat. Tools switched off and skills: the global list plus the prompt's (a prompt can switch tools off and add skills, never undo the global choice).
+- **Tools button in such a chat:** when the chat's prompt sets a tool set, picking another set from the Tools menu, or ticking tools in **Choose tools ...**, changes only that chat (saved with it as `llamacToolset` / `llamacToolsOff`). Otherwise they change the global setting. Picking another prompt clears the chat's own choices. A LlamaC Loop session passes the prompt and these choices to the next session.
+- **Upgrading** from a version with one global system prompt: its text becomes a saved prompt "My prompt" (unless a saved prompt already has the same text; the old list is copied to `prompts.json.bak` first) and every existing chat keeps it, so nothing changes until you pick another. If `prompts.json` cannot be read (not valid JSON), LlamaC says so at start and never overwrites it; the old prompt stays in the settings until the file is fixed.
+- To change the 4095-byte limit, edit the size of `sys` in `src/config.h` and rebuild. Model names of any length are supported.
 
 ## Updates
 
@@ -209,7 +218,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 - **Verify command** (Settings): runs after every tool round that changed files, for example `build.bat` or `npm test`. Its output is added to the tool result, so the model sees build errors straight away. Long output keeps its end and the first failing line (like `run_command`), and the change's own result is shortened first, so the errors survive a nearly full context. It runs in the root folder without asking, because it is your own command.
 - Read-only tools called together in one round run in parallel.
 - Tool results are capped at 60,000 characters, and at about 40% of the free context (shared by the calls of one round). Command output keeps its end, where errors are; other output keeps its beginning. ANSI colours, progress redraws and repeated warning lines are removed from command output.
-- **Tool set** (the **Tools** button in the input box, Settings, or per profile): which tools the model gets.
+- **Tool set** (the **Tools** button in the input box, Settings, or the chat's prompt): which tools the model gets.
 
     | Set        | Built-in tools                                                                                                                                                                                            |
     | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -259,7 +268,7 @@ File tools work only inside the **Root folder** (Settings). A relative root such
 The **Tools 18/21** button in the input box (**Choose tools ...** in its menu) opens a list of the built-in tools available with the current settings. Each row shows a checkbox, the tool's purpose and its approximate cost in tokens per request, and a total at the bottom. Hover the name or the shortened purpose to see the full description.
 
 - **Unticked tools** are not sent to the model. If the model still calls one, for example because it saw it earlier in the chat, the call is refused. The same goes for a tool outside the current **Tool set**: in _Research_, a `write_file` call is refused even when write tools are allowed.
-- **Saved** in the settings, and in a profile when you **Save** the profile. A coding profile can keep the file tools, while a chat profile drops them.
+- **Saved** in the settings. In a chat whose prompt sets a tool set (or that had one picked with the Tools button), the ticks are saved with that chat instead and replace the global list there: for example a prompt with tool set _All_ and a few tools ticked per chat. Picking another prompt for the chat clears them.
 - **The estimate** uses the model's measured characters per token. For a model not used yet it is rough until the first reply.
 - **Tested:** unticking `list_directory`, `read_file` and `search_files` lowered the tool definitions from 2,070 to 1,727 tokens (server tokenizer).
 
@@ -285,7 +294,7 @@ The **S 3/13** button in the input box opens the **Skills** list. It works like 
 - **Ticked skills** are listed, with name and description only, in a `use_skill` tool. The model calls `use_skill` with a skill's name to load its instructions and the list of its other files, and with `file` to read one of those files. Reads stay inside the skill's folder (no `..`, no absolute paths, no links that lead out). `use_skill` is read-only and runs without asking. It is part of Tool set _Chat_, and Tool set _None_ sends no skills.
 - **Suggestions while you type:** a `/` at the start of the input opens a list of skills above the input box. Names that start with what you typed come first, then names that contain it. Ticked skills are listed first and marked with a dot. **Up/Down** choose, **Tab** or **Enter** insert `/name` and a space, **Esc** closes the list, and a click inserts too. With more than 8 matches the list says how many more there are; keep typing to narrow it.
 - **`/name` at the start of a message**, for example `/tdd add tests for the parser`, attaches that skill's `SKILL.md` to your message. This works for any skill found, ticked or not, and even with tools off. For the rest of the session `use_skill` can also read that skill's other files.
-- **Saved** in the settings, and in a profile when you **Save** the profile.
+- **Saved** in the settings. A saved prompt can add skills (its `skillon` in `prompts.json`), never remove them.
 - The list is read again when you open the Skills list, apply Settings, or send a `/name` message. Changing the selection changes the tool definitions, so the server reprocesses the prompt once.
 
 ### AGENTS.md
@@ -436,7 +445,7 @@ Small (9B-35B) models lose track of instructions in long contexts, choose wrong 
     - **On** sends nothing: the model's default effort.
     - **Effort** levels. The levels are the ones llama-server's `/props` lists for the chat template (`reasoning_effort_levels`; Qwen4: low, high, xhigh). When `/props` lists none but the template takes `reasoning_effort`, they are read from the template's comparisons (`reasoning_effort == 'low'`, `not in ('xhigh', 'medium', 'low')`; Ternary-Bonsai: low, medium, xhigh); otherwise low, medium and high. If the server still rejects a level and its error names the accepted ones ("Supported types are ..."), the menu switches to those for that model and the error line says so. When the template takes `reasoning_effort`, the level goes into the template kwargs together with `enable_thinking: true`. When it does not (for example Qwen3), the level becomes a thinking budget (`reasoning_budget_tokens`: low 1,024, medium 4,096, high 16,384 tokens), unless **Think budget** is set in Settings. With an OpenAI-compatible API, the level is sent as `reasoning_effort` (low, medium, high). A level the current model does not offer is not sent; the tooltip says so.
 - **Think budget** (sampling) and **Summary budget** limit reasoning tokens (`reasoning_budget_tokens`, recent llama-server builds).
-- **Profiles:** **Save** next to the prompt name stores the prompt with the reminder, tool set, temperature, top-k, top-p, min-p, think budget and kwargs. Picking the profile sets them all. This fits per-model recommended sampling values.
+- **Prompts per chat:** see [Prompts](#prompts).
 - **Edit reply:** correct the one wrong step of an answer and let the model continue from there (llama-server continues a final assistant message), instead of regenerating everything.
 - **Token confidence** (Display): needs requests without tools (Tool set _None_), because llama-server does not stream token probabilities together with tools. Words below 50% are shaded, and strongly below 20%. Clicking one lists the alternatives and their probabilities. Picking one keeps the answer up to that word and continues from the alternative, as a new branch.
 - **Per-model statistics** (`data\model_stats.json`, shown in the context window): replies cut at max tokens, invalid and repaired tool arguments, unknown tool names, tools outside the set, repeated calls, calls recovered from the reply text, `edit_file` misses and whitespace-tolerant matches. The measured characters per token make the context estimates and the fitting accurate for each model.
@@ -548,7 +557,8 @@ src/
   tools_dlg.h       Built-in tools dialog (shared check-list window)
   skills.h          Agent Skills: discovery, use_skill tool, Skills dialog, /name
   kb_ui.h           knowledge folder: indexing thread, text cache, passages attached on send
-  settings_ui.h     settings dialog, its search, and profiles
+  presets.h         saved prompts, the prompt of each chat (P button), global values
+  settings_ui.h     settings dialog, its search, and the prompt editor
   askview.h         the approval / question card above the input box (tool approvals, ask_user)
   copilot.h         copilot mode: tray icon, global hotkey, floating panel
   update.h          app update: check at start, download, swap llamac.exe, restart

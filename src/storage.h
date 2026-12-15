@@ -124,6 +124,7 @@ static int dpapi_dec(const char *text, char *dst, size_t cap)
     LocalFree(out.pbData);
     return 1;
 }
+static void prof_base_put(Cfg *g); /* presets.h: the global values of what a chat's prompt can set */
 static void cfg_save(void)
 {
     wchar_t p[MAX_PATH];
@@ -132,6 +133,7 @@ static void cfg_save(void)
     SB o = {0};
     data_path(L"settings.v2.txt", p);
     memcpy(g2, &G, sizeof *g2);
+    prof_base_put(g2); /* G holds the shown chat's prompt values: the file keeps the global ones */
     g2->key[0] = 0; /* never written in clear text */
     t = cfg_serialize(g2);
     free(g2);

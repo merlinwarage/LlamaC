@@ -79,6 +79,12 @@ typedef struct
     int loop_stall;                    /* sessions in a row before this one that saved nothing (loop_progress) */
     int lmark;                         /* marked in the sidebar for deleting several (memory only) */
     int fit_thin;                      /* the last request left out earlier turns' reasoning to fit (memory only) */
+    char *prompt; /* the saved prompt this chat uses (presets.h; saved "llamacPrompt"): its name, "" = no prompt,
+                     NULL = not chosen yet (pinned to the last one picked when the chat is first shown) */
+    int tsov;     /* 1 + tool set chosen with the Tools button for this chat, over its prompt's (saved "llamacToolset";
+                     0 = none) */
+    char *tooloff;  /* built-in tools switched off in the Tools list for this chat ("|a|b|", saved "llamacToolsOff"):
+                       replaces the global list and the prompt's; NULL = none (only while the chat owns its tool set) */
     char *digest; /* memory digest in this chat's system message (saved "llamacDigest"; "" = none, NULL = not made yet).
                      Made once (request.h digest_cached): a later memory_save, a restart or another chat must not
                      change the system message - that made the server reprocess the whole chat (measured). */
@@ -182,6 +188,8 @@ static void conv_free(Conv *c)
     free(c->n);
     free(c->name);
     free(c->digest);
+    free(c->prompt);
+    free(c->tooloff);
     free(c);
 }
 static void tk_clear(Node *n)

@@ -900,12 +900,14 @@ static void render_node(const int *p, int i, int n, int base)
         re_nl();
     }
 }
-static void plan_refresh(void); /* planview.h: the plan card follows the chat */
+static void plan_refresh(void);     /* planview.h: the plan card follows the chat */
+static void prompt_sync(int force); /* presets.h: G follows the shown chat's prompt */
 static void render_all(void)
 {
     int *p = NULL, n = 0, start = 0, base = 0, frozen;
     int key = (G.dark ? 1 : 0) | (G.thoughts ? 2 : 0) | (g_cp_on ? 4 : 0) | (g_colw << 3);
     ScrollKeep k;
+    prompt_sync(0); /* every way of showing another chat ends here */
     g_pend.n = 0;
     if (g_pend.p)
         g_pend.p[0] = 0;

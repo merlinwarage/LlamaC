@@ -472,7 +472,17 @@ static void act_skills(void)
     sp.what = "skills";
     sp.liston = 1;
     sp.base = (int)((strlen(SK_INTRO) + strlen(SK_SCHEMA_A) + strlen(SK_SCHEMA_B) + 40) / cpt);
-    if (chk_dialog(owner_wnd(), &sp, G.skillon, sizeof G.skillon))
+    {
+        char list[sizeof G.skillon]; /* the global list: a chat's prompt can only add skills (presets.h) */
+        snprintf(list, sizeof list, "%s", g_pbase[PK_SKILLON] ? g_pbase[PK_SKILLON] : G.skillon);
+        if (!chk_dialog(owner_wnd(), &sp, list, sizeof list))
+        {
+            skills_btn_update();
+            return;
+        }
+        prof_base_set(PK_SKILLON, list);
+        prompt_sync(1);
+    }
     {
         cfg_save();
         skills_register();

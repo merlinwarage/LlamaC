@@ -115,6 +115,10 @@ static void loop_new_session(Conv *old, const char *notes)
     xnotes = st.notes.n ? xstrdup(sbs(&st.notes)) : NULL;
     loop_free(&st);
     c = conv_new();
+    setstr(&c->prompt, conv_prompt(old)); /* the task goes on with the same prompt and tool set */
+    c->tsov = old->tsov;
+    if (old->tooloff)
+        c->tooloff = xstrdup(old->tooloff);
     loop_title(old->name, part, title, sizeof title);
     setstr(&c->name, title);
     c->loop_part = part;

@@ -208,6 +208,7 @@ static void set_busy(int b)
         act_kick();
     else
     {
+        prompt_sync(0); /* the shown chat may have changed while the reply was worked on */
         static const wchar_t *const prog[] = {L"Generating", L"Thinking...", L"Reading the prompt", L"Running tool"};
         wchar_t t[64];
         InvalidateRect(hList, NULL, FALSE); /* the working chat's bar back to normal at once */
@@ -708,6 +709,7 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     int lim = ctx_lim(), est;
     if (!cont)
         g_follow = 1; /* a new message (send, regenerate, edit): show it and follow the reply */
+    prompt_sync(0); /* the chat's prompt, tool set and sampling (not between tool rounds: busy) */
     cur->leaf = parent;
     est = est_tokens(cur);
     g_loop_err = 0;

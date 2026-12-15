@@ -69,7 +69,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 ### Everyday use
 
 - **Copilot mode:** a hotkey opens a small chat panel over any program.
-- Dark and light themes, searchable settings, and profiles for different models and tasks.
+- Dark and light themes, searchable settings, and saved prompts you pick per chat (for example Coding, Code review, Translator).
 - Portable: your chats and settings are stored next to the exe.
 - It tells you when a new version is out and can update itself.
 
@@ -229,9 +229,10 @@ Models of 9B-35B lose track in long contexts, pick wrong tools when they have ma
 - **Use the smallest tool set that fits the task:** Coding, Research, Writing, or Chat.
 - **Let the `research` tool investigate:** it reads in its own context and hands back only a short report, so your chat stays small.
 - **Use the Think button** to turn thinking off or choose an effort level. Low effort is often enough and much faster.
-- **Add a Reminder in a profile:** a line such as "Answer in Hungarian. Keep it short." is added to every message you send, so the model doesn't forget it.
+- **Add a Reminder** (Settings): a line such as "Answer in Hungarian. Keep it short." is added to every message you send, so the model doesn't forget it.
 - **Use guides** for long rules instead of a long system prompt.
-- **Save a profile per model**, with the sampling values its makers recommend.
+- **Set the sampling values the model's makers recommend** in Settings (Sampling).
+- **Pick a prompt per chat** with the **P** button: a coding chat and a translation chat can each keep their own prompt and tool set.
 - **Edit a wrong step** of an answer and let the model continue, instead of regenerating everything.
 
 ## Copilot mode
@@ -248,7 +249,7 @@ Turn on **Copilot mode** (Settings > Copilot) to keep LlamaC in the tray and ask
 Settings is one scrolling page. The list on the left jumps to a section, and the search box (`Ctrl+F`) filters the page as you type. Hover any setting to see a full explanation of what it does.
 
 - **Sampling fields left empty use the server's own values.** The grey hint in each box shows that value.
-- **Profiles:** **Save** next to the prompt name stores the system prompt with its reminder, tool set, switched-off tools and skills, sampling values, think budget and template settings. Pick a profile to switch all of them at once.
+- **Prompts:** Settings is where you write and edit saved prompts: pick one by name (or type a new name), change its text or its tool set, and press **Save** (OK saves too). Which prompt a chat uses is picked with the **P** button in the input box. Each chat remembers its own; new chats start with the one you picked last. Switching the prompt in a chat that already has messages makes a local server read the whole chat again once.
 - **Nothing changes until you press OK.**
 
 ## Updates

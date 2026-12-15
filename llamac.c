@@ -47,6 +47,7 @@
 #include "src/http.h"
 #include "src/worker.h"
 #include "src/text_window.h"
+#include "src/presets.h" /* saved prompts and the prompt of each chat (the Prompt button) */
 #include "src/actions.h"
 #include "src/tools.h" /* tool registry, approval dialog, runner thread */
 #include "src/memory.h"

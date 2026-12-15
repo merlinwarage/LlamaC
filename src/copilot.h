@@ -290,8 +290,8 @@ static void cp_layout(void)
     }
     SendMessageW(hChat, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(14, 14));
     { /* composer: the same arrangement as in the main window, the input grows upwards */
-        int nb = G.tools_on ? 5 : 2, gw = nb * 42 + 2, yRow = yBox + g_boxH - DOCK_H;
-        const int gids[] = {IDC_ATTACH, IDC_THINKBTN, IDC_TOOLSBTN, IDC_SKILLSBTN, IDC_MCPBTN};
+        int nb = G.tools_on ? 6 : 3, gw = nb * 42 + 2, yRow = yBox + g_boxH - DOCK_H;
+        const int gids[] = {IDC_ATTACH, IDC_PROMPTBTN, IDC_THINKBTN, IDC_TOOLSBTN, IDC_SKILLSBTN, IDC_MCPBTN};
         SetRect(&cp_rcTools, left, yRow, left + gw, yRow + DOCK_H);
         for (int i = 0; i < nb; i++)
             MoveWindow(B(gids[i]), left + 3 + i * 42, yRow + 4, 38, DOCK_H - 8, FALSE);
@@ -407,7 +407,7 @@ static void cp_paint(HWND h)
     SetRect(&line, 0, CP_HDR - 1, rc.right, CP_HDR);
     FillRect(dc, &line, lb);
     rrect(dc, &cp_rcTools, 14, cSurf, cBorder);
-    for (int i = 1; i < (G.tools_on ? 5 : 2); i++)
+    for (int i = 1; i < (G.tools_on ? 6 : 3); i++)
     {
         RECT v = {cp_rcTools.left + 1 + i * 42, cp_rcTools.top + 12, cp_rcTools.left + 2 + i * 42, cp_rcTools.bottom - 12};
         FillRect(dc, &v, lb);
@@ -543,7 +543,7 @@ static void cp_create(void)
 /* the controls that move between the main window and the panel */
 static void cp_move(HWND to)
 {
-    HWND c[] = {hChat, hInput, hStatus, B(IDC_ATTACH), B(IDC_THINKBTN), B(IDC_TOOLSBTN), B(IDC_SKILLSBTN), B(IDC_MCPBTN), B(IDC_SEND), hAsk};
+    HWND c[] = {hChat, hInput, hStatus, B(IDC_ATTACH), B(IDC_PROMPTBTN), B(IDC_THINKBTN), B(IDC_TOOLSBTN), B(IDC_SKILLSBTN), B(IDC_MCPBTN), B(IDC_SEND), hAsk};
     for (int i = 0; i < (int)(sizeof c / sizeof c[0]); i++)
         if (c[i])
             SetParent(c[i], to);

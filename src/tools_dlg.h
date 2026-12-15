@@ -462,19 +462,46 @@ static void act_tools(void)
     cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, br.left, br.top - 2, 0, owner_wnd(), NULL);
     DestroyMenu(m);
     if (cmd >= 100 && cmd < 100 + NTOOLSETS)
-    {
-        G.toolset = TOOLSETS[cmd - 100].id;
-        cfg_save(); /* the working rules (only lines for tools in the set) follow at the next request: start_gen */
-        tools_btn_update();
+    { /* the chat's own when its prompt sets one (presets.h), else the global set */
+        int id = TOOLSETS[cmd - 100].id;
+        if (conv_owns_toolset(cur))
+        {
+            cur->tsov = id + 1;
+            cur->dirty = 1;
+        }
+        else
+        {
+            char v[16];
+            snprintf(v, sizeof v, "%d", id);
+            prof_base_set(PK_TOOLSET, v);
+            cfg_save(); /* the working rules (only lines for tools in the set) follow at the next request: start_gen */
+        }
+        prompt_sync(1);
         InvalidateRect(hMain, NULL, FALSE);
         toolset_status();
     }
-    else if (cmd == 1 && tools_dialog(owner_wnd(), G.tooloff, sizeof G.tooloff, G.toolset, G.tools_on))
-    {
-        cfg_save();
-        tools_btn_update();
-        InvalidateRect(hMain, NULL, FALSE);
-        set_status("Built-in tools updated: the next request uses the new selection.");
+    else if (cmd == 1)
+    { /* ticks: the chat's own when it owns its tool set, else the global list */
+        int own = conv_owns_toolset(cur);
+        char list[sizeof G.tooloff];
+        snprintf(list, sizeof list, "%s", own ? G.tooloff : (g_pbase[PK_TOOLOFF] ? g_pbase[PK_TOOLOFF] : ""));
+        if (tools_dialog(owner_wnd(), list, sizeof list, G.toolset, G.tools_on))
+        {
+            if (own)
+            {
+                setstr(&cur->tooloff, list);
+                cur->dirty = 1;
+            }
+            else
+            {
+                prof_base_set(PK_TOOLOFF, list);
+                cfg_save();
+            }
+            prompt_sync(1);
+            InvalidateRect(hMain, NULL, FALSE);
+            set_status(own ? "Built-in tools of this chat updated (it has its own tool set): other chats keep theirs."
+                           : "Built-in tools updated: the next request uses the new selection.");
+        }
     }
 }
 
