@@ -12,26 +12,39 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 <p align="center">
   <img src="docs/main.png" alt="LlamaC chat window" width="49%"> <img src="docs/settings.png" alt="LlamaC settings" width="49%"> <img src="docs/tools.png" alt="LlamaC tools list" width="49%"> <img src="docs/skills.png" alt="LlamaC skills list" width="49%">
 </p>
+<p align="center">
+  <img src="docs/comparison.png" alt="Comparsion" width="100%">
+</p>
 
 ## Contents
 
-- [What it can do](#what-it-can-do)
-- [Quick start](#quick-start)
-- [Using a cloud API](#using-a-cloud-api)
-- [Tools: letting the model work with files](#tools-letting-the-model-work-with-files)
-- [Skills, guides and AGENTS.md](#skills-guides-and-agentsmd)
-- [MCP servers](#mcp-servers)
-- [Memory and your documents](#memory-and-your-documents)
-- [Long chats and long tasks](#long-chats-and-long-tasks)
-- [Tips for small models](#tips-for-small-models)
-- [Copilot mode](#copilot-mode)
-- [Settings](#settings)
-- [Updates](#updates)
-- [Keyboard shortcuts](#keyboard-shortcuts)
-- [Privacy and safety](#privacy-and-safety)
-- [Troubleshooting](#troubleshooting)
-- [Limitations](#limitations)
-- [Building from source](#building-from-source)
+- [LlamaC](#llamac)
+    - [Contents](#contents)
+    - [What it can do](#what-it-can-do)
+        - [Chat](#chat)
+        - [Agent work](#agent-work)
+        - [Memory and knowledge](#memory-and-knowledge)
+        - [Made for small local models](#made-for-small-local-models)
+        - [Everyday use](#everyday-use)
+    - [Quick start](#quick-start)
+    - [Using Ollama](#using-ollama)
+    - [Using a cloud API](#using-a-cloud-api)
+    - [Tools: letting the model work with files](#tools-letting-the-model-work-with-files)
+    - [Skills, guides and AGENTS.md](#skills-guides-and-agentsmd)
+    - [MCP servers](#mcp-servers)
+    - [Memory and your documents](#memory-and-your-documents)
+    - [Long chats and long tasks](#long-chats-and-long-tasks)
+    - [Tips for small models](#tips-for-small-models)
+    - [Copilot mode](#copilot-mode)
+    - [Settings](#settings)
+    - [Updates](#updates)
+    - [Keyboard shortcuts](#keyboard-shortcuts)
+    - [Privacy and safety](#privacy-and-safety)
+    - [Troubleshooting](#troubleshooting)
+    - [Limitations](#limitations)
+    - [Building from source](#building-from-source)
+    - [Contributing](#contributing)
+    - [License](#license)
 
 ## What it can do
 
@@ -172,7 +185,11 @@ MCP servers give the model more tools, for example for databases, browsers or we
     "mcpServers": {
         "files": {
             "command": "npx",
-            "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\MCP"],
+            "args": [
+                "-y",
+                "@modelcontextprotocol/server-filesystem",
+                "C:\\MCP"
+            ],
             "autoApprove": ["read_file"]
         },
         "remote": {
@@ -183,14 +200,14 @@ MCP servers give the model more tools, for example for databases, browsers or we
 }
 ```
 
-| Key           | Meaning                                                     |
-| ------------- | ----------------------------------------------------------- |
-| `command`     | the program that runs a local server, with `args` and `env` |
-| `cwd`         | the folder it starts in (default: your root folder, if set) |
-| `url`         | the address of an HTTP server, with optional `headers`      |
-| `autoApprove` | `true`, or a list of tool names that run without asking     |
-| `timeout`     | seconds per request (default 60)                            |
-| `disabled`    | `true` to skip the server                                   |
+| Key           | Meaning                                                      |
+| ------------- | ------------------------------------------------------------ |
+| `command`     | the program that runs a local server, with `args` and `env`  |
+| `cwd`         | the folder it starts in (default: your root folder, if set)  |
+| `url`         | the address of an HTTP server, with optional `headers`       |
+| `autoApprove` | `true`, or a list of tool names that run without asking      |
+| `timeout`     | seconds per request (default 60)                             |
+| `disabled`    | `true` to skip the server                                    |
 | `onDemand`    | `true` or `false`: always or never load it on demand (below) |
 
 **Large servers are loaded on demand.** A server with many or long tool descriptions (a browser server, for example) would take thousands of tokens of every request. With **Settings > Tools & memory > Load large MCP servers on demand** on (the default), the model sees only the server's name and its tool names, and asks for the full description of the tools it actually needs. This keeps the context free for your work; the price is one extra step the first time the server is used in a chat. Small servers are always sent in full.
