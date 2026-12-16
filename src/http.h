@@ -204,24 +204,69 @@ static char *http_req(const wchar_t *method, const char *ep, const char *body)
 {
     return http_req_t(method, ep, body, 15000);
 }
-/* Copy combo item `idx` into G.model; buffer sized from the real length (long model names overflowed a fixed one). */
+/* The model combo shows short names (config.h model_short: a .gguf path as its file name); the full ids are kept
+   here, in the combo's order (no CBS_SORT): item i is g_mids[i]. */
+static char **g_mids;
+static int g_nmids, g_cmids;
+static void model_list_clear(void)
+{
+    for (int i = 0; i < g_nmids; i++)
+        free(g_mids[i]);
+    g_nmids = 0;
+    SendMessageW(hModel, CB_RESETCONTENT, 0, 0);
+}
+/* adds a model id to the combo; returns its index, -1 when out of memory */
+static int model_list_add(const char *id)
+{
+    char lab[512];
+    wchar_t *w;
+    int idx;
+    if (g_nmids == g_cmids)
+    {
+        int nc = g_cmids ? g_cmids * 2 : 32;
+        char **nm = (char **)realloc(g_mids, (size_t)nc * sizeof *nm);
+        if (!nm)
+            return -1;
+        g_mids = nm;
+        g_cmids = nc;
+    }
+    model_short(id, lab, sizeof lab);
+    w = w_from(lab);
+    idx = (int)SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)w);
+    free(w);
+    if (idx < 0)
+        return -1;
+    if (idx != g_nmids)
+    { /* never happens without CBS_SORT; keep the two in step anyway */
+        SendMessageW(hModel, CB_DELETESTRING, (WPARAM)idx, 0);
+        return -1;
+    }
+    g_mids[g_nmids++] = xstrdup(id);
+    return idx;
+}
+static const char *model_id_at(int idx) { return idx >= 0 && idx < g_nmids ? g_mids[idx] : NULL; }
+/* the combo's tooltip: the full id when the list shows a shorter name */
+static void model_tip_update(void)
+{
+    const char *id = model_id_at((int)SendMessageW(hModel, CB_GETCURSEL, 0, 0));
+    char lab[512], tip[700];
+    if (id)
+        model_short(id, lab, sizeof lab);
+    if (id && strcmp(lab, id))
+        snprintf(tip, sizeof tip, "Model: %.600s", id);
+    else
+        snprintf(tip, sizeof tip, "Model");
+    main_tip(hModel, tip);
+}
+/* Copy combo item `idx` into G.model (the full id, not the short name shown). */
 static void model_from_combo(int idx)
 {
-    LRESULT n = SendMessageW(hModel, CB_GETLBTEXTLEN, (WPARAM)idx, 0);
-    if (n == CB_ERR || n < 0)
+    const char *id = model_id_at(idx);
+    if (!id)
         return;
-    wchar_t *w = (wchar_t *)malloc(((size_t)n + 1) * sizeof(wchar_t));
-    if (!w)
-        return;
-    SendMessageW(hModel, CB_GETLBTEXT, (WPARAM)idx, (LPARAM)w);
-    char *u = u_from(w);
-    free(w);
-    if (u)
-    {
-        strncpy(G.model, u, sizeof G.model - 1);
-        G.model[sizeof G.model - 1] = 0;
-        free(u);
-    }
+    strncpy(G.model, id, sizeof G.model - 1);
+    G.model[sizeof G.model - 1] = 0;
+    model_tip_update();
 }
 /* ---------- model list and server properties, fetched in the background ----------
    At start-up, after Settings and on the refresh button. A server that does not answer (remote, or not started)
@@ -343,7 +388,7 @@ static void models_apply(ModelsJob *j)
     J *r;
     int sel = -1, cnt = 0, compat = j->compat;
     char info[600], *err = j->err;
-    SendMessageW(hModel, CB_RESETCONTENT, 0, 0);
+    model_list_clear();
     memset(srvdef, 0, sizeof srvdef);
     effort_reset(); /* known only from llama-server's /props */
     if (compat)
@@ -357,9 +402,8 @@ static void models_apply(ModelsJob *j)
     b = j->models; /* the job keeps ownership; freed by the caller */
     if (!b && compat && G.model[0])
     { /* some APIs do not list models for this key: the model typed in Settings is used as it is */
-        wchar_t *w = w_from(G.model);
-        SendMessageW(hModel, CB_SETCURSEL, (WPARAM)SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)w), 0);
-        free(w);
+        SendMessageW(hModel, CB_SETCURSEL, (WPARAM)model_list_add(G.model), 0);
+        model_tip_update();
         snprintf(info, sizeof info, "Model list not available (%.200s) - using the model from Settings: %.100s", err, G.model);
         set_status(info);
         return;
@@ -377,38 +421,25 @@ static void models_apply(ModelsJob *j)
         const char *id = j_str(j_get(m, "id"));
         if (!id)
             continue;
-        wchar_t *w = w_from(id);
-        int idx = (int)SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)w);
-        free(w);
+        int idx = model_list_add(id);
+        if (idx < 0)
+            continue;
         if (!strcmp(id, G.model))
             sel = idx;
         cnt++;
     }
     if (sel < 0 && compat == PROV_OLLAMA && G.model[0])
     { /* Ollama lists "name:tag": a model saved as "name" is "name:latest" */
-        for (int i = 0; i < cnt && sel < 0; i++)
-        {
-            LRESULT tl = SendMessageW(hModel, CB_GETLBTEXTLEN, (WPARAM)i, 0);
-            wchar_t *w = tl > 0 && tl < 1024 ? (wchar_t *)malloc(((size_t)tl + 1) * sizeof(wchar_t)) : NULL;
-            char *u8;
-            if (!w)
-                continue;
-            SendMessageW(hModel, CB_GETLBTEXT, (WPARAM)i, (LPARAM)w);
-            u8 = u_from(w);
-            if (u8 && ollama_same(u8, G.model))
+        for (int i = 0; i < g_nmids && sel < 0; i++)
+            if (ollama_same(g_mids[i], G.model))
             {
                 sel = i;
                 model_from_combo(i);
             }
-            free(u8);
-            free(w);
-        }
     }
     if (sel < 0 && !prov_autopick(compat) && G.model[0])
     { /* not in the list (the list may be partial): keep the model chosen in Settings, never switch a paid API silently */
-        wchar_t *w = w_from(G.model);
-        sel = (int)SendMessageW(hModel, CB_ADDSTRING, 0, (LPARAM)w);
-        free(w);
+        sel = model_list_add(G.model);
     }
     if (sel < 0 && cnt > 0 && prov_autopick(compat))
     { /* llama-server: usually one model; Ollama: local models, no cost; an API lists hundreds (some expensive): there
@@ -418,6 +449,7 @@ static void models_apply(ModelsJob *j)
     }
     if (sel >= 0)
         SendMessageW(hModel, CB_SETCURSEL, (WPARAM)sel, 0);
+    model_tip_update();
     j_free(r);
     if (compat == PROV_OLLAMA)
     {

@@ -144,6 +144,22 @@ static void layout(void)
         }
         x -= 250;
         MoveWindow(hModel, x, 17, 250, 300, TRUE);
+        { /* the root folder, left of the model list: as wide as its name, within 96..180 */
+            HWND rb = B(IDC_ROOTBTN);
+            wchar_t t[MAX_PATH];
+            SIZE sz = {0, 0};
+            HDC dc = GetDC(hMain);
+            HGDIOBJ o = SelectObject(dc, hFontS);
+            int rw;
+            GetWindowTextW(rb, t, MAX_PATH);
+            GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz);
+            SelectObject(dc, o);
+            ReleaseDC(hMain, dc);
+            rw = sz.cx + (hFontIcon ? 10 + 18 + 6 : 12) + 12;
+            rw = rw < 96 ? 96 : rw > 180 ? 180 : rw;
+            x -= 6 + rw;
+            MoveWindow(rb, x, 17, rw, 28, TRUE);
+        }
         SetRect(&rcTitle, x0 + 22, 0, x - 12, 59); /* above the header line at y 59: its fill erased the line */
     }
     int cw = Wr - 48;
@@ -321,6 +337,108 @@ static void paint_main(HWND h)
     EndPaint(h, &ps);
 }
 /* the header's cog: Settings, Export, Import, Template (they were four buttons) */
+/* ---------- the file tools root folder (header button left of the model list) ----------
+   Was a Settings field until 2026-12-16. Changing it here does what Settings' OK did for it: save, register the
+   tools again (file tools come and go with it), restart MCP servers that run in it. */
+static void root_btn_update(void)
+{
+    HWND b = B(IDC_ROOTBTN);
+    wchar_t rfull[MAX_PATH], *name = L"No folder";
+    char tip[MAX_PATH * 3 + 300], *u = NULL;
+    int have = G.fsroot[0] && fs_root(rfull, NULL), missing = 0;
+    if (!b)
+        return;
+    if (have)
+    {
+        wchar_t *sl = wcsrchr(rfull, L'\\');
+        name = sl && sl[1] ? sl + 1 : rfull; /* "C:\\" stays whole */
+        missing = GetFileAttributesW(rfull) == INVALID_FILE_ATTRIBUTES;
+        u = u_from(rfull);
+    }
+    SetWindowTextW(b, name);
+    if (!have)
+        snprintf(tip, sizeof tip, "File tools root folder: none, so the model has no file tools.\nClick to choose one.");
+    else
+        snprintf(tip, sizeof tip, "File tools root folder: %s\nThe file tools work only inside it.%s%s\nClick to change it.", u ? u : G.fsroot,
+                 missing ? "\nThis folder does not exist." : "", G.tools_on ? "" : "\nTools are off (Settings > Enable tools).");
+    free(u);
+    main_tip(b, tip);
+    InvalidateRect(b, NULL, FALSE);
+}
+static void root_set(const char *path)
+{
+    char old[sizeof G.fsroot];
+    snprintf(old, sizeof old, "%s", G.fsroot);
+    AcquireSRWLockExclusive(&g_conn_lk);
+    snprintf(G.fsroot, sizeof G.fsroot, "%s", path);
+    path_clean(G.fsroot);
+    ReleaseSRWLockExclusive(&g_conn_lk);
+    if (!strcmp(old, G.fsroot))
+        return;
+    cfg_save();
+    tools_apply_settings(); /* the file tools exist only with a root folder; project skills come from it */
+    if (g_mcp_started && !g_mcp_reload)
+    { /* MCP servers without a "cwd" run in the root folder: restart them in the new one */
+        int any = 0;
+        for (int i = 0; i < g_nsrv; i++)
+            any |= g_srv[i] && g_srv[i]->nocwd && !g_srv[i]->off;
+        if (any)
+            mcp_start_async();
+    }
+    root_btn_update();
+    layout();
+    InvalidateRect(hMain, &rcTitle, FALSE);
+    tools_btn_update();
+    skills_btn_update();
+    {
+        char st[sizeof G.fsroot + 80];
+        if (G.fsroot[0])
+            snprintf(st, sizeof st, "File tools root folder: %s", G.fsroot);
+        else
+            snprintf(st, sizeof st, "No root folder: the file tools are off");
+        set_status(st);
+    }
+}
+static void act_root(void)
+{
+    enum
+    {
+        R_PICK = 1,
+        R_OPEN,
+        R_CLEAR
+    };
+    HWND b = B(IDC_ROOTBTN);
+    HMENU m = CreatePopupMenu();
+    RECT br;
+    wchar_t rfull[MAX_PATH] = L"";
+    int have = G.fsroot[0] && fs_root(rfull, NULL), exists = have && GetFileAttributesW(rfull) != INVALID_FILE_ATTRIBUTES, cmd, wk = act_on();
+    AppendMenuW(m, MF_STRING | (wk ? MF_GRAYED : 0), R_PICK, wk ? L"Choose folder...  (after the reply)" : L"Choose folder...");
+    AppendMenuW(m, MF_STRING | (exists ? 0 : MF_GRAYED), R_OPEN, L"Open in Explorer");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING | (have && !wk ? 0 : MF_GRAYED), R_CLEAR, L"No root folder (file tools off)");
+    GetWindowRect(b, &br);
+    cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, br.left, br.bottom + 2, 0, hMain, NULL);
+    DestroyMenu(m);
+    if (cmd == R_PICK && !act_on())
+    {
+        wchar_t path[MAX_PATH];
+        wcsncpy(path, exists ? rfull : L"", MAX_PATH - 1);
+        path[MAX_PATH - 1] = 0;
+        if (pick_folder(hMain, L"Root folder for the file tools", path, MAX_PATH))
+        {
+            char *u = u_from(path);
+            if (u && strlen(u) < sizeof G.fsroot)
+                root_set(u);
+            else if (u)
+                set_status("That folder path is too long for the root folder");
+            free(u);
+        }
+    }
+    else if (cmd == R_OPEN && exists)
+        ShellExecuteW(hMain, L"open", rfull, NULL, NULL, SW_SHOWNORMAL);
+    else if (cmd == R_CLEAR && !act_on())
+        root_set("");
+}
 static void act_cog(void)
 {
     HWND b = B(IDC_SET);
@@ -1007,6 +1125,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             mkbtn(h, hFontIcon ? L"\uE713" : L"\u2699", IDC_SET);
         }
         mkbtn(h, hFontIcon ? L"\uE72C" : L"\u21BB", IDC_REFRESH); /* Fluent / MDL2 "Refresh", like the cog */
+        mkbtn(h, L"", IDC_ROOTBTN); /* the file tools root folder (act_root); its text: root_btn_update */
         mkbtn(h, L"Regenerate", IDC_REGEN);
         mkbtn(h, L"Edit last", IDC_EDIT);
         mkbtn(h, L"Edit reply", IDC_EDITREPLY);
@@ -1048,6 +1167,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         main_tip(B(IDC_UPDATE), "A newer LlamaC is available: see what is new and update (replaces llamac.exe and README.md, then restarts)");
         main_tip(B(IDC_SET), "Settings, export or import a chat, prompt template");
         main_tip(B(IDC_REFRESH), "Reconnect: read the model list and the server's properties again");
+        root_btn_update();
         main_tip(B(IDC_ATTACH), "Attach files: images, audio, text, PDF, DOCX, XLSX. You can also drop files here or paste with Ctrl+V. With attachments waiting, a click lists them: remove one or all, or add more.");
         main_tip(B(IDC_SEND), "Send (Enter). Shift+Enter starts a new line. While the model works this is Stop, and Enter queues your message.");
         main_tip(B(IDC_DELC), "Delete this chat (Ctrl+Shift+D). To delete several: Ctrl+click or Shift+click them in the list "
@@ -1327,6 +1447,9 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             break;
         case IDC_REFRESH:
             refresh_models();
+            break;
+        case IDC_ROOTBTN:
+            act_root();
             break;
         case IDC_ATTACH:
         {

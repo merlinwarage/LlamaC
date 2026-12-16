@@ -86,7 +86,7 @@ enum
     IDC_QUEUE,
     IDC_CONTEXT,
     IDC_TOOLSET,
-    IDC_BROWSE_FS,
+    IDC_BROWSE_FS, /* 143: unused since 2026-12-16 (the root folder moved to the main window header); kept so later ids stay */
     IDC_BROWSE_KV,
     IDC_MCPBTN,
     IDC_TOOLSBTN,
@@ -106,7 +106,8 @@ enum
     IDC_UPDCHECK,  /* 160: Settings, Updates > Check now */
     IDC_SETSEARCH, /* 161: Settings, the search box above the section list */
     IDC_PROMPTBTN, /* 162: the Prompt button in the input box (presets.h) */
-    IDC_SYSTOOLS   /* 163: Settings, the tool set of the saved prompt being edited */
+    IDC_SYSTOOLS,  /* 163: Settings, the tool set of the saved prompt being edited */
+    IDC_ROOTBTN    /* 164: main window header, the file tools root folder (left of the model list) */
 };
 #define WM_APP_MSG (WM_APP + 1)
 #define WM_APP_INIT (WM_APP + 2)

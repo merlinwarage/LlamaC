@@ -211,7 +211,7 @@ static char *research_call(J *a)
         return xstrdup("Error: 'task' is required: say what to find out, with the context the sub-agent needs.");
     tools = tools_schema_filter(rs_keep);
     if (!tools)
-        return xstrdup("Error: the research sub-agent has no tools to work with (set a file tools root folder in Settings).");
+        return xstrdup("Error: the research sub-agent has no tools to work with (the user can choose a file tools root folder with the folder button in the main window).");
     { /* its whole conversation has to fit the context with room for the report */
         double b = (lim * 0.8 - 3000) * g_cpt;
         budget = b < 12000 ? 12000 : (size_t)b;

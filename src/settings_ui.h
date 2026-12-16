@@ -2,7 +2,8 @@
 #ifndef LLAMAC_SETTINGS_UI_H
 #define LLAMAC_SETTINGS_UI_H
 
-static void layout(void); /* main_window.h */
+static void layout(void);          /* main_window.h */
+static void root_btn_update(void); /* main_window.h: the header's root folder button */
 /* ---------- settings window (values left empty = use llama-server's own) ---------- */
 static HWND hSet, setCtl[NFIELDS];
 static HWND hUrlEdit, hUrlCombo; /* Server URL: plain box for llama.cpp and Ollama, editable list of APIs */
@@ -323,10 +324,9 @@ static const SItem SLAY[] = {
 
     {"#", "Tools & memory", "What the model may do on its own.", NULL, 0xE90F},
     {"tools", "Enable tools", "Files, memory and MCP servers. Read-only tools run without asking.",
-     "Lets the model call tools: file tools (need a root folder), memory and MCP servers. Read-only tools run without asking."},
+     "Lets the model call tools: file tools (need a root folder: the folder button left of the model list), memory and MCP servers. Read-only tools run without asking."},
     {"toolset", "Tool set", "Which tools the model gets when the chat's prompt does not choose a tool set. The Tools button in the input box switches it too.",
      "Which tools the model gets; the Tools button in the input box switches it too. All: every tool. Coding: files, search, edit, shell, plan, research. Research: read-only files, summaries, research, memory. Writing: read and write documents, no shell. Chat: date, memory, guides and MCP. None: no tools at all (needed for token confidence shading). Smaller sets mean fewer tool definitions (often 1-3k tokens less per request) and fewer wrong tool choices. Tools unticked in the Tools list stay off in every set; MCP tools are in every set but None."},
-    {"fsroot", "Root folder", "File tools work only inside this folder. Empty = no file tools.", "File tools work only inside this folder. Empty = no file tools."},
     {"fswrite", "Write tools", "Write, edit, move and delete files. Each call asks unless auto-approve is on.",
      "Adds write_file, edit_file, create_directory, move_path and delete_file. Each call asks for approval unless auto-approve is on."},
     {"shell", "Shell commands", "run_command in cmd.exe, starting in the root folder. Not sandboxed.",
@@ -1516,9 +1516,9 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             sysp_store(h, 0);
         else if (LOWORD(w) == IDC_SYSDEL)
             sysp_on_delete(h);
-        else if (LOWORD(w) == IDC_BROWSE_FS || LOWORD(w) == IDC_BROWSE_KV || LOWORD(w) == IDC_BROWSE_KB)
+        else if (LOWORD(w) == IDC_BROWSE_KV || LOWORD(w) == IDC_BROWSE_KB)
         {
-            int bw = LOWORD(w), fi = fidx(bw == IDC_BROWSE_FS ? "fsroot" : bw == IDC_BROWSE_KV ? "kvdir" : "kbdir");
+            int bw = LOWORD(w), fi = fidx(bw == IDC_BROWSE_KV ? "kvdir" : "kbdir");
             if (fi >= 0 && setCtl[fi])
             {
                 char *cv = get_text(setCtl[fi]);
@@ -1541,7 +1541,7 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     free(wc);
                 }
                 free(cv);
-                if (pick_folder(h, bw == IDC_BROWSE_FS ? L"Root folder for the file tools" : bw == IDC_BROWSE_KV ? L"KV slot folder (llama-server --slot-save-path)" : L"Knowledge folder (documents to search when you send a message)", path, MAX_PATH))
+                if (pick_folder(h, bw == IDC_BROWSE_KV ? L"KV slot folder (llama-server --slot-save-path)" : L"Knowledge folder (documents to search when you send a message)", path, MAX_PATH))
                     SetWindowTextW(setCtl[fi], path);
             }
         }
@@ -1564,10 +1564,8 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             int cp_was = G.copilot, lmax0 = G.loop_max;
             if (!sysp_commit(h)) /* the prompt editor's unsaved text: kept, or OK waits for a name */
                 break;
-            char root0[sizeof G.fsroot];
             char conn0[1100]; /* server type, URL, key and model before: a change asks the server again */
             snprintf(conn0, sizeof conn0, "%d|%s|%s|%s", G.provider, G.url, G.key, G.model);
-            snprintf(root0, sizeof root0, "%s", G.fsroot);
             key_follow_shown(); /* a URL changed without leaving its box (Enter): the key box must match it */
             Cfg *n = (Cfg *)malloc(sizeof *n); /* the new settings are made in a copy and swapped in at once under
                                                  g_conn_lk: requests on other threads read URL / key with conn_get */
@@ -1602,7 +1600,6 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     free(t);
                 }
             }
-            path_clean(n->fsroot);
             path_clean(n->kvdir);
             path_clean(n->kbdir);
             path_clean(n->url); /* pasted with blanks or quotes around it */
@@ -1639,18 +1636,11 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 g_loop_fail_conv = NULL; /* stopped at Max sessions: a higher limit lets the loop go on in that chat */
             tools_apply_settings();
             kb_settings_apply(); /* knowledge folder: index it now, or drop the index when it was switched off */
-            if (strcmp(root0, G.fsroot) && g_mcp_started && !g_mcp_reload)
-            { /* MCP servers without a "cwd" run in the root folder: restart them in the new one */
-                int any = 0;
-                for (int i = 0; i < g_nsrv; i++)
-                    any |= g_srv[i] && g_srv[i]->nocwd && !g_srv[i]->off;
-                if (any)
-                    mcp_start_async();
-            }
             cp_apply(); /* copilot mode: tray icon and hotkey on / off */
             if (!cp_was && G.copilot) /* just turned on: go to the panel now, not only after the tray (posted: it runs
                                          once this dialog is gone and the main window is active again) */
                 PostMessageW(hMain, WM_COMMAND, IDC_CP_FLOAT, 0);
+            root_btn_update(); /* dim, and its tip, while tools are off */
             layout(); /* the MCP and Tools buttons in the input box come and go with "Enable tools" */
             mcp_btn_update();
             tools_btn_update();
@@ -1719,7 +1709,7 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
 /* ---------- building the page ---------- */
 static int set_below(const char *k)
 { /* wide values: the control goes under the text, the card's full width */
-    return !strcmp(k, "sys") || !strcmp(k, "url") || !strcmp(k, "fsroot") || !strcmp(k, "kvdir") || !strcmp(k, "kbdir") || !strcmp(k, "kwargs") || !strcmp(k, "custom");
+    return !strcmp(k, "sys") || !strcmp(k, "url") || !strcmp(k, "kvdir") || !strcmp(k, "kbdir") || !strcmp(k, "kwargs") || !strcmp(k, "custom");
 }
 static int set_ctl_w(const SItem *it, const Field *f)
 { /* width of a control right of the text */
@@ -2089,9 +2079,9 @@ static void show_settings(void)
             tip_add(tt, G.provider == PROV_OPENAI ? hUrlEdit : hUrlCombo, it->tip); /* the shown one gets it below */
             ShowWindow(setCtl[fi], SW_SHOW);
         }
-        else if (!strcmp(f->key, "fsroot") || !strcmp(f->key, "kvdir") || !strcmp(f->key, "kbdir"))
+        else if (!strcmp(f->key, "kvdir") || !strcmp(f->key, "kbdir"))
         { /* folder: field + Browse (the folder picker) */
-            int bid = !strcmp(f->key, "fsroot") ? IDC_BROWSE_FS : !strcmp(f->key, "kvdir") ? IDC_BROWSE_KV : IDC_BROWSE_KB;
+            int bid = !strcmp(f->key, "kvdir") ? IDC_BROWSE_KV : IDC_BROWSE_KB;
             setCtl[fi] = set_field(pg, cx + 18, rowY, fw - 108, rowH, wv, 0, 0);
             tip_add(tt, set_btn(pg, L"Browse...", bid, cx + 18 + fw - 100, rowY + 1, 100, rowH - 2), "Choose the folder");
         }

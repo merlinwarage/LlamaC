@@ -372,6 +372,35 @@ static void path_clean(char *s)
     memmove(s, a, n);
     s[n] = 0;
 }
+/* the model list's text for a model id: a file path (llama-server lists the .gguf it loaded, e.g.
+   "C:\models\Qwen3-27B-Q4_K_M.gguf" or "/models/x.gguf") shows as its file name without ".gguf"; other ids
+   ("openai/gpt-4o", "hf.co/user/repo:Q4_K_M") stay whole, since their "/" parts tell models apart */
+static void model_short(const char *id, char *out, size_t cap)
+{
+    size_t n = strlen(id);
+    int gguf = n > 5 && (id[n - 5] == '.') && (id[n - 4] | 32) == 'g' && (id[n - 3] | 32) == 'g' && (id[n - 2] | 32) == 'u' && (id[n - 1] | 32) == 'f';
+    const char *b = id;
+    if (!cap)
+        return;
+    if (gguf || strchr(id, '\\') || id[0] == '/' || (id[0] && id[1] == ':'))
+    {
+        for (const char *p = id; *p; p++)
+            if (*p == '/' || *p == '\\')
+                b = p + 1;
+        n = strlen(b);
+        if (gguf && n > 5)
+            n -= 5;
+        if (!n)
+        { /* "C:\models\" or ".gguf": nothing left, show the id */
+            b = id;
+            n = strlen(id);
+        }
+    }
+    if (n >= cap)
+        n = cap - 1;
+    memcpy(out, b, n);
+    out[n] = 0;
+}
 static void field_set(Cfg *g, const Field *f, const char *v)
 {
     char *base = (char *)g + f->off;

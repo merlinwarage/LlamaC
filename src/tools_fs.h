@@ -89,7 +89,7 @@ static const char *fs_resolve(const char *rel, wchar_t *out)
 {
     wchar_t rfull[MAX_PATH], rfinal[MAX_PATH], joined[MAX_PATH * 2], full[MAX_PATH], tmp[MAX_PATH], fin[MAX_PATH];
     if (!G.fsroot[0])
-        return "the file tools root folder is not configured (Settings)";
+        return "the file tools root folder is not set (the user chooses it with the folder button in the main window)";
     if (!fs_root(rfull, rfinal))
         return "the configured root folder does not exist";
     wchar_t *wp = w_from(rel && *rel ? rel : ".");

@@ -134,11 +134,11 @@ With tools on, the model decides by itself when to read a file, search, make a c
 - **Questions from the model** (`ask_user`) appear in the same place. Click an answer (or press `Alt+1`...), or type your own in the input box and press `Enter`. `Esc` closes the question without an answer.
 - **Screenshots** always ask, even with auto-approve.
 
-**To set it up** (Settings > Tools & memory):
+**To set it up:**
 
-1. Turn on **Enable tools**. Your server must run with `--jinja`, and the model must support tool calling.
-2. Set the **Root folder**. The file tools can only reach files inside it.
-3. Turn on **Write tools** if the model may change files, and **Shell commands** if it may run commands. Commands are not sandboxed: they can do anything your Windows account can.
+1. Turn on **Enable tools** (Settings > Tools & memory). Your server must run with `--jinja`, and the model must support tool calling.
+2. Choose the **root folder** with the folder button left of the model list, at the top of the window. The file tools can only reach files inside it. The same button opens the folder in Explorer, or removes it (no file tools).
+3. In Settings, turn on **Write tools** if the model may change files, and **Shell commands** if it may run commands. Commands are not sandboxed: they can do anything your Windows account can.
 
 **Tool sets** decide which tools the model gets. Fewer tools means a shorter prompt and fewer wrong choices, which matters most for small models. Switch them with the **Tools** button in the input box.
 

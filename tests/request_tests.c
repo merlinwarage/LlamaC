@@ -508,6 +508,29 @@ static void t_ollama_url(void)
     CHECK(!strcmp(cfg_olurl(&g), "http://127.0.0.1:11434")); /* an API's URL is not Ollama's */
 }
 /* provider.h: the rules per provider in one place */
+/* model list text: a .gguf path shows as its file name, other ids stay whole */
+static void t_model_short(void)
+{
+    char b[64];
+    model_short("C:\\models\\Qwen3-27B-Q4_K_M.gguf", b, sizeof b);
+    CHECK(!strcmp(b, "Qwen3-27B-Q4_K_M"));
+    model_short("/home/u/models/gemma-3.GGUF", b, sizeof b);
+    CHECK(!strcmp(b, "gemma-3"));
+    model_short("models/x.gguf", b, sizeof b);
+    CHECK(!strcmp(b, "x"));
+    model_short("D:\\llm\\mistral", b, sizeof b);
+    CHECK(!strcmp(b, "mistral"));
+    model_short("openai/gpt-4o", b, sizeof b);
+    CHECK(!strcmp(b, "openai/gpt-4o"));
+    model_short("hf.co/unsloth/Qwen3-GGUF:Q4_K_M", b, sizeof b);
+    CHECK(!strcmp(b, "hf.co/unsloth/Qwen3-GGUF:Q4_K_M"));
+    model_short("qwen3:8b", b, sizeof b);
+    CHECK(!strcmp(b, "qwen3:8b"));
+    model_short("C:\\models\\", b, sizeof b);
+    CHECK(!strcmp(b, "C:\\models\\"));
+    model_short("C:\\m\\abcdefghij.gguf", b, 5);
+    CHECK(!strcmp(b, "abcd"));
+}
 static void t_provider(void)
 {
     /* context size: the setting wins; llama.cpp = n_ctx; Ollama = n_ctx, else learned, else the fallback; an API =
@@ -1365,6 +1388,7 @@ int main(int argc, char **argv)
     t_ollama_maxtok(&g);
     t_key_used();
     t_provider();
+    t_model_short();
     printf("%d checks, %d failed\n", runs, fails);
     return fails != 0;
 }

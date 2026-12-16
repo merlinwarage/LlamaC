@@ -247,7 +247,7 @@ static void draw_btn(DRAWITEMSTRUCT *d)
         }
         if (pressed)
             bg = adj(bg, G.dark ? 14 : -10);
-        if (id == IDCANCEL || id == IDC_RESET)
+        if (id == IDCANCEL || id == IDC_RESET || id == IDC_ROOTBTN) /* the root folder: framed like the model list next to it */
         {
             ln = cBorder;
         }
@@ -256,6 +256,29 @@ static void draw_btn(DRAWITEMSTRUCT *d)
     FillRect(dc, &r, pb);
     DeleteObject(pb);
     rrect(dc, &r, 14, bg, ln);
+    if (id == IDC_ROOTBTN)
+    { /* header: folder glyph + the root folder's name (main_window.h root_btn_update sets the text); dim while the
+         file tools cannot use it (no folder, or tools off) */
+        wchar_t t[MAX_PATH];
+        RECT ri = r, rt = r;
+        GetWindowTextW(d->hwndItem, t, MAX_PATH);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, hot ? cFg : G.fsroot[0] && G.tools_on ? cFg : cDim);
+        ri.left += 10;
+        ri.right = ri.left + 18;
+        if (hFontIcon)
+        {
+            SelectObject(dc, hFontIcon);
+            DrawTextW(dc, L"", -1, &ri, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            rt.left = ri.right + 6;
+        }
+        else
+            rt.left += 12;
+        rt.right -= 10;
+        SelectObject(dc, hFontS);
+        DrawTextW(dc, t, -1, &rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        return;
+    }
     wchar_t t[64];
     GetWindowTextW(d->hwndItem, t, 64);
     SelectObject(dc, id == IDC_NEW || id == IDC_SEND ? hFontB : (id == IDC_SET || id == IDC_REFRESH) && hFontIcon ? hFontIcon : id == IDC_SET ? hFontSym : hFont);
