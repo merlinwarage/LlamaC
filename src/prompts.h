@@ -101,6 +101,8 @@ static const char *SUMMARY_IN_CHAT =
 #define FIT_STUB_HEAD "[Earlier result of "
 #define FIT_STUB_AGAIN_FMT " removed: the same call was made again later, its newer result follows below (%llu lines, %llu characters here).]"
 #define FIT_STUB_FMT " removed to save context: %llu lines, %llu characters. Call the tool again if you still need it.]"
+/* after the stub of a long run_command result: its exit code and failure lines (textops.h tx_cmd_brief) follow */
+#define FIT_STUB_CMD "\nKept from it:\n"
 /* in the system message when fitting left out early turns */
 #define FIT_DROPPED_FMT "[%d earlier message(s) were left out of this request to fit the context window.]"
 /* a tool result cut to its per-call cap (textops.h tx_clip / tx_clip_cmd) */

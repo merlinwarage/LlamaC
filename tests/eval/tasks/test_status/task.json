@@ -1,0 +1,3 @@
+{
+  "prompt": "Run the unit tests with `python -m unittest discover -s tests -v` and tell me which tests fail and, for each, the function in stock.py that causes it and what that function does wrong. Do not change any files."
+}

@@ -163,8 +163,9 @@ static const struct
     const char *name, *desc;
 } TOOLSETS[] = {
     {0, "All", "every available tool"},
-    {3, "Coding", "find, read, edit and write files, run commands, plan, research"},
-    {4, "Research", "read and search files, summaries, research, memory, guides - nothing is changed"},
+    {6, "General", "read, search and write files and documents, summaries, helper agents, memory - no commands"},
+    {3, "Coding", "find, read, edit and write files, run commands, plan, helper agents"},
+    {4, "Research", "read and search files, summaries, helper agents, memory, guides - nothing is changed"},
     {5, "Writing", "read and write documents, summaries, plan - no shell"},
     {1, "Chat", "date, memory, guides, MCP"},
     {2, "None", "no tools"},
@@ -192,6 +193,10 @@ static int toolset_allows(int set, const Tool *t) /* the tool set alone, ignorin
                                          "use_skill", NULL};
     static const char *const research[] = {"list_directory", "read_file", "search_files", "grep", "glob", "find_symbol", "summarize_file",
                                            "agent", "get_datetime", "read_guide", "use_skill", "ask_user", "update_plan", NULL};
+    /* everyday work for non-programmers: documents, notes, the web through MCP; no shell, no code tools, nothing that
+       moves or deletes files */
+    static const char *const general[] = {"list_directory", "read_file", "search_files", "grep", "glob", "summarize_file", "write_file",
+                                          "edit_file", "agent", "get_datetime", "read_guide", "use_skill", "ask_user", "update_plan", NULL};
     static const char *const writing[] = {"list_directory", "read_file", "search_files", "glob", "summarize_file", "write_file", "edit_file",
                                           "get_datetime", "read_guide", "use_skill", "ask_user", "update_plan", NULL};
     const char *n = t->rname;
@@ -213,8 +218,20 @@ static int toolset_allows(int set, const Tool *t) /* the tool set alone, ignorin
         return str_in(n, research) || !strncmp(n, "memory_", 7);
     case 5:
         return str_in(n, writing);
+    case 6:
+        return str_in(n, general) || !strncmp(n, "memory_", 7);
     }
     return 1;
+}
+/* MCP tools a research sub-agent could use (research.h rs_keep): the agent tool without a root folder (caller holds
+   tl_enter) */
+static int ag_mcp_any_locked(void)
+{
+    for (int i = 0; i < g_ntools; i++)
+        if (g_tools[i].kind == 1 ? !mcp_srv_lazy(g_tools[i].srv)
+                                 : !strcmp(g_tools[i].rname, "mcp_tools") && !name_in_list(G.tooloff, g_tools[i].name))
+            return 1;
+    return 0;
 }
 /* sent with the request: tool set minus the Tools dialog's off list, minus the tools of MCP servers loaded on demand
    (reached through mcp_tools / mcp_call; a direct call by their full name still runs: toolset_allows) */
@@ -222,8 +239,9 @@ static int tool_in_set(const Tool *t)
 {
     if (t->kind == 0 && name_in_list(G.tooloff, t->name))
         return 0;
-    if (t->kind == 0 && !strcmp(t->rname, "agent") && !prov_subagents(G.provider, g_nslots))
-        return 0; /* sub-agents not possible (yet) with this server: research.h */
+    if (t->kind == 0 && !strcmp(t->rname, "agent") &&
+        (!prov_subagents(G.provider, g_nslots) || (!G.fsroot[0] && !ag_mcp_any_locked())))
+        return 0; /* sub-agents not possible (yet) with this server, or nothing to work with: research.h */
     if (t->kind == 1 && mcp_srv_lazy(t->srv))
         return 0;
     return toolset_allows(G.toolset, t);
@@ -944,7 +962,8 @@ static DWORD WINAPI tool_runner(LPVOID arg)
             sb_puts(&m, G.verify);
             sb_puts(&m, "]\n");
             room = r->cap > m.n + 1500 ? r->cap - m.n : 1500;
-            tx_clip_cmd(&m, out, room > 6000 ? 6000 : room);
+            if (!tx_cmd_passed(&m, out)) /* a pass: its status and last lines; a failure: what the model needs to fix it */
+                tx_clip_cmd(&m, out, room > 6000 ? 6000 : room);
         }
         free(out);
         res[lastw] = m.p;

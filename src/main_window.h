@@ -218,9 +218,11 @@ static void layout(void)
             MoveWindow(B(IDC_DELM), xr - w2 - 2 - w1, yAct + 2, w1, actH - 4, TRUE);
         }
     }
-    { /* composer row: [+ | P | Think | T | S | M] [input .........] [Send] - all DOCK_H tall; the input grows upwards */
+    { /* composer row: [+ | Think | P | T | S | M] [input .........] [Send] - all DOCK_H tall; the input grows upwards.
+         Left to right in override order: the prompt may set the tool set, the Tools button overrides it for the chat;
+         the three tool buttons stay last, so nb 3 (tools off) hides them as one group. copilot.h cp_move: the same. */
         int nb = G.tools_on ? 6 : 3, gw = nb * 42 + 2;
-        const int gids[] = {IDC_ATTACH, IDC_PROMPTBTN, IDC_THINKBTN, IDC_TOOLSBTN, IDC_SKILLSBTN, IDC_MCPBTN};
+        const int gids[] = {IDC_ATTACH, IDC_THINKBTN, IDC_PROMPTBTN, IDC_TOOLSBTN, IDC_SKILLSBTN, IDC_MCPBTN};
         SetRect(&rcTools, left, yRow, left + gw, yRow + DOCK_H);
         for (int i = 0; i < nb; i++)
             MoveWindow(B(gids[i]), left + 3 + i * 42, yRow + 4, 38, DOCK_H - 8, TRUE);
@@ -839,8 +841,94 @@ static void msg_tool_result(char *id)
 }
 
 /* MSG_TOOLSDONE: all tools of this round finished */
+/* ----- "/agent kind task": the user delegates (actions.h do_send) -----
+   The agent call goes into the chat as if the model had made it and runs as a tool round; after it the model answers
+   from the report (msg_tools_done), so nothing depends on the model choosing to delegate. */
+
+/* 1 = run it (kind, *task set), 0 = not this command (send the text as usual), -1 = refused: the status line says
+   why and the text stays in the box */
+static int agent_cmd_check(const char *text, char *kind, size_t kn, const char **task)
+{
+    char st[400];
+    const char *why = NULL;
+    int r = agent_cmd_parse(text, 0, kind, kn, task), i, ok;
+    if (r && (r = agent_cmd_parse(text, skill_exists("agent"), kind, kn, task)) == 0)
+        return 0; /* the user's skill called "agent" */
+    if (!r)
+        return 0;
+    if (r < 0)
+    {
+        snprintf(g_send_why, sizeof g_send_why, "Usage: /agent research|review|check <task> - say what the sub-agent should do (the message is still in the box).");
+        set_status(g_send_why);
+        return -1;
+    }
+    prompt_sync(0); /* the chat's tool set */
+    tl_enter();
+    i = G.tools_on ? tool_index_locked("agent") : -1;
+    ok = i >= 0 && tool_in_set(&g_tools[i]);
+    if (i < 0)
+        why = "the tools are off (Settings)";
+    else if (!ok)
+        why = !prov_subagents(G.provider, g_nslots)       ? "the server's slot count is not known yet (llama-server did not answer /props)"
+              : name_in_list(G.tooloff, g_tools[i].name)   ? "it is switched off in the Tools list"
+              : !toolset_allows(G.toolset, &g_tools[i])    ? "this chat's tool set does not include it"
+                                                           : "there is no file tools root folder and no MCP tool to work with";
+    else if (strcmp(kind, "research") && !G.fsroot[0]) /* the checks agent_call makes: refused here, nothing sent */
+        why = "review and check need a file tools root folder (research works with the MCP tools)";
+    else if (!strcmp(kind, "check") && !ag_cmd_ok_locked())
+        why = "check runs commands, and run_command is not available in this chat (tool set, Tools list or Settings)";
+    tl_leave();
+    if (why)
+    {
+        snprintf(st, sizeof st, "/agent is not available: %s. The message is still in the box.", why);
+        snprintf(g_send_why, sizeof g_send_why, "%s", st);
+        set_status(st);
+        return -1;
+    }
+    return 1;
+}
+/* the user message u is in the chat: add the agent call under it and run it */
+static void agent_cmd_start(int u, const char *kind, const char *task)
+{
+    SB calls = {0};
+    char id[64];
+    int a, lim = ctx_lim(), est = est_tokens(cur);
+    size_t cap = 60000;
+    snprintf(id, sizeof id, "call_user_%llx", (unsigned long long)now_ms());
+    agent_cmd_calls(&calls, id, kind, task);
+    if (g_compacting && g_compact_early && !g_ccancel && (lim <= 0 || est < 0 || est <= ctx_trigger(lim)))
+        compact_cancel(); /* an early summary is not needed yet (as in start_gen) */
+    ag_shared_owner(cur); /* the agent's "replaced the cache" note belongs to this chat's next request */
+    g_follow = 1;
+    a = node_add(cur, u, ROLE_ASSIST);
+    setstr(&cur->n[a].tcalls, calls.p);
+    if (G.model[0])
+        setstr(&cur->n[a].model, G.model);
+    cur->leaf = a;
+    cur->dirty = 1;
+    cur->mod = now_ms();
+    genConv = cur;
+    genNode = a;
+    genPhase = 0;
+    g_gen_live = 0;
+    g_stop = 0;
+    g_toolround = 1;
+    if (lim > 0 && est >= 0)
+    { /* the share of the free context a tool result may use (done_run_tools) */
+        long long fr = (long long)lim - est - reply_reserve(&G, lim);
+        cap = fr > 0 ? (size_t)(fr * 0.4 * g_cpt) : 4000;
+    }
+    set_busy(1);
+    render_all();
+    set_status("Running the agent ...");
+    loop_gate_tools(cur);
+    tool_run_start(calls.p, cap, cur->id);
+    free(calls.p);
+}
+
 static void msg_tools_done(void)
 {
+    int sr;
     if (g_stop || !genConv)
     {
         set_busy(0);
@@ -857,11 +945,15 @@ static void msg_tools_done(void)
         save_all();
         set_busy(0);
         g_send_mid = 1;
-        queue_flush(); /* do_send: the user node under the last tool result, then the next generation */
+        sr = queue_flush(); /* do_send: the user node under the last tool result, then the next generation */
         g_send_mid = 0;
-        if (!busy && wc == cur) /* nothing was sent (an empty message): the task goes on as before */
+        if (!busy && wc == cur) /* nothing was sent (empty, or refused: it is back in the box): the task goes on */
+        {
             start_gen_ex(wc->leaf, 1);
-        else if (busy)
+            if (sr == SEND_REFUSED)
+                set_status(g_send_why);
+        }
+        else if (busy && sr != SEND_AGENT) /* a "/agent" call shows its own status */
             set_status("Your message was added between two tool rounds: the model reads it now.");
     }
     else
@@ -1014,6 +1106,10 @@ static void app_msg(HWND h, Msg *g)
             break;
         case MSG_KVFAIL:
             kv_forget(g->text); /* its saved KV cache could not be restored */
+            break;
+        case MSG_KVSLOT: /* a tool used slot 0 and could not put this chat's cache back (worker.h slot_lost) */
+            if (!strcmp(g_slot_conv, g->text))
+                g_slot_conv[0] = 0;
             break;
         case MSG_MCP:
             mcp_btn_update(); /* MCP servers started / stopped */

@@ -8,6 +8,10 @@ and a copy of the task's files as the file-tool root. The task's check.py then d
          [--tasks a,b] [--repeat 3] [--set key=value ...] [--timeout 600] [--out <dir>]
   python tests/eval/run_eval.py --report <dir>      (summary of every label in <dir>/results.jsonl)
 
+Results vary from run to run (sampling, a weak quantized model): compare labels with --repeat 3 or more, and read a
+difference of one or two passes as noise. "peak" is the largest prompt of a run (tokens, median over the runs): how much
+context the work needed - lower is better at the same pass rate. One run at a time per --out folder (a lock file).
+
 Build the exe: cl /nologo /O2 /W3 /utf-8 /DLLAMAC_TOOLTEST llamac.c res\\llamac.res /link /MANIFEST:EMBED ...
 NOTE: the tasks let the model run commands (run_command, auto-approved) and the checks run the code it wrote. Both
 run as you, unsandboxed, inside the run folder: use it with your own local model and these tasks only.
@@ -117,6 +121,7 @@ def run_one(args, task, rep, overrides):
         if k not in ("steps", "final", "error_text"):
             res[k] = v
     res["final"] = (out.get("final") or "")[:300]
+    res["agent_calls"] = sum(1 for st in out.get("steps", []) if st.get("tool") == "agent")
     return res
 
 
@@ -125,8 +130,10 @@ def fmt_row(cells, widths):
 
 
 def report(rows):
-    cols = ["task", "pass", "time s", "req", "calls", "t.err", "badarg", "fixed", "unkn", "outset", "repeat", "txtcall", "editmiss", "cache%"]
-    widths = [22, 6, 7, 5, 6, 6, 6, 6, 5, 6, 6, 7, 8, 6]
+    cols = ["task", "pass", "time s", "req", "calls", "t.err", "badarg", "fixed", "unkn", "outset", "repeat", "txtcall", "editmiss",
+            "agent", "peak", "cache%"]
+    widths = [22, 6, 7, 5, 6, 6, 6, 6, 5, 6, 6, 7, 8, 6, 7, 6]
+    nsum = 11  # columns summed into the total row (req .. agent)
     for label in sorted({r["label"] for r in rows}):
         lr = [r for r in rows if r["label"] == label]
         print(f"\n== {label}: {sum(r['passed'] for r in lr)}/{len(lr)} passed ==")
@@ -137,16 +144,17 @@ def report(rows):
             g = lambda k: sum(r.get(k, 0) or 0 for r in tr)
             pt, ct = g("prompt_tokens"), g("cache_tokens")
             vals = [g("requests"), g("tool_calls"), g("tool_errors"), g("bad_args"), g("arg_fixes"), g("unknown_tools"),
-                    g("outside_set"), g("repeats"), g("text_calls"), g("edit_miss")]
+                    g("outside_set"), g("repeats"), g("text_calls"), g("edit_miss"), g("agent_calls")]
             for c, v in zip(cols[3:], vals):
                 tot[c] += v
             med = statistics.median(r.get("elapsed_ms", r["wall_s"] * 1000) / 1000 for r in tr)
+            pk = [r["peak_prompt"] for r in tr if r.get("peak_prompt")]  # older results have none
             print(fmt_row([task, f"{sum(r['passed'] for r in tr)}/{len(tr)}", f"{med:.0f}"] + vals +
-                          [f"{100 * ct / pt:.0f}" if pt else "-"], widths))
+                          [f"{statistics.median(pk):.0f}" if pk else "-", f"{100 * ct / pt:.0f}" if pt else "-"], widths))
             for r in tr:
                 if not r["passed"]:
                     print(f"    rep {r['rep']}: {r.get('status', '')} - {r['reason'][:150]}")
-        print(fmt_row(["total", "", ""] + [tot[c] for c in cols[3:13]] + [""], widths))
+        print(fmt_row(["total", "", ""] + [tot[c] for c in cols[3:3 + nsum]] + ["", ""], widths))
 
 
 def main():
@@ -174,16 +182,28 @@ def main():
         overrides[k.strip()] = v
     tasks = load_tasks([t for t in args.tasks.split(",") if t])
     os.makedirs(args.out, exist_ok=True)
+    lock = os.path.join(args.out, "eval.lock")
+    try:  # two runs into one folder would overwrite each other's run folders and mix results.jsonl
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        with open(lock, encoding="utf-8", errors="replace") as f:
+            who = f.read().strip()
+        sys.exit(f"another eval run uses {args.out} ({who}). Wait for it, or delete {lock} if no run is going.")
+    os.write(fd, f"pid {os.getpid()}, label {args.label}, started {time.strftime('%Y-%m-%d %H:%M:%S')}".encode())
+    os.close(fd)
     rows = []
-    with open(os.path.join(args.out, "results.jsonl"), "a", encoding="utf-8") as rf:
-        for rep in range(1, args.repeat + 1):
-            for t in tasks:
-                print(f"[{args.label}] {t['name']} #{rep} ...", end=" ", flush=True)
-                r = run_one(args, t, rep, overrides)
-                rows.append(r)
-                rf.write(json.dumps(r, ensure_ascii=False) + "\n")
-                rf.flush()
-                print(("PASS" if r["passed"] else "FAIL") + f" {r['wall_s']}s  {r['reason'][:120]}")
+    try:
+        with open(os.path.join(args.out, "results.jsonl"), "a", encoding="utf-8") as rf:
+            for rep in range(1, args.repeat + 1):
+                for t in tasks:
+                    print(f"[{args.label}] {t['name']} #{rep} ...", end=" ", flush=True)
+                    r = run_one(args, t, rep, overrides)
+                    rows.append(r)
+                    rf.write(json.dumps(r, ensure_ascii=False) + "\n")
+                    rf.flush()
+                    print(("PASS" if r["passed"] else "FAIL") + f" {r['wall_s']}s  {r['reason'][:120]}")
+    finally:
+        os.remove(lock)
     report(rows)
 
 

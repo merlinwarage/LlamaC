@@ -23,6 +23,7 @@ static SB g_ev_errtxt;
 static char *g_ev_turn[EV_TURNS];
 static int g_ev_nturn, g_ev_cur;
 static DWORD g_ev_tturn[EV_TURNS]; /* when each turn was sent */
+static int g_ev_peak, g_ev_tpeak[EV_TURNS]; /* largest prompt of the run / of each turn (tokens): what the context held */
 
 /* wWinMain: 1 when the command line asks for a run (g_ev_on set), -1 when it does but the prompt is unreadable */
 static int ev_args(void)
@@ -56,6 +57,10 @@ static void ev_note_gen(int prompt_n, int cache_n, int pred_n)
 {
     g_ev_gens++;
     g_ev_ptok += prompt_n > 0 ? prompt_n : 0;
+    if (prompt_n > g_ev_peak)
+        g_ev_peak = prompt_n;
+    if (g_ev_cur > 0 && g_ev_cur <= EV_TURNS && prompt_n > g_ev_tpeak[g_ev_cur - 1])
+        g_ev_tpeak[g_ev_cur - 1] = prompt_n;
     g_ev_ctok += cache_n > 0 ? cache_n : 0;
     g_ev_gtok += pred_n > 0 ? pred_n : 0;
 }
@@ -143,7 +148,11 @@ static void ev_finish(const char *status)
     sb_puts(&o, "],\"turn_ms\":[");
     for (int k = 0; k < g_ev_cur; k++)
         sb_printf(&o, "%s%lu", k ? "," : "", (unsigned long)((k + 1 < g_ev_cur ? g_ev_tturn[k + 1] : GetTickCount()) - g_ev_tturn[k]));
-    sb_printf(&o, "],\"tool_calls\":%d,\"tool_errors\":%d,\"chats\":%d,\"summaries\":%d", calls, terrs, nconv, summaries);
+    sb_puts(&o, "],\"turn_peak\":[");
+    for (int k = 0; k < g_ev_cur && k < EV_TURNS; k++)
+        sb_printf(&o, "%s%d", k ? "," : "", g_ev_tpeak[k]);
+    sb_printf(&o, "],\"peak_prompt\":%d", g_ev_peak);
+    sb_printf(&o, ",\"tool_calls\":%d,\"tool_errors\":%d,\"chats\":%d,\"summaries\":%d", calls, terrs, nconv, summaries);
     ms_lock();
     {
         MStat *s = G.model[0] ? ms_find_locked(G.model, 0) : NULL;

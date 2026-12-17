@@ -16,6 +16,7 @@ typedef struct
     char id[64];
     char st; /* 's' running, 'o' done, 'x' error, 'd' denied */
     double t0, t1;
+    char prog[120]; /* what a running agent call does now ("p\tid\ttext"), shown after its time */
     const Conv *c; /* the chat and assistant message it ran for: a server may reuse ids ("0", "1" in every reply), */
     int node;      /* another message's call must not show this state */
 } TState;
@@ -61,6 +62,16 @@ static void tstate_note(const char *msg)
         s->st = 's';
         s->t0 = qpc_ms();
         s->t1 = 0;
+        s->prog[0] = 0;
+    }
+    else if (msg[0] == 'p' && s && e && s->st == 's')
+    { /* research.h ag_prog: one line, cut at a character boundary */
+        size_t L = tx_cut(e + 1, strlen(e + 1), sizeof s->prog - 1);
+        memcpy(s->prog, e + 1, L);
+        s->prog[L] = 0;
+        for (char *q = s->prog; *q; q++)
+            if (*q == '\n' || *q == '\r' || *q == '\t')
+                *q = ' ';
     }
     else if (msg[0] == 'e' && s && e)
     {
@@ -259,10 +270,13 @@ static void tv_label(const char *nm, J *a, SB *verb, SB *tgt, SB *det)
    "  [status]  [ Verb ]  target  detail   [time]". While a call runs, the status glyph spins, a highlight sweeps over
    the target and the time counts up (main timer 6, actions.h act_tick -> tanim_tick). Every live edit replaces text
    with text of the SAME length, so no offset recorded elsewhere (links, folds, g_rd, fades) moves. */
-#define TV_SLOT 9 /* characters kept for the time at the end of a live line */
+#define TV_SLOT 9   /* characters kept for the time at the end of a live line */
+#define TV_PSLOT 72 /* characters kept after it for what a running agent call does (TState.prog) */
 typedef struct
 {
     LONG g, ta, tb, ts; /* status glyph, target range, time slot */
+    LONG ps;            /* progress slot (agent calls), -1 = none */
+    unsigned ph;        /* hash of the progress text shown in it */
     int node;           /* the assistant message of the call */
     char id[64];
     char last;          /* state shown last */
@@ -368,7 +382,7 @@ static void tv_call_line(const char *id, const char *nm, J *a, int live, const c
     double ms;
     char st = tv_state(id, live, &ms), tm[24];
     wchar_t gw[2] = {tv_glyph(st, 0), 0};
-    LONG g, ta = -1, tb = -1, ts = -1;
+    LONG g, ta = -1, tb = -1, ts = -1, ps = -1;
     COLORREF pill = blend(cBg, cAccent, G.dark ? 22 : 12);
     tv_label(nm, a, &v, &t, &d);
     if (extra)
@@ -411,6 +425,16 @@ static void tv_call_line(const char *id, const char *nm, J *a, int live, const c
         re_add(slot, TV_SLOT, cDim, 0, FACE);
         re_track = 0;
         ts = re_s;
+        if (nm && (!strcmp(nm, "agent") || (tc_alias(nm) && !strcmp(tc_alias(nm), "agent"))))
+        { /* and one for the sub-agent's current step */
+            char ps_[TV_PSLOT + 1];
+            memset(ps_, ' ', TV_PSLOT);
+            ps_[TV_PSLOT] = 0;
+            re_track = 1;
+            re_add(ps_, TV_PSLOT, cDim, 0, FACE);
+            re_track = 0;
+            ps = re_s;
+        }
     }
     else
     {
@@ -437,6 +461,8 @@ static void tv_call_line(const char *id, const char *nm, J *a, int live, const c
         e->ta = ta;
         e->tb = tb;
         e->ts = ts;
+        e->ps = ps;
+        e->ph = 0;
         e->last = st;
         e->node = tv_rnode();
         snprintf(e->id, sizeof e->id, "%s", id ? id : "");
@@ -525,6 +551,45 @@ static int tanim_tick(int frame)
                 sl[q++] = L' ';
             sl[TV_SLOT] = 0;
             tv_replace(e->ts, sl);
+        }
+        if (e->ps >= 0)
+        { /* the sub-agent's step while it runs; blank once it ended (the slot keeps its length) */
+            const char *pt = st == 's' && s ? s->prog : "";
+            unsigned h = 2166136261u;
+            for (const char *q = pt; *q; q++)
+                h = (h ^ (unsigned char)*q) * 16777619u;
+            h += st == 's';
+            if (h != e->ph)
+            {
+                wchar_t sl[TV_PSLOT + 1], *w = w_from(pt);
+                int q = 0, cut = 0;
+                if (*pt)
+                    sl[q++] = L' ', sl[q++] = L' ';
+                for (int c = 0; w && w[c]; c++)
+                {
+                    if (q >= TV_PSLOT || (IS_HIGH_SURROGATE(w[c]) && q + 1 >= TV_PSLOT))
+                    { /* full: never half a character */
+                        cut = 1;
+                        break;
+                    }
+                    sl[q++] = w[c];
+                }
+                if (cut)
+                { /* an ellipsis as the last character, never after half a surrogate pair */
+                    if (q >= TV_PSLOT)
+                        q = TV_PSLOT - 1;
+                    if (q > 0 && IS_HIGH_SURROGATE(sl[q - 1]))
+                        q--;
+                    sl[q++] = 0x2026;
+                }
+                while (q < TV_PSLOT)
+                    sl[q++] = L' ';
+                sl[TV_PSLOT] = 0;
+                free(w);
+                tv_replace(e->ps, sl);
+                tv_color(e->ps, e->ps + TV_PSLOT, cDim);
+                e->ph = h;
+            }
         }
         e->last = st;
         if (st == 's' || st == 'p')

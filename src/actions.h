@@ -704,6 +704,18 @@ static void drop_apply(int how)
              read, g_sd_expect, ctx_lim());
 }
 /* prefill: the answer starts with this text and the model continues it (llama-server assistant prefill) */
+/* "a sub-agent used the chat's only slot" (research.h g_ag_shared) is about the chat it ran in: another chat's
+   request would be reported for a cache miss that is not the sub-agent's. Called before every request of a chat and
+   before a "/agent" call (main_window.h agent_cmd_start), which runs before that chat's next request. */
+static void ag_shared_owner(const Conv *c)
+{
+    static char owner[40];
+    if (strcmp(owner, c->id))
+    {
+        g_ag_shared = 0;
+        snprintf(owner, sizeof owner, "%s", c->id);
+    }
+}
 static void start_gen_px(int parent, int cont, const char *prefill)
 {
     int lim = ctx_lim(), est;
@@ -765,15 +777,7 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     gc[0] = gl[0] + 1;
     j->compat = cfg_compat(&G);
     j->cpt = g_cpt; /* the worker's speed estimate when an API sends no usage */
-    {   /* "a sub-agent used the chat's only slot" (research.h) is about the chat it ran in: another chat's request
-           would be reported for a cache miss that is not the sub-agent's */
-        static char ag_conv[40];
-        if (strcmp(ag_conv, cur->id))
-        {
-            g_ag_shared = 0;
-            snprintf(ag_conv, sizeof ag_conv, "%s", cur->id);
-        }
-    }
+    ag_shared_owner(cur);
     if (G.kvslot && !j->compat && strcmp(g_slot_conv, cur->id))
     { /* slot 0 holds another chat's cache: save it under that chat, load this chat's if it was ever saved */
         snprintf(j->save_id, sizeof j->save_id, "%s", g_slot_conv);
@@ -860,7 +864,19 @@ static void queue_att_to_pend(void)
     g_queue_natt = 0;
 }
 static int skill_attach(Node *u, const char *text); /* skills.h: "/name" attaches a skill */
+static int agent_cmd_check(const char *text, char *kind, size_t kn, const char **task); /* main_window.h: "/agent" */
+static void agent_cmd_start(int u, const char *kind, const char *task);
 static int g_send_mid; /* the next do_send joins a running task between tool rounds (main_window.h MSG_TOOLSDONE) */
+/* what the last do_send did with the text: SEND_REFUSED = not sent, the text is still in the box and g_send_why says
+   why ("/agent" without a task, the agent not available); SEND_AGENT = a "/agent" call started */
+enum
+{
+    SEND_OK,
+    SEND_REFUSED,
+    SEND_AGENT
+};
+static int g_send_res;
+static char g_send_why[400];
 /* a send waits for the server check (http.h srv_check_due): Send shows Stop meanwhile; the text stays in the box until
    the check answers, then do_send runs again (g_send_nocheck) - or, when the server cannot be reached, nothing is
    sent and the text stays there */
@@ -868,14 +884,15 @@ static int g_srv_wait, g_send_nocheck;
 static Conv *g_srv_wait_conv;
 static int kb_attach(Conv *c, int u, const char *text); /* kb_ui.h: matching passages of the knowledge folder */
 /* called whenever the app becomes idle */
-static void queue_flush(void)
+/* returns g_send_res of the send (SEND_OK when nothing was queued) */
+static int queue_flush(void)
 {
     char *keep;
     wchar_t *w;
     Att mine[16]; /* files attached after queueing belong to the next message, not to the queued one */
     int nmine;
     if (busy || !g_queue_text || g_compacting)
-        return;
+        return SEND_OK;
     keep = get_text(hInput); /* whatever was typed meanwhile stays in the box */
     nmine = npend;
     memcpy(mine, pend, sizeof(Att) * (size_t)npend);
@@ -889,6 +906,34 @@ static void queue_flush(void)
     g_send_nocheck = 1; /* the box is put back right after: this send cannot wait (the reply just came anyway) */
     do_send();
     g_send_nocheck = 0;
+    if (g_send_res == SEND_REFUSED)
+    { /* not sent: the queued message (and its files) stays in the box, with what was typed and attached meanwhile */
+        for (int i = 0; i < nmine; i++)
+            if (npend < 16)
+                pend[npend++] = mine[i];
+            else
+            {
+                free(mine[i].name);
+                free(mine[i].data);
+                free(mine[i].mime);
+            }
+        attach_badge_refresh();
+        if (*keep)
+        {
+            char *q = get_text(hInput);
+            SB b = {0};
+            sb_puts(&b, q);
+            sb_puts(&b, "\r\n");
+            sb_puts(&b, keep);
+            w = w_from(b.p);
+            SetWindowTextW(hInput, w);
+            free(w);
+            free(b.p);
+            free(q);
+        }
+        free(keep);
+        return SEND_REFUSED;
+    }
     pend_clear(); /* normally empty: do_send copied and cleared them */
     memcpy(pend, mine, sizeof(Att) * (size_t)nmine);
     npend = nmine;
@@ -897,9 +942,11 @@ static void queue_flush(void)
     SetWindowTextW(hInput, w);
     free(w);
     free(keep);
+    return g_send_res;
 }
 static void do_send(void)
 {
+    g_send_res = SEND_OK;
     if (busy)
     {
         if (g_srv_wait)
@@ -948,13 +995,27 @@ static void do_send(void)
         srv_check_send();
         return;
     }
+    char akind[16];
+    const char *atask = NULL;
+    int acmd = agent_cmd_check(t, akind, sizeof akind, &atask); /* "/agent kind task": run the agent call directly */
+    if (acmd < 0)
+    {
+        g_send_res = SEND_REFUSED;
+        free(txt);
+        return;
+    }
+    if (acmd)
+        g_send_res = SEND_AGENT;
     int u = node_add(cur, cur->leaf, ROLE_USER);
     setstr(&cur->n[u].content, t);
     cur->n[u].mid = g_send_mid;
     for (int i = 0; i < npend; i++)
         att_add(&cur->n[u], pend[i].kind, pend[i].name, pend[i].data, pend[i].mime);
-    skill_attach(&cur->n[u], t);
-    kb_attach(cur, u, t);
+    if (!acmd)
+    {
+        skill_attach(&cur->n[u], t);
+        kb_attach(cur, u, t);
+    }
     if (!strcmp(cur->name, "New chat"))
     {
         const char *src = *t ? t : (npend ? pend[0].name : "Chat");
@@ -975,9 +1036,12 @@ static void do_send(void)
     }
     pend_clear();
     SetWindowTextW(hInput, L"");
-    free(txt);
     refresh_list();
-    start_gen(u);
+    if (acmd)
+        agent_cmd_start(u, akind, atask); /* atask points into txt */
+    else
+        start_gen(u);
+    free(txt);
 }
 /* WM_APP_MODELS of the newest check while a send waits for it */
 static void srv_wait_end(void)

@@ -214,6 +214,18 @@ done:
     return ok;
 }
 
+/* what the sub-agent does now, on the agent call's line in the chat (toolview.h TState.prog): the call id is the
+   one the runner is running on this thread */
+static void ag_prog(const char *text)
+{
+    SB m = {0};
+    if (!t_tool_id || !*t_tool_id)
+        return;
+    sb_printf(&m, "p\t%.63s\t", t_tool_id);
+    sb_add(&m, text, tx_cut(text, strlen(text), 200));
+    post_msg(MSG_TOOLSTATE, m.p);
+    free(m.p);
+}
 /* the first string argument of a call, shortened, for the steps line: read_file(src/a.h) */
 static void rs_step(SB *steps, const char *name, const char *args)
 {
@@ -239,8 +251,8 @@ static void rs_step(SB *steps, const char *name, const char *args)
 static char *agent_call(J *a)
 {
     const char *task = j_str(j_get(a, "task")), *where = j_str(j_get(a, "paths")), *ks = j_str(j_get(a, "kind"));
-    char *tools, err[400] = "", *report = NULL;
-    int lim = ctx_lim() > 0 ? ctx_lim() : 8192, slot, restore = 0, shared = 0, sent = 0, nskip = 0, rounds = 0, ncalls = 0, final = 0, compat = cfg_compat(&G), kind = -1, cmd_ok;
+    char *tools, err[400] = "", *report = NULL, slotconv[40] = "";
+    int lim = ctx_lim() > 0 ? ctx_lim() : 8192, slot, restore = 0, shared = 0, sent = 0, kvsave = 0, nskip = 0, rounds = 0, ncalls = 0, final = 0, compat = cfg_compat(&G), kind = -1, cmd_ok;
     size_t budget, cap, rmark = 0;
     SB msgs = {0}, sys = {0}, user = {0}, steps = {0}, out = {0}, cmds = {0};
     if (!task || !*task)
@@ -257,6 +269,9 @@ static char *agent_call(J *a)
     tl_enter();
     cmd_ok = ag_cmd_ok_locked();
     tl_leave();
+    if (kind != AG_RESEARCH && !G.fsroot[0])
+        return xstrdup(kind == AG_CHECK ? "Error: kind check runs commands in the file tools root folder, and no root folder is chosen (the user can choose one with the folder button in the main window). Run what you can yourself."
+                                        : "Error: kind review reads files, and no file tools root folder is chosen (the user can choose one with the folder button in the main window). Use research for questions the MCP tools can answer.");
     if (kind == AG_CHECK && !cmd_ok)
         return xstrdup("Error: kind check runs commands, and run_command is not available in this chat (tool set, Tools list or Settings). Use research or review.");
     t_ag_kind = kind;
@@ -310,13 +325,17 @@ static char *agent_call(J *a)
     { /* one slot, shared with the chat: with the per-chat KV cache, slot 0 is saved now and restored afterwards (that
          cache is saved under the chat's name on a chat switch: it must not be the sub-agent's); otherwise the
          server's RAM prompt cache brings the chat's prompt back, and worker.h reports it when it did not */
-        if (G.kvslot && g_slot_conv[0] && slot_action("save", g_slot_conv))
+        snprintf(slotconv, sizeof slotconv, "%s", G.kvslot ? g_slot_conv : ""); /* the UI may change g_slot_conv */
+        if (slotconv[0] && slot_action("save", slotconv))
         {
-            post_msg(MSG_KVSAVED, g_slot_conv);
+            post_msg(MSG_KVSAVED, slotconv);
             restore = 1;
         }
         else
+        {
             shared = 1;
+            kvsave = slotconv[0] != 0; /* the save failed: the slot is overwritten without a copy */
+        }
     }
     for (;;)
     {
@@ -336,6 +355,7 @@ static char *agent_call(J *a)
             snprintf(what, sizeof what, "Agent (%s): writing the report", AG_KIND[kind]);
         else
             snprintf(what, sizeof what, "Agent (%s): step %d", AG_KIND[kind], rounds + 1);
+        ag_prog(strchr(what, ':') + 2);
         post_msg(MSG_STATUS, what);
         sent = 1;
         if (!rs_stream(body, &o, what, err, sizeof err))
@@ -416,6 +436,18 @@ static char *agent_call(J *a)
                     ar = "{}";
                 snprintf(st, sizeof st, "Agent (%s) step %d: %.150s ...", AG_KIND[kind], rounds, nm);
                 post_msg(MSG_STATUS, st);
+                {
+                    SB p = {0};
+                    sb_printf(&p, "step %d: ", rounds);
+                    {
+                        SB one = {0};
+                        rs_step(&one, nm, ar);
+                        sb_puts(&p, sbs(&one));
+                        free(one.p);
+                    }
+                    ag_prog(sbs(&p));
+                    free(p.p);
+                }
                 if (g_stop)
                     res = xstrdup("Stopped by the user.");
                 else if (!rs_allowed(nm, rn, sizeof rn))
@@ -470,8 +502,10 @@ static char *agent_call(J *a)
             break;
         }
     }
-    if (restore)
-        slot_action("restore", g_slot_conv);
+    if (restore && !slot_action("restore", slotconv))
+        slot_lost(slotconv);
+    else if (kvsave && sent)
+        slot_lost(slotconv);
     if (shared && sent)
         g_ag_shared = 1;
     if (report)
@@ -487,7 +521,7 @@ static char *agent_call(J *a)
             if (steps.n >= 900)
                 sb_puts(&out, ", ...");
         }
-        sb_printf(&out, "). %s", tail[kind]);
+        sb_printf(&out, "). %s", kind == AG_RESEARCH && !G.fsroot[0] ? "Check what you rely on before you act on it." : tail[kind]);
     }
     else
         sb_printf(&out, "Error: the %s sub-agent failed after %d tool round%s: %s. %s", AG_KIND[kind], rounds, rounds == 1 ? "" : "s",
@@ -519,13 +553,14 @@ static char *agent_call(J *a)
     free(cmds.p);
     return out.p;
 }
-/* registers the agent tool with the other built-in tools (tools on, a root folder), so its place in the tools array is
-   the same on every launch; tools.h tool_in_set leaves it out of the request while sub-agents are not possible
-   (provider.h prov_subagents: llama.cpp before /props gave the slot count). tool_add keeps an existing entry, so the
+/* registers the agent tool with the other built-in tools (tools on), so its place in the tools array is the same on
+   every launch; tools.h tool_in_set leaves it out of the request while sub-agents are not possible (provider.h
+   prov_subagents: llama.cpp before /props gave the slot count) or it has nothing to work with (no root folder and no
+   MCP tools: without a root folder only research works, with the MCP tools). tool_add keeps an existing entry, so the
    tool order (and the server's cached prompt prefix) stays. */
 static void agent_register(void)
 {
-    if (!G.tools_on || !G.fsroot[0])
+    if (!G.tools_on)
     {
         tool_del("agent");
         return;

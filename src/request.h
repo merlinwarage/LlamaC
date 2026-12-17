@@ -109,6 +109,16 @@ static char *tool_call_args(Conv *c, const int *p, int i)
     }
     return args;
 }
+/* Does the stub of m keep a brief of its output? run_command results of at least STUB_CMD_MIN characters that are
+   command results ("exit code:"): the stub then stays far smaller than the result (tx_cmd_brief <= TX_BRIEF_MAX), so
+   the size estimates below never turn negative. Shorter results get the plain stub. */
+#define STUB_CMD_MIN 2000
+static int tool_stub_cmd(const Node *m)
+{
+    size_t body;
+    return m->role == ROLE_TOOL && m->elided != 2 && m->tname && !strcmp(m->tname, "run_command") && m->content &&
+           strlen(m->content) >= STUB_CMD_MIN && tx_cmd_status(m->content, &body) >= 0;
+}
 /* Short replacement for an old tool result: names the call so the model can repeat it if it needs the data.
    elided 2: the same call was made again later, so its newer result is in the context. */
 static void tool_stub(SB *o, Conv *c, const int *p, int i)
@@ -135,7 +145,25 @@ static void tool_stub(SB *o, Conv *c, const int *p, int i)
     else
         sb_printf(o, FIT_STUB_FMT,
                   (unsigned long long)lines, (unsigned long long)n);
+    if (tool_stub_cmd(m))
+    { /* a long command result keeps its exit code and failure lines: the model may still need them */
+        sb_puts(o, FIT_STUB_CMD);
+        tx_cmd_brief(o, m->content);
+    }
     free(args);
+}
+/* about how many characters tool_stub writes for m (the context estimates of elision and fitting) */
+static size_t tool_stub_est(const Node *m)
+{
+    size_t e = 250;
+    if (tool_stub_cmd(m))
+    {
+        SB b = {0};
+        tx_cmd_brief(&b, m->content);
+        e += sizeof FIT_STUB_CMD - 1 + b.n;
+        free(b.p);
+    }
+    return e;
 }
 /* read-only built-in tools: a later call with the same arguments returns the same or newer data, so the earlier
    result is redundant. Not MCP tools (a repeated call may mean "next page"), not research (a new report each time). */
@@ -281,7 +309,7 @@ static size_t ctx_elide_x(Conv *c, int apply)
                 mark = 1;
             if (mark)
             {
-                saved += L - 250;
+                saved += L - tool_stub_est(m);
                 if (apply)
                     m->elided = m->elnew = mark;
             }
@@ -319,7 +347,7 @@ static size_t elide_pending(Conv *c, int op)
         Node *m = &c->n[i];
         if (m->elnew)
         {
-            ch += strlen(m->content) - (strlen(m->content) > 250 ? 250 : 0);
+            ch += strlen(m->content) - (strlen(m->content) > tool_stub_est(m) ? tool_stub_est(m) : 0);
             if (op)
                 m->elided = op > 0 ? m->elnew : 0;
         }
@@ -671,7 +699,7 @@ static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, long 
         if (m->fitm == 1 && L >= 600)
         {
             mode[i] = 1;
-            seeded += (long long)L - 250;
+            seeded += (long long)L - (long long)tool_stub_est(m);
         }
         else if (m->fitm == 2 && m->fitcap >= 4000 && m->fitcap < L)
         {
@@ -690,7 +718,7 @@ static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, long 
                 j = i;
         if (j < 0)
             break;
-        sv = mode[j] == 1 ? (long long)strlen(c->n[p[j]].content) - 250 : (long long)(strlen(c->n[p[j]].content) - cap[j]);
+        sv = mode[j] == 1 ? (long long)strlen(c->n[p[j]].content) - (long long)tool_stub_est(&c->n[p[j]]) : (long long)(strlen(c->n[p[j]].content) - cap[j]);
         if (seeded - sv - over < slack)
             break;
         mode[j] = 0;
@@ -719,7 +747,7 @@ static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, long 
             if (L < 600)
                 continue;
             mode[i] = 1;
-            over -= (long long)L - 250;
+            over -= (long long)L - (long long)tool_stub_est(m);
         }
     }
     while (over > 0)
@@ -751,11 +779,11 @@ static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, long 
         long long cut = 0;
         while (k < lastu && cut < over)
         {
-            cut += (long long)(mode[k] == 1 ? 250 : mode[k] == 2 ? cap[k] : node_chars(&c->n[p[k]]));
+            cut += (long long)(mode[k] == 1 ? tool_stub_est(&c->n[p[k]]) : mode[k] == 2 ? cap[k] : node_chars(&c->n[p[k]]));
             k++;
             while (k < lastu && c->n[p[k]].role != ROLE_USER)
             {
-                cut += (long long)(mode[k] == 1 ? 250 : mode[k] == 2 ? cap[k] : node_chars(&c->n[p[k]]));
+                cut += (long long)(mode[k] == 1 ? tool_stub_est(&c->n[p[k]]) : mode[k] == 2 ? cap[k] : node_chars(&c->n[p[k]]));
                 k++;
             }
         }
@@ -895,7 +923,7 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
         for (int i = i0; i < n; i++)
         {
             Node *m = &c->n[p[i]];
-            total += m->role == ROLE_TOOL && m->elided ? 250 : (long long)node_chars(m);
+            total += m->role == ROLE_TOOL && m->elided ? (long long)tool_stub_est(m) : (long long)node_chars(m);
             if (keep_reasoning(g, m, i, lastt, 0))
             {
                 long long r = (long long)strlen(m->reasoning) + 24;

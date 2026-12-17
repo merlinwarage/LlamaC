@@ -63,7 +63,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 - The model can read, search, edit and create files in a folder you choose, and run commands. Every change asks you first, unless you allow it.
 - Files are backed up before each change, so going back to an earlier message can restore them.
 - MCP servers, Agent Skills, guides and AGENTS.md are supported.
-- Helper agents work on their own and hand back a short report: they research a question, review a change, or run the build and tests.
+- Helper agents work on their own and hand back a short report: they research a question, review a change, or run the build and tests. Their line in the chat shows what they are doing. You can start one yourself: `/agent review the change in src/app.c`, `/agent check run npm test`, or `/agent research` followed by a question.
 - You see the work as it happens: each tool call is one short line ("Read src/app.c", "Run npm test") with a spinner and a timer while it runs, then a check mark or a cross. Every file change shows as a colored diff, and the model's task plan stays pinned above the input box.
 - **LlamaC Loop** carries tasks that are far bigger than the model's context window.
 
@@ -141,14 +141,15 @@ With tools on, the model decides by itself when to read a file, search, make a c
 
 **Tool sets** decide which tools the model gets. Fewer tools means a shorter prompt and fewer wrong choices, which matters most for small models. Switch them with the **Tools** button in the input box.
 
-| Set      | For                                                                   |
-| -------- | --------------------------------------------------------------------- |
-| All      | everything available                                                  |
-| Coding   | finding, reading and editing code, running commands, planning, agents |
-| Research | reading and searching files and documents. Nothing can be changed     |
-| Writing  | reading and writing documents, without commands                       |
-| Chat     | date, memory, guides and MCP servers                                  |
-| None     | no tools                                                              |
+| Set      | For                                                                              |
+| -------- | -------------------------------------------------------------------------------- |
+| All      | everything available                                                             |
+| General  | everyday work: reading, searching and writing documents, helper agents, memory   |
+| Coding   | finding, reading and editing code, running commands, planning, helper agents     |
+| Research | reading and searching files and documents, helper agents. Nothing can be changed |
+| Writing  | reading and writing documents, without commands                                  |
+| Chat     | date, memory, guides and MCP servers                                             |
+| None     | no tools                                                                         |
 
 **Choose tools...** in the same menu switches single tools off and shows what each one costs per message. A tool outside the current set, or switched off, is refused even if the model asks for it.
 

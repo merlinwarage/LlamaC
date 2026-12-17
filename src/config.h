@@ -23,7 +23,7 @@ typedef struct
     char remind[1024];                       /* appended to the latest user message at send time, kept with it (Node.remind) */
     char verify[512];                        /* command run after a tool round that changed files */
     char rbud[24];                           /* reasoning budget override (reasoning_budget_tokens), empty = not sent */
-    int toolset;                             /* 0 all, 1 chat, 2 none, 3 coding, 4 research, 5 writing (tools.h TOOLSETS) */
+    int toolset;                             /* 0 all, 1 chat, 2 none, 3 coding, 4 research, 5 writing, 6 general (tools.h TOOLSETS) */
     int kvslot;                              /* 1 = save/restore the server KV cache per chat (--slot-save-path) */
     int logprobs;                            /* 1 = request token probabilities (only possible without tools) */
     int precompact;                          /* 1 = prepare compression while idle, before the limit is reached */
@@ -464,7 +464,7 @@ static void cfg_parse(Cfg *g, char *txt)
         g->ctx_limit = 0;
     if (g->compact_pct < 0)
         g->compact_pct = 0;
-    if (g->toolset < 0 || g->toolset > 5)
+    if (g->toolset < 0 || g->toolset > 6)
         g->toolset = 0;
     if (g->provider < 0 || g->provider >= PROV_COUNT)
         g->provider = PROV_LLAMA;

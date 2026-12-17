@@ -138,7 +138,8 @@ enum
     MSG_KVSAVED = 14,    /* a chat's KV cache was saved on the server: chat id */
     MSG_KVFAIL = 15,     /* a chat's KV cache could not be restored: chat id */
     MSG_MCP = 16,        /* MCP servers started / stopped */
-    MSG_TOOLSTATE = 17   /* a tool call started / ended: "s\tid" / "e\tid\t<o|x|d>" */
+    MSG_TOOLSTATE = 17,  /* a tool call started / ended: "s\tid" / "e\tid\t<o|x|d>" */
+    MSG_KVSLOT = 18      /* slot 0 no longer holds this chat's KV cache (a tool used the slot): chat id */
 };
 typedef struct
 {

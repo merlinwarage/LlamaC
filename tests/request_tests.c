@@ -1246,6 +1246,58 @@ static void t_ctx_elide(Cfg *g)
     free(b);
     conv_free(c);
 }
+/* the stub of a long old run_command result keeps its exit code and failure lines; short ones get the plain stub; the
+   size estimate counts exactly the kept part */
+static void t_stub_cmd(Cfg *g)
+{
+    Conv *c = conv_new();
+    int u1 = add(c, c->root, ROLE_USER, "Build it"), a, r_long, r_short, u2;
+    SB out = {0}, st = {0};
+    char *b, *kept;
+    int path[8];
+    sb_puts(&out, "exit code: 2\n");
+    for (int i = 0; i < 120; i++)
+        sb_printf(&out, "compiling unit %d ok\n", i);
+    sb_puts(&out, "src/a.c(5): error C2065: 'x': undeclared identifier\nBUILD FAILED\n");
+    r_long = call_r(c, u1, "c1", "run_command", "{\"command\":\"build.bat\"}", 'x', 10);
+    setstr(&c->n[r_long].content, out.p);
+    r_short = call_r(c, r_long, "c2", "run_command", "{\"command\":\"dir\"}", 'x', 10);
+    setstr(&c->n[r_short].content, "exit code: 1\nshort output that is still over six hundred characters "
+                                    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                                    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                                    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                                    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                                    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+    a = add(c, r_short, ROLE_ASSIST, "It failed.");
+    u2 = add(c, a, ROLE_USER, "Fix it");
+    (void)u2;
+    CHECK(ctx_elide(c) > 0 && c->n[r_long].elided == 1 && c->n[r_short].elided == 1);
+    g_req_lim = 0;
+    b = build_request(c, g);
+    CHECK(valid_json(b));
+    CHECK(strstr(b, "Kept from it:\\nexit code: 2\\n  src/a.c(5): error C2065: 'x': undeclared identifier\\n  BUILD FAILED\\n") != NULL);
+    CHECK(strstr(b, "compiling unit 7") == NULL); /* the rest is gone */
+    CHECK(strstr(strstr(b, "Kept from it:") + 1, "Kept from it:") == NULL); /* only the long one */
+    free(b);
+    { /* the estimate: 250 + exactly the kept part */
+        int n = 0;
+        for (int k = r_long; k >= 0 && n < 8; k = c->n[k].parent)
+            path[n++] = k;
+        for (int i = 0; i < n / 2; i++)
+        {
+            int t = path[i];
+            path[i] = path[n - 1 - i];
+            path[n - 1 - i] = t;
+        }
+        tool_stub(&st, c, path, n - 1);
+        kept = strstr(st.p, "\nKept from it:");
+        CHECK(kept && tool_stub_est(&c->n[r_long]) == 250 + strlen(kept));
+        CHECK(tool_stub_est(&c->n[r_short]) == 250);
+    }
+    free(st.p);
+    free(out.p);
+    conv_free(c);
+}
 /* request fitting keeps its earlier decisions while the request stays near the budget (the cached prefix) */
 static void t_fit_sticky(Cfg *g)
 {
@@ -1481,6 +1533,7 @@ int main(int argc, char **argv)
     t_subreq(&g);
     t_mid(&g);
     t_ctx_elide(&g);
+    t_stub_cmd(&g);
     t_fit_sticky(&g);
     t_pred(&g);
     t_fit_cmd(&g);

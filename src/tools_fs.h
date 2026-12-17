@@ -1811,7 +1811,8 @@ static char *fs_summarize(J *a)
     size_t len, chunk, parts, done = 0;
     unsigned char *b;
     char *text, err[400] = "", *rel, *out = NULL;
-    int lim, slot = -1, restore = 0, lines = 1;
+    int lim, slot = -1, restore = 0, kvsave = 0, sent = 0, lines = 1;
+    char slotconv[40] = "";
     SB sys = {0}, sums = {0};
     if (!path)
         return fs_err("'path' is required");
@@ -1860,11 +1861,14 @@ static char *fs_summarize(J *a)
     slot = prov_sub_slot(G.provider, g_nslots); /* with 2+ slots its own, like a sub-agent: the chat's slot keeps its cache */
     if (slot < 0 && G.kvslot && !cfg_compat(&G))
     { /* one slot: save slot 0 and restore it afterwards */
-        if (g_slot_conv[0] && slot_action("save", g_slot_conv))
+        snprintf(slotconv, sizeof slotconv, "%s", g_slot_conv); /* the UI may change g_slot_conv */
+        if (slotconv[0] && slot_action("save", slotconv))
         {
-            post_msg(MSG_KVSAVED, g_slot_conv);
+            post_msg(MSG_KVSAVED, slotconv);
             restore = 1;
         }
+        else
+            kvsave = slotconv[0] != 0; /* the save failed: the slot is overwritten without a copy */
     }
     for (size_t i = 0; i < parts && !g_stop; i++)
     {
@@ -1880,6 +1884,7 @@ static char *fs_summarize(J *a)
         sb_printf(&u, "Document: %s%s\n-----\n", rel, parts > 1 ? " (one part of it)" : "");
         sb_add(&u, text + a0, a1 - a0);
         sb_puts(&u, parts > 1 ? "\n-----\nSummarize this part in at most 300 words." : "\n-----\nSummarize the document in at most 500 words.");
+        sent = 1;
         r = llm_complete(sbs(&sys), sbs(&u), 1500 + (G.sumbud > 0 ? G.sumbud : 4096), slot, &g_req, &g_stop, what, err, sizeof err);
         free(u.p);
         if (!r)
@@ -1902,8 +1907,10 @@ static char *fs_summarize(J *a)
     }
     else if (!err[0] && !g_stop)
         out = xstrdup(sbs(&sums));
-    if (restore)
-        slot_action("restore", g_slot_conv);
+    if (restore && !slot_action("restore", slotconv))
+        slot_lost(slotconv);
+    else if (kvsave && sent) /* the slot was used without a copy */
+        slot_lost(slotconv);
     free(sys.p);
     free(sums.p);
     {

@@ -1908,116 +1908,177 @@ static void tx_clip_cmd(SB *o, const char *s, size_t cap)
     sb_puts(o, s + t);
 }
 
-/* What a "check" sub-agent's command printed, for its report (research.h): the status lines of a run_command result
-   ("[killed: ...]", "exit code: N") and its failure lines (tx_err_line) verbatim, at most TX_DIG_LINES, each cut to
-   TX_DIG_LINE bytes; with no failure line and a non-zero exit code, its last TX_DIG_TAIL non-empty lines instead.
-   Short output (at most TX_DIG_SHORT_L lines and TX_DIG_SHORT bytes after the status lines) is copied whole: a
-   program that exits 0 with a wrong result ("Total: 38.00") shows it. Copied by code, not retold by the model: the
-   report cannot claim a pass the output does not show. Stops near cap bytes. Returns the exit code (-1 = none found). */
+/* ---------- command results (run_command, the Verify command): "[killed: ...]" / "exit code: N", then the output ---------- */
+/* the status lines at the start of a command result: where the output starts (*body) and the exit code (-1 = no
+   "exit code:" line: not a command result) */
+static int tx_cmd_status(const char *res, size_t *body)
+{
+    size_t n = strlen(res), k = 0;
+    int code = -1;
+    while (k < n && (!strncmp(res + k, "[killed", 7) || !strncmp(res + k, "exit code: ", 11)))
+    {
+        const char *nl = (const char *)memchr(res + k, '\n', n - k);
+        if (!strncmp(res + k, "exit code: ", 11))
+            code = atoi(res + k + 11); /* MSVC: INT_MAX on overflow, so an NTSTATUS code still counts as > 0 */
+        k = nl ? (size_t)(nl - res) + 1 : n;
+    }
+    *body = k;
+    return code;
+}
+/* one output line, indented, cut to cap bytes (never inside a UTF-8 character) */
+static void tx_cmd_line(SB *o, const char *ln, size_t L, size_t cap)
+{
+    sb_puts(o, "  ");
+    sb_add(o, ln, tx_cut(ln, L, cap));
+    sb_putc(o, '\n');
+}
+/* the last k non-empty lines of s[from, n), each through tx_cmd_line */
+static void tx_cmd_tail(SB *o, const char *s, size_t from, size_t n, int k, size_t cap)
+{
+    size_t st[16], b = n;
+    int got = 0;
+    if (k > 16)
+        k = 16;
+    while (b > from && got < k)
+    {
+        size_t e = b, s0;
+        while (e > from && (s[e - 1] == '\n' || s[e - 1] == '\r' || s[e - 1] == ' '))
+            e--;
+        if (e <= from)
+            break;
+        s0 = e;
+        while (s0 > from && s[s0 - 1] != '\n')
+            s0--;
+        st[got++] = s0;
+        b = s0;
+    }
+    while (got-- > 0)
+        tx_cmd_line(o, s + st[got], strcspn(s + st[got], "\r\n"), cap);
+}
+/* What a command printed, cut down by code (not retold by a model). The status lines verbatim; then, when the output
+   is short (at most TX_DIG_SHORT bytes and TX_DIG_SHORT_L lines) and `whole` is set, every non-empty line (a program
+   that exits 0 with a wrong result shows it); else its failure lines (tx_err_line), a repeated line once, at most
+   maxl, each cut to linecap bytes, then "(+N more failure lines)"; with no failure line and a non-zero exit code, its
+   last `tail` non-empty lines. pass_body 0: nothing after the status lines when the exit code is 0. Stops adding
+   lines near cap bytes. Returns the exit code (-1 = not a command result: nothing written). */
 #define TX_DIG_LINES 12
 #define TX_DIG_LINE 300
 #define TX_DIG_TAIL 6
 #define TX_DIG_SHORT 800
 #define TX_DIG_SHORT_L 10
-static int tx_cmd_digest(SB *o, const char *res, size_t cap)
+typedef struct
 {
-    size_t n = strlen(res), i = 0, start = o->n, pl = 0, body = 0, blines = 0;
+    size_t cap, linecap;
+    int maxl, tail, whole, pass_body;
+} TxDig;
+static int tx_cmd_digest_x(SB *o, const char *res, const TxDig *d)
+{
+    size_t n = strlen(res), body, i, start = o->n, pl = 0, blines = 0;
     const char *prev = NULL;
-    int code = -1, head = 1, shown = 0, more = 0, whole;
-    { /* where the output starts (after "[killed ...]" / "exit code: N") and how much of it there is */
-        size_t k = 0;
-        while (k < n && (!strncmp(res + k, "[killed", 7) || !strncmp(res + k, "exit code: ", 11)))
-        {
-            const char *nl = (const char *)memchr(res + k, '\n', n - k);
-            k = nl ? (size_t)(nl - res) + 1 : n;
-        }
-        body = k;
-        for (size_t q = k; q < n; q++)
-            blines += res[q] == '\n';
-        blines += n > k && res[n - 1] != '\n';
-        whole = n - body <= TX_DIG_SHORT && blines <= TX_DIG_SHORT_L;
-    }
-    while (i < n)
+    int code = tx_cmd_status(res, &body), shown = 0, more = 0, whole;
+    if (code < 0)
+        return -1;
+    sb_add(o, res, body);
+    if (body && res[body - 1] != '\n')
+        sb_putc(o, '\n');
+    if (code == 0 && !d->pass_body)
+        return 0;
+    for (size_t q = body; q < n; q++)
+        blines += res[q] == '\n';
+    blines += n > body && res[n - 1] != '\n';
+    whole = d->whole && n - body <= TX_DIG_SHORT && blines <= TX_DIG_SHORT_L;
+    for (i = body; i < n;)
     {
         const char *nl = (const char *)memchr(res + i, '\n', n - i);
         size_t e = nl ? (size_t)(nl - res) : n, L = e - i;
         const char *ln = res + i;
         if (L && ln[L - 1] == '\r')
             L--;
-        if (head && L >= 7 && !strncmp(ln, "[killed", 7))
+        if (whole)
         {
-            sb_add(o, ln, tx_cut(ln, L, TX_DIG_LINE));
-            sb_putc(o, '\n');
-        }
-        else if (head && L >= 11 && !strncmp(ln, "exit code: ", 11))
-        {
-            code = atoi(ln + 11);
-            sb_add(o, ln, L);
-            sb_putc(o, '\n');
-            head = 0;
-        }
-        else if (whole)
-        { /* short output: every non-empty line */
-            head = 0;
             if (L)
-            {
-                sb_puts(o, "  ");
-                sb_add(o, ln, tx_cut(ln, L, TX_DIG_LINE));
-                sb_putc(o, '\n');
-                shown++;
-            }
+                tx_cmd_line(o, ln, L, d->linecap), shown++;
         }
-        else
+        else if (L && tx_err_line(ln, L))
         {
-            head = 0;
-            if (L && tx_err_line(ln, L))
+            if (!(prev && pl == L && !memcmp(prev, ln, L))) /* the same line again: once */
             {
-                if (prev && pl == L && !memcmp(prev, ln, L))
-                    ; /* the same line again */
-                else if (shown < TX_DIG_LINES && o->n - start < cap)
-                {
-                    sb_puts(o, "  ");
-                    sb_add(o, ln, tx_cut(ln, L, TX_DIG_LINE));
-                    sb_putc(o, '\n');
-                    shown++;
-                }
+                if (shown < d->maxl && o->n - start < d->cap)
+                    tx_cmd_line(o, ln, L, d->linecap), shown++;
                 else
                     more++;
-                prev = ln;
-                pl = L;
             }
+            prev = ln;
+            pl = L;
         }
         i = e + 1;
     }
     if (more)
         sb_printf(o, "  (+%d more failure line%s)\n", more, more == 1 ? "" : "s");
-    if (!shown && code > 0)
-    { /* failed without a recognisable error line: its last lines */
-        size_t ends[TX_DIG_TAIL], b = n;
-        int k = 0;
-        while (b > 0 && k < TX_DIG_TAIL)
+    if (!shown && code > 0 && d->tail > 0)
+        tx_cmd_tail(o, res, body, n, d->tail, d->linecap); /* failed without a recognisable error line: its last lines */
+    return code;
+}
+/* for a check / review sub-agent's report (research.h): up to 12 failure lines of 300 bytes, short output whole */
+static int tx_cmd_digest(SB *o, const char *res, size_t cap)
+{
+    TxDig d = {cap, TX_DIG_LINE, TX_DIG_LINES, TX_DIG_TAIL, 1, 1};
+    return tx_cmd_digest_x(o, res, &d);
+}
+/* for the stub of an old run_command result (request.h tool_stub): the status line and, when it failed, up to 3
+   failure lines (or its last 2 lines) of 120 bytes - what the model may still need, in a few hundred bytes */
+#define TX_BRIEF_MAX 520 /* most bytes tx_cmd_brief writes: 2 status lines + "(+N more)" + 3 lines of 120 + indents */
+static int tx_cmd_brief(SB *o, const char *res)
+{
+    TxDig d = {300, 120, 3, 2, 0, 0};
+    size_t start = o->n;
+    int code;
+    { /* status lines longer than usual ("[killed: ...]" with a long reason): cut, nothing else, so the size stays bounded */
+        size_t body;
+        code = tx_cmd_status(res, &body);
+        if (code < 0)
+            return -1;
+        if (body > 120)
         {
-            size_t e = b, s0;
-            while (e > 0 && (res[e - 1] == '\n' || res[e - 1] == '\r' || res[e - 1] == ' '))
-                e--;
-            s0 = e;
-            while (s0 > 0 && res[s0 - 1] != '\n')
-                s0--;
-            if (e <= s0 || !strncmp(res + s0, "exit code: ", 11) || !strncmp(res + s0, "[killed", 7))
-                break;
-            ends[k++] = s0;
-            b = s0;
-        }
-        while (k-- > 0 && o->n - start < cap)
-        {
-            const char *ln = res + ends[k];
-            size_t L = strcspn(ln, "\r\n");
-            sb_puts(o, "  ");
-            sb_add(o, ln, tx_cut(ln, L, TX_DIG_LINE));
+            sb_add(o, res, tx_cut(res, body, 100));
             sb_putc(o, '\n');
+            return code;
         }
     }
+    code = tx_cmd_digest_x(o, res, &d);
+    if (o->n - start > TX_BRIEF_MAX)
+    { /* never more than promised (the context estimates count on it) */
+        o->n = start + tx_cut(o->p + start, o->n - start, TX_BRIEF_MAX - 1);
+        o->p[o->n] = 0;
+        sb_putc(o, '\n');
+    }
     return code;
+}
+/* A Verify-command result that passed (exit code 0, not killed), for the model: short output whole; else the status
+   line, how many lines were left out and its last TX_PASS_TAIL non-empty lines (test runners end with their summary).
+   0 = it did not pass, or is not a command result: nothing written, the caller keeps the full output. */
+#define TX_PASS_TAIL 5
+static int tx_cmd_passed(SB *o, const char *res)
+{
+    size_t n = strlen(res), body, lines = 0;
+    if (tx_cmd_status(res, &body) != 0 || strstr(res, "[killed") == res)
+        return 0;
+    for (size_t q = body; q < n; q++)
+        lines += res[q] == '\n';
+    lines += n > body && res[n - 1] != '\n';
+    if (n - body <= TX_DIG_SHORT && lines <= TX_DIG_SHORT_L)
+    {
+        sb_puts(o, res);
+        if (n && res[n - 1] != '\n')
+            sb_putc(o, '\n');
+        return 1;
+    }
+    sb_add(o, res, body);
+    if (body && res[body - 1] != '\n')
+        sb_putc(o, '\n');
+    sb_printf(o, "  (the check passed; %llu lines of output, the last ones:)\n", (unsigned long long)lines);
+    tx_cmd_tail(o, res, body, n, TX_PASS_TAIL, TX_DIG_LINE);
+    return 1;
 }
 
 #endif /* LLAMAC_TEXTOPS_H */

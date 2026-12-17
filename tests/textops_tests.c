@@ -721,7 +721,68 @@ static void t_cmd_digest(void)
     CHECK(c == 2 && strstr(o.p, "(+28 more failure lines)\n") && strstr(o.p, "a.c(12):") && !strstr(o.p, "a.c(13):"));
     free(o.p), free(log.p);
     memset(&o, 0, sizeof o);
-    CHECK(tx_cmd_digest(&o, "no status here\nbut short\n", 4000) == -1);
+    CHECK(tx_cmd_digest(&o, "no status here\nbut short\n", 4000) == -1 && o.n == 0); /* not a command result */
+    free(o.p);
+}
+/* tx_cmd_brief (stub of an old run_command result): status, then up to 3 failure lines of 120 bytes; nothing more on
+   a pass; bounded by TX_BRIEF_MAX */
+static void t_cmd_brief(void)
+{
+    SB o = {0}, log = {0};
+    CHECK(tx_cmd_brief(&o, "exit code: 0\nTotal: 37.50\n") == 0 && !strcmp(o.p, "exit code: 0\n")); /* a pass: the code */
+    free(o.p);
+    memset(&o, 0, sizeof o);
+    sb_puts(&log, "exit code: 1\n");
+    for (int i = 0; i < 20; i++)
+        sb_printf(&log, "line %d ok\n", i);
+    for (int i = 0; i < 6; i++)
+        sb_printf(&log, "src/a.c(%d): error C2065: an identifier that is not declared anywhere in this translation unit "
+                        "and also a very long tail of text to go past the cut %d\n", i + 1, i);
+    CHECK(tx_cmd_brief(&o, log.p) == 1);
+    CHECK(!strncmp(o.p, "exit code: 1\n  src/a.c(1): error", 32) && strstr(o.p, "a.c(3):") && !strstr(o.p, "a.c(4):"));
+    CHECK(strstr(o.p, "(+3 more failure lines)\n") && o.n <= TX_BRIEF_MAX);
+    for (const char *q = o.p; *q; q = strchr(q, '\n') + 1) /* every line within 2 + 120 bytes */
+        CHECK(strcspn(q, "\n") <= 122);
+    free(o.p), free(log.p);
+    memset(&o, 0, sizeof o);
+    memset(&log, 0, sizeof log);
+    sb_puts(&log, "exit code: 3\n");
+    for (int i = 0; i < 30; i++)
+        sb_printf(&log, "step %d\n", i);
+    CHECK(tx_cmd_brief(&o, log.p) == 3 && !strcmp(o.p, "exit code: 3\n  step 28\n  step 29\n")); /* no error line: the last 2 */
+    free(o.p), free(log.p);
+    memset(&o, 0, sizeof o);
+    memset(&log, 0, sizeof log);
+    sb_puts(&log, "[killed: ");
+    for (int i = 0; i < 40; i++)
+        sb_puts(&log, "reason ");
+    sb_puts(&log, "]\nexit code: 1\nout\n");
+    CHECK(tx_cmd_brief(&o, log.p) == 1 && o.n <= 102 && o.p[o.n - 1] == '\n'); /* a long status: cut, bounded */
+    free(o.p), free(log.p);
+    memset(&o, 0, sizeof o);
+    CHECK(tx_cmd_brief(&o, "Error: the user denied this tool call.") == -1 && o.n == 0);
+    free(o.p);
+}
+/* tx_cmd_passed (the Verify command after a change): a pass made short, a failure left to the caller */
+static void t_cmd_passed(void)
+{
+    SB o = {0}, log = {0};
+    CHECK(tx_cmd_passed(&o, "exit code: 0\nRan 3 tests\nOK\n") == 1 && !strcmp(o.p, "exit code: 0\nRan 3 tests\nOK\n"));
+    free(o.p);
+    memset(&o, 0, sizeof o);
+    sb_puts(&log, "exit code: 0\n");
+    for (int i = 0; i < 40; i++)
+        sb_printf(&log, "test_%d (t.T) ... ok\n", i);
+    sb_puts(&log, "\n----------------------------------------------------------------------\nRan 40 tests in 0.1s\n\nOK\n");
+    CHECK(tx_cmd_passed(&o, log.p) == 1);
+    CHECK(!strcmp(o.p, "exit code: 0\n  (the check passed; 45 lines of output, the last ones:)\n"
+                       "  test_38 (t.T) ... ok\n  test_39 (t.T) ... ok\n  ----------------------------------------------------------------------\n"
+                       "  Ran 40 tests in 0.1s\n  OK\n"));
+    free(o.p), free(log.p);
+    memset(&o, 0, sizeof o);
+    CHECK(tx_cmd_passed(&o, "exit code: 1\nFAILED\n") == 0 && o.n == 0);
+    CHECK(tx_cmd_passed(&o, "[killed: timeout after 300 s]\nexit code: 0\nx\n") == 0 && o.n == 0);
+    CHECK(tx_cmd_passed(&o, "Error: cmd not found") == 0 && o.n == 0);
     free(o.p);
 }
 
@@ -733,6 +794,8 @@ int main(void)
     t_glob();
     t_clip_cmd();
     t_cmd_digest();
+    t_cmd_brief();
+    t_cmd_passed();
     t_has_words();
     t_compare();
     t_symbols();

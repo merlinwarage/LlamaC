@@ -1358,4 +1358,72 @@ static int tc_slash_note(J *a, char *buf, size_t cap)
     return 0;
 }
 
+/* ---------- "/agent kind task": the user's own delegation (main_window.h agent_cmd_*) ----------
+   The first word decides: research, review or check (any case) is the kind and the rest the task. Without one the
+   task is research - unless the user has a skill called "agent" (skill_agent): "/agent ..." is then that skill, and
+   the built-in command needs the kind word. 1 = the command (kind gets "research" / "review" / "check", *task points
+   into text, trailing blanks included), 0 = not this command, -1 = the command without a task. */
+static int agent_cmd_parse(const char *text, int skill_agent, char *kind, size_t kn, const char **task)
+{
+    static const char *const K[] = {"research", "review", "check", NULL};
+    const char *p, *w;
+    size_t wl;
+    int k = -1;
+    *task = NULL;
+    if (kn)
+        kind[0] = 0;
+    if (!text || text[0] != '/')
+        return 0;
+    for (size_t i = 0; i < 5; i++)
+        if (tolower((unsigned char)text[1 + i]) != "agent"[i])
+            return 0;
+    p = text + 6;
+    if (*p && !isspace((unsigned char)*p))
+        return 0; /* "/agents", "/agent-x": another name */
+    while (isspace((unsigned char)*p))
+        p++;
+    for (w = p; *p && !isspace((unsigned char)*p); p++)
+        ;
+    wl = (size_t)(p - w);
+    for (int i = 0; K[i] && k < 0; i++)
+        if (wl == strlen(K[i]))
+        {
+            size_t j = 0;
+            while (j < wl && tolower((unsigned char)w[j]) == K[i][j])
+                j++;
+            if (j == wl)
+                k = i;
+        }
+    if (k < 0)
+    {
+        if (skill_agent)
+            return 0;
+        k = 0;
+        p = w; /* no kind word: all of it is the task */
+    }
+    while (isspace((unsigned char)*p))
+        p++;
+    snprintf(kind, kn, "%s", K[k]);
+    if (!*p)
+        return -1;
+    *task = p;
+    return 1;
+}
+/* the tool_calls array of that one agent call */
+static void agent_cmd_calls(SB *o, const char *id, const char *kind, const char *task)
+{
+    SB a = {0};
+    sb_puts(&a, "{\"kind\":");
+    sb_json(&a, kind);
+    sb_puts(&a, ",\"task\":");
+    sb_json(&a, task);
+    sb_putc(&a, '}');
+    sb_puts(o, "[{\"id\":");
+    sb_json(o, id);
+    sb_puts(o, ",\"type\":\"function\",\"function\":{\"name\":\"agent\",\"arguments\":");
+    sb_json(o, a.p);
+    sb_puts(o, "}}]");
+    free(a.p);
+}
+
 #endif /* LLAMAC_TOOLS_CORE_H */

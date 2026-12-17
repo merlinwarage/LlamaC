@@ -279,6 +279,14 @@ static int slot_action_c(const Conn *c, const char *action, const char *conv_id)
     return ok;
 }
 static int slot_action(const char *action, const char *conv_id) { return slot_action_c(NULL, action, conv_id); }
+/* A tool thread (agent, summarize_file) used the single slot 0 for its own prompt and could not put the chat's KV cache
+   back (the save or the restore failed): the UI then stops treating slot 0 as that chat's, so a chat switch does not
+   save the tool's cache under the chat's name, and the chat's next request restores its saved file first. */
+static void slot_lost(const char *conv_id)
+{
+    if (conv_id && *conv_id)
+        post_msg(MSG_KVSLOT, conv_id);
+}
 static void stop_gen(void)
 {
     g_stop = 1;

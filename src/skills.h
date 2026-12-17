@@ -350,6 +350,17 @@ static char *skill_call(J *a)
     return (char *)b;
 }
 
+/* a skill of this name exists (not hidden): "/agent ..." is then that skill (main_window.h agent_cmd_check) */
+static int skill_exists(const char *nm)
+{
+    int found = 0;
+    skills_scan();
+    tl_enter();
+    for (int i = 0; i < g_nsk && !found; i++)
+        found = !g_sk[i].hidden && !_stricmp(g_sk[i].name, nm);
+    tl_leave();
+    return found;
+}
 /* "/name ..." at the start of a user message: attaches that skill's SKILL.md to node u. 1 = attached. */
 static int skill_attach(Node *u, const char *text)
 {

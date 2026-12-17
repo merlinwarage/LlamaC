@@ -417,8 +417,46 @@ static void t_alias_agent(void)
     CHECK(tc_alias("agent") == NULL);
 }
 
+/* "/agent kind task": the kind word, research by default, the user's skill "agent" first, no task = -1 */
+static void t_agent_cmd(void)
+{
+    char k[16];
+    const char *task;
+    SB o = {0};
+    J *a, *f, *args;
+    CHECK(agent_cmd_parse("/agent review the change in a.c", 0, k, sizeof k, &task) == 1 && !strcmp(k, "review") &&
+          !strcmp(task, "the change in a.c"));
+    CHECK(agent_cmd_parse("/Agent CHECK  build.bat", 0, k, sizeof k, &task) == 1 && !strcmp(k, "check") && !strcmp(task, "build.bat"));
+    CHECK(agent_cmd_parse("/agent where is the parser?", 0, k, sizeof k, &task) == 1 && !strcmp(k, "research") &&
+          !strcmp(task, "where is the parser?"));
+    CHECK(agent_cmd_parse("/agent\nresearch\nhow it works", 0, k, sizeof k, &task) == 1 && !strcmp(k, "research") &&
+          !strcmp(task, "how it works"));
+    CHECK(agent_cmd_parse("/agent where is it", 1, k, sizeof k, &task) == 0 && task == NULL); /* the user's skill */
+    CHECK(agent_cmd_parse("/agent research where is it", 1, k, sizeof k, &task) == 1 && !strcmp(task, "where is it"));
+    CHECK(agent_cmd_parse("/agent", 0, k, sizeof k, &task) == -1 && task == NULL);
+    CHECK(agent_cmd_parse("/agent review   ", 0, k, sizeof k, &task) == -1);
+    CHECK(agent_cmd_parse("/agent", 1, k, sizeof k, &task) == 0); /* the skill, which needs no text */
+    CHECK(agent_cmd_parse("/agents list", 0, k, sizeof k, &task) == 0);
+    CHECK(agent_cmd_parse("/age", 0, k, sizeof k, &task) == 0);
+    CHECK(agent_cmd_parse("agent review x", 0, k, sizeof k, &task) == 0);
+    CHECK(agent_cmd_parse("/agent reviewer x", 0, k, sizeof k, &task) == 1 && !strcmp(k, "research") && !strcmp(task, "reviewer x"));
+    CHECK(agent_cmd_parse(NULL, 0, k, sizeof k, &task) == 0);
+    agent_cmd_calls(&o, "call_user_1", "check", "run \"t.bat\"\nthen\\report");
+    a = json_parse(o.p);
+    CHECK(a && a->t == J_ARR && a->child && !a->child->next);
+    f = a ? j_get(a->child, "function") : NULL;
+    CHECK(f && !strcmp(j_str(j_get(f, "name")), "agent") && !strcmp(j_str(j_get(a->child, "id")), "call_user_1"));
+    args = f ? json_parse(j_str(j_get(f, "arguments"))) : NULL;
+    CHECK(args && !strcmp(j_str(j_get(args, "kind")), "check") && !strcmp(j_str(j_get(args, "task")), "run \"t.bat\"\nthen\\report"));
+    CHECK(tc_count(o.p) == 1);
+    j_free(args);
+    j_free(a);
+    free(o.p);
+}
+
 int main(void)
 {
+    t_agent_cmd();
     t_alias_agent();
     t_cmd_multiline();
     t_cmd_unix();

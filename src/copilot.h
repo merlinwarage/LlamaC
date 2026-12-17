@@ -291,7 +291,7 @@ static void cp_layout(void)
     SendMessageW(hChat, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(14, 14));
     { /* composer: the same arrangement as in the main window, the input grows upwards */
         int nb = G.tools_on ? 6 : 3, gw = nb * 42 + 2, yRow = yBox + g_boxH - DOCK_H;
-        const int gids[] = {IDC_ATTACH, IDC_PROMPTBTN, IDC_THINKBTN, IDC_TOOLSBTN, IDC_SKILLSBTN, IDC_MCPBTN};
+        const int gids[] = {IDC_ATTACH, IDC_THINKBTN, IDC_PROMPTBTN, IDC_TOOLSBTN, IDC_SKILLSBTN, IDC_MCPBTN};
         SetRect(&cp_rcTools, left, yRow, left + gw, yRow + DOCK_H);
         for (int i = 0; i < nb; i++)
             MoveWindow(B(gids[i]), left + 3 + i * 42, yRow + 4, 38, DOCK_H - 8, FALSE);
