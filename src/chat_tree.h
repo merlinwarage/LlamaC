@@ -59,6 +59,9 @@ typedef struct
                            "llamacLoopNotes", never sent */
     char *remind;       /* user: the Reminder setting as it was sent with this message (saved as "llamacRemind"); sent
                            with it in every later request too, so the cached prompt stays the same (NULL = none) */
+    char *root;         /* user: the file tools' root folder (full path) when this message was sent, saved as
+                           "llamacRoot" (NULL = no file tools then, or an older chat). When it differs from the one of
+                           the previous user message, the request adds ROOT_CHANGED_FMT to this message (request.h) */
     char *diff;         /* tool result of a file change: what it changed (textops.h tx_udiff, made when the tool ran);
                            shown as the diff card (render.h), saved as "llamacDiff", never sent to the model */
     int diff_open;      /* diff card of a long diff opened by a click (memory only) */
@@ -172,6 +175,7 @@ static void conv_free(Conv *c)
         free(n->tname);
         free(n->model);
         free(n->remind);
+        free(n->root);
         free(n->xnotes);
         free(n->diff);
         for (int k = 0; k < n->ntk; k++)

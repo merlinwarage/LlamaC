@@ -134,7 +134,7 @@ static const char *fs_resolve(const char *rel, wchar_t *out)
 static char *fs_env_text(void)
 {
     wchar_t rfull[MAX_PATH], rfinal[MAX_PATH];
-    int any = 0, shell = 0, edit = 0, write = 0, search = 0, plan = 0, ask = 0;
+    int any = 0, shell = 0, edit = 0, write = 0, search = 0, plan = 0, ask = 0, agent = 0;
     char *r;
     SB o = {0};
     if (!G.tools_on || !G.fsroot[0] || !fs_root(rfull, rfinal))
@@ -158,6 +158,8 @@ static char *fs_env_text(void)
                 plan = 1;
             if (!strcmp(n, "ask_user"))
                 ask = 1;
+            if (!strcmp(n, "agent"))
+                agent = 1;
         }
     tl_leave();
     if (!any)
@@ -194,6 +196,13 @@ static char *fs_env_text(void)
         }
         if (plan)
             sb_puts(&o, WORK_PLAN);
+        if (agent)
+        {
+            sb_puts(&o, WORK_AGENT_A);
+            if (shell)
+                sb_puts(&o, WORK_AGENT_B);
+            sb_puts(&o, WORK_AGENT_C);
+        }
         sb_puts(&o, ask ? WORK_GO_ASK
                         : WORK_GO);
         sb_puts(&o, WORK_REPORT);
@@ -1848,11 +1857,10 @@ static char *fs_summarize(J *a)
         sb_puts(&sys, " Focus especially on: ");
         sb_puts(&sys, focus);
     }
-    if (G.kvslot && !cfg_compat(&G))
-    { /* keep the conversation's KV cache: another slot, or save slot 0 and restore it afterwards */
-        if (g_nslots > 1)
-            slot = 1;
-        else if (g_slot_conv[0] && slot_action("save", g_slot_conv))
+    slot = prov_sub_slot(G.provider, g_nslots); /* with 2+ slots its own, like a sub-agent: the chat's slot keeps its cache */
+    if (slot < 0 && G.kvslot && !cfg_compat(&G))
+    { /* one slot: save slot 0 and restore it afterwards */
+        if (g_slot_conv[0] && slot_action("save", g_slot_conv))
         {
             post_msg(MSG_KVSAVED, g_slot_conv);
             restore = 1;

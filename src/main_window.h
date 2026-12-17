@@ -1651,7 +1651,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show)
             guides_register();
             skills_register();
             extra_register();
-            research_register();
+            agent_register();
             refresh_models_sync(); /* context size, vision, slots: needed before the tool runs */
             if (!strcmp(name, "screenshot"))
             { /* bypasses the approval dialog that the tool always shows */

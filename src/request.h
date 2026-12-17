@@ -2,6 +2,10 @@
 #ifndef LLAMAC_REQUEST_H
 #define LLAMAC_REQUEST_H
 
+static int g_nslots; /* llama-server slots (/props total_slots), 0 = unknown or not llama.cpp (written by http.h models_apply) */
+static volatile long g_ag_shared; /* a sub-agent just used the chat's only slot (research.h): the next chat request's timings say
+                                   whether the server's prompt cache brought the chat back (worker.h) */
+
 /* ======================= request builder ======================= */
 static const char *role_name(int r) { return r == ROLE_USER ? "user" : r == ROLE_ASSIST ? "assistant"
                                                                    : r == ROLE_TOOL     ? "tool"
@@ -336,6 +340,9 @@ static char *g_agents_txt;
 /* Where the file tools work (the root folder's full path), right after the system prompt; NULL = no file tools.
    Without it models guess Documents or the program folder. Filled by sys_extra_refresh() like g_agents_txt. */
 static char *g_env_txt;
+/* that root folder's full path alone, set together with g_env_txt (NULL = no file tools): stamped on the user message
+   a request is sent for (Node.root), so a later switch of the root shows in the chat (ROOT_CHANGED_FMT) */
+static char *g_root_txt;
 /* LlamaC Loop (loop.h): how the work is carried over, after AGENTS.md; NULL = loop off. g_req_notools = the next
    request sends tool_choice "none" (the handoff notes: the tools stay in the prompt, so its cache stays valid) */
 static const char *g_loop_txt;
@@ -877,6 +884,11 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
         c->n[p[lastu]].remind = xstrdup(g->remind);
         c->dirty = 1;
     }
+    if (g_root_txt && *g_root_txt && lastu >= 0 && !c->n[p[lastu]].root && !g_req_tail_user)
+    { /* the root folder this message is sent with, kept like the reminder: the note it may bring stays the same */
+        c->n[p[lastu]].root = xstrdup(g_root_txt);
+        c->dirty = 1;
+    }
     if (g->budget && g_req_lim > 0)
     {
         long long total = (long long)sy.n + (long long)tools_chars, budget, rold = 0, slack;
@@ -930,10 +942,22 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
             }
         }
     }
+    const char *rprev = NULL, *rold = NULL; /* root folder of the previous user message that had one / before this one */
+    int seen_tool = 0;
     for (int i = i0; i < n; i++)
     {
         Node *m = &c->n[p[i]];
-        int tc = 0;
+        int tc = 0, rchg = 0;
+        /* root folder switch: this user message was sent with another root than the previous one that had one, after
+           tool results. Tracked over dropped turns too, so fitting never moves the note. */
+        if (m->role == ROLE_TOOL)
+            seen_tool = 1;
+        else if (m->role == ROLE_USER && m->root)
+        {
+            rchg = seen_tool && rprev && strcmp(rprev, m->root) != 0;
+            rold = rprev;
+            rprev = m->root;
+        }
         if (mode[i] == 3)
             continue;
         if (m->role == ROLE_TOOL)
@@ -1011,6 +1035,8 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
         else
         {
             rem.n = 0;
+            if (rchg)
+                sb_printf(&rem, ROOT_CHANGED_FMT, m->root, rold);
             if (m->role == ROLE_USER && m->remind && *m->remind)
                 sb_printf(&rem, "\n\n<reminder>\n%s\n</reminder>", m->remind);
             put_msg_content(s, m, rem.n ? sbs(&rem) : NULL);
@@ -1051,14 +1077,14 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
    Conv.fit_thin), the counters g_req_fit_* / g_req_chars / g_req_media, and a reminder stamped on the latest user
    message. A request that is not the next real one (the Template preview, the in-chat summary) puts them back:
    otherwise the next real request starts from a plan made for another prompt and an older message keeps a reminder
-   it was never sent with - both change the prompt the server has cached. */
+   it was never sent with (or a root folder: Node.root) - both change the prompt the server has cached. */
 typedef struct
 {
     int thin, fe, fc, fd, dirty, cnt;
     size_t rc, rm;
     int *fm;
     size_t *fcap;
-    unsigned char *norem;
+    unsigned char *norem; /* per node: bit 0 had no reminder, bit 1 no root folder (both stamped like each other) */
 } ReqKeep;
 static void req_keep(Conv *c, ReqKeep *k)
 {
@@ -1077,7 +1103,7 @@ static void req_keep(Conv *c, ReqKeep *k)
     {
         k->fm[i] = c->n[i].fitm;
         k->fcap[i] = c->n[i].fitcap;
-        k->norem[i] = c->n[i].remind == NULL;
+        k->norem[i] = (unsigned char)((c->n[i].remind == NULL) | (c->n[i].root == NULL) << 1);
     }
 }
 static void req_unkeep(Conv *c, ReqKeep *k)
@@ -1086,10 +1112,15 @@ static void req_unkeep(Conv *c, ReqKeep *k)
     {
         c->n[i].fitm = k->fm[i];
         c->n[i].fitcap = k->fcap[i];
-        if (k->norem[i] && c->n[i].remind)
+        if ((k->norem[i] & 1) && c->n[i].remind)
         {
             free(c->n[i].remind);
             c->n[i].remind = NULL;
+        }
+        if ((k->norem[i] & 2) && c->n[i].root)
+        {
+            free(c->n[i].root);
+            c->n[i].root = NULL;
         }
     }
     free(k->fm);
@@ -1255,8 +1286,8 @@ static char *build_request_x(Conv *c, const Cfg *g, const Cfg *gp)
     }
     else if (gp->logprobs && !compat) /* llama-server rejects logprobs together with tools in streaming mode */
         sb_puts(&s, ",\"logprobs\":true,\"top_logprobs\":5");
-    if (g->kvslot && !compat) /* the per-chat KV cache is saved from / restored into this slot */
-        sb_puts(&s, ",\"id_slot\":0");
+    if (prov_chat_slot(g->provider, g_nslots, g->kvslot) >= 0) /* the per-chat KV cache's slot; with sub-agent slots: never theirs */
+        sb_printf(&s, ",\"id_slot\":%d", prov_chat_slot(g->provider, g_nslots, g->kvslot));
     put_gen_params(&s, gp);
     sb_putc(&s, '}');
     if (!g_req_tail_user) /* a real request: the stubs set so far are in it (elide_pending) */

@@ -88,7 +88,11 @@ static void sysp_load(void)
                 char nb[40];
                 sysP[nSysP].vals[k] = NULL;
                 if (v && v->t == J_STR)
+                {
                     sysP[nSysP].vals[k] = xstrdup(v->str);
+                    if (!strcmp(PROF_KEYS[k], "tooloff"))
+                        tooloff_migrate(sysP[nSysP].vals[k]);
+                }
                 else if (v && v->t == J_NUM)
                 {
                     fmt_num(nb, v->num);

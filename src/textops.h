@@ -1908,4 +1908,116 @@ static void tx_clip_cmd(SB *o, const char *s, size_t cap)
     sb_puts(o, s + t);
 }
 
+/* What a "check" sub-agent's command printed, for its report (research.h): the status lines of a run_command result
+   ("[killed: ...]", "exit code: N") and its failure lines (tx_err_line) verbatim, at most TX_DIG_LINES, each cut to
+   TX_DIG_LINE bytes; with no failure line and a non-zero exit code, its last TX_DIG_TAIL non-empty lines instead.
+   Short output (at most TX_DIG_SHORT_L lines and TX_DIG_SHORT bytes after the status lines) is copied whole: a
+   program that exits 0 with a wrong result ("Total: 38.00") shows it. Copied by code, not retold by the model: the
+   report cannot claim a pass the output does not show. Stops near cap bytes. Returns the exit code (-1 = none found). */
+#define TX_DIG_LINES 12
+#define TX_DIG_LINE 300
+#define TX_DIG_TAIL 6
+#define TX_DIG_SHORT 800
+#define TX_DIG_SHORT_L 10
+static int tx_cmd_digest(SB *o, const char *res, size_t cap)
+{
+    size_t n = strlen(res), i = 0, start = o->n, pl = 0, body = 0, blines = 0;
+    const char *prev = NULL;
+    int code = -1, head = 1, shown = 0, more = 0, whole;
+    { /* where the output starts (after "[killed ...]" / "exit code: N") and how much of it there is */
+        size_t k = 0;
+        while (k < n && (!strncmp(res + k, "[killed", 7) || !strncmp(res + k, "exit code: ", 11)))
+        {
+            const char *nl = (const char *)memchr(res + k, '\n', n - k);
+            k = nl ? (size_t)(nl - res) + 1 : n;
+        }
+        body = k;
+        for (size_t q = k; q < n; q++)
+            blines += res[q] == '\n';
+        blines += n > k && res[n - 1] != '\n';
+        whole = n - body <= TX_DIG_SHORT && blines <= TX_DIG_SHORT_L;
+    }
+    while (i < n)
+    {
+        const char *nl = (const char *)memchr(res + i, '\n', n - i);
+        size_t e = nl ? (size_t)(nl - res) : n, L = e - i;
+        const char *ln = res + i;
+        if (L && ln[L - 1] == '\r')
+            L--;
+        if (head && L >= 7 && !strncmp(ln, "[killed", 7))
+        {
+            sb_add(o, ln, tx_cut(ln, L, TX_DIG_LINE));
+            sb_putc(o, '\n');
+        }
+        else if (head && L >= 11 && !strncmp(ln, "exit code: ", 11))
+        {
+            code = atoi(ln + 11);
+            sb_add(o, ln, L);
+            sb_putc(o, '\n');
+            head = 0;
+        }
+        else if (whole)
+        { /* short output: every non-empty line */
+            head = 0;
+            if (L)
+            {
+                sb_puts(o, "  ");
+                sb_add(o, ln, tx_cut(ln, L, TX_DIG_LINE));
+                sb_putc(o, '\n');
+                shown++;
+            }
+        }
+        else
+        {
+            head = 0;
+            if (L && tx_err_line(ln, L))
+            {
+                if (prev && pl == L && !memcmp(prev, ln, L))
+                    ; /* the same line again */
+                else if (shown < TX_DIG_LINES && o->n - start < cap)
+                {
+                    sb_puts(o, "  ");
+                    sb_add(o, ln, tx_cut(ln, L, TX_DIG_LINE));
+                    sb_putc(o, '\n');
+                    shown++;
+                }
+                else
+                    more++;
+                prev = ln;
+                pl = L;
+            }
+        }
+        i = e + 1;
+    }
+    if (more)
+        sb_printf(o, "  (+%d more failure line%s)\n", more, more == 1 ? "" : "s");
+    if (!shown && code > 0)
+    { /* failed without a recognisable error line: its last lines */
+        size_t ends[TX_DIG_TAIL], b = n;
+        int k = 0;
+        while (b > 0 && k < TX_DIG_TAIL)
+        {
+            size_t e = b, s0;
+            while (e > 0 && (res[e - 1] == '\n' || res[e - 1] == '\r' || res[e - 1] == ' '))
+                e--;
+            s0 = e;
+            while (s0 > 0 && res[s0 - 1] != '\n')
+                s0--;
+            if (e <= s0 || !strncmp(res + s0, "exit code: ", 11) || !strncmp(res + s0, "[killed", 7))
+                break;
+            ends[k++] = s0;
+            b = s0;
+        }
+        while (k-- > 0 && o->n - start < cap)
+        {
+            const char *ln = res + ends[k];
+            size_t L = strcspn(ln, "\r\n");
+            sb_puts(o, "  ");
+            sb_add(o, ln, tx_cut(ln, L, TX_DIG_LINE));
+            sb_putc(o, '\n');
+        }
+    }
+    return code;
+}
+
 #endif /* LLAMAC_TEXTOPS_H */

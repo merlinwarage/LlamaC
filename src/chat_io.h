@@ -138,6 +138,11 @@ static void conv_json(SB *s, Conv *c)
             sb_puts(s, ",\"llamacRemind\":");
             sb_json(s, m->remind);
         }
+        if (m->root && *m->root)
+        {
+            sb_puts(s, ",\"llamacRoot\":");
+            sb_json(s, m->root);
+        }
         if (m->na)
         {
             sb_puts(s, ",\"extra\":[");
@@ -237,7 +242,10 @@ static Conv *conv_from_json(J *o, int newid)
     if ((s = j_str(j_get(cj, "llamacPrompt"))) != NULL)
         c->prompt = xstrdup(s);
     if ((s = j_str(j_get(cj, "llamacToolsOff"))) != NULL)
+    {
         c->tooloff = xstrdup(s);
+        tooloff_migrate(c->tooloff);
+    }
     if (j_get(cj, "llamacToolset"))
     {
         int t = (int)j_num(j_get(cj, "llamacToolset"), -1);
@@ -268,6 +276,8 @@ static Conv *conv_from_json(J *o, int newid)
             setstr(&nd->model, s);
         if ((s = j_str(j_get(e, "llamacRemind"))) != NULL && *s)
             setstr(&nd->remind, s);
+        if ((s = j_str(j_get(e, "llamacRoot"))) != NULL && *s)
+            setstr(&nd->root, s);
         if ((s = j_str(j_get(e, "llamacLoopNotes"))) != NULL && *s)
             setstr(&nd->xnotes, s);
         if ((s = j_str(j_get(e, "llamacDiff"))) != NULL && *s)

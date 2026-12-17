@@ -7,7 +7,6 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 ![Language: C](https://img.shields.io/badge/language-C-blue)
 ![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen)
-![Version](https://img.shields.io/badge/version-5.0.0-lightgrey)
 
 <p align="center">
   <img src="docs/main.png" alt="LlamaC chat window" width="49%"> <img src="docs/settings.png" alt="LlamaC settings" width="49%"> <img src="docs/tools.png" alt="LlamaC tools list" width="49%"> <img src="docs/skills.png" alt="LlamaC skills list" width="49%">
@@ -64,7 +63,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 - The model can read, search, edit and create files in a folder you choose, and run commands. Every change asks you first, unless you allow it.
 - Files are backed up before each change, so going back to an earlier message can restore them.
 - MCP servers, Agent Skills, guides and AGENTS.md are supported.
-- A research helper investigates a question on its own and hands back a short report.
+- Helper agents work on their own and hand back a short report: they research a question, review a change, or run the build and tests.
 - You see the work as it happens: each tool call is one short line ("Read src/app.c", "Run npm test") with a spinner and a timer while it runs, then a check mark or a cross. Every file change shows as a colored diff, and the model's task plan stays pinned above the input box.
 - **LlamaC Loop** carries tasks that are far bigger than the model's context window.
 
@@ -137,19 +136,19 @@ With tools on, the model decides by itself when to read a file, search, make a c
 **To set it up:**
 
 1. Turn on **Enable tools** (Settings > Tools & memory). Your server must run with `--jinja`, and the model must support tool calling.
-2. Choose the **root folder** with the folder button left of the model list, at the top of the window. The file tools can only reach files inside it. The same button opens the folder in Explorer, or removes it (no file tools).
+2. Choose the **root folder** with the folder button left of the model list, at the top of the window. The file tools can only reach files inside it. The same button opens the folder in Explorer, or removes it (no file tools). If you switch folders in the middle of a chat, LlamaC tells the model with your next message, so it reads files again instead of trusting what it read in the old folder.
 3. In Settings, turn on **Write tools** if the model may change files, and **Shell commands** if it may run commands. Commands are not sandboxed: they can do anything your Windows account can.
 
 **Tool sets** decide which tools the model gets. Fewer tools means a shorter prompt and fewer wrong choices, which matters most for small models. Switch them with the **Tools** button in the input box.
 
-| Set      | For                                                                     |
-| -------- | ----------------------------------------------------------------------- |
-| All      | everything available                                                    |
-| Coding   | finding, reading and editing code, running commands, planning, research |
-| Research | reading and searching files and documents. Nothing can be changed       |
-| Writing  | reading and writing documents, without commands                         |
-| Chat     | date, memory, guides and MCP servers                                    |
-| None     | no tools                                                                |
+| Set      | For                                                                   |
+| -------- | --------------------------------------------------------------------- |
+| All      | everything available                                                  |
+| Coding   | finding, reading and editing code, running commands, planning, agents |
+| Research | reading and searching files and documents. Nothing can be changed     |
+| Writing  | reading and writing documents, without commands                       |
+| Chat     | date, memory, guides and MCP servers                                  |
+| None     | no tools                                                              |
 
 **Choose tools...** in the same menu switches single tools off and shows what each one costs per message. A tool outside the current set, or switched off, is refused even if the model asks for it.
 
@@ -244,7 +243,7 @@ How all of this works in detail: [Context compression](docs/reference.md#context
 Models of 9B-35B lose track in long contexts, pick wrong tools when they have many, and get whitespace wrong when editing. These help:
 
 - **Use the smallest tool set that fits the task:** Coding, Research, Writing, or Chat.
-- **Let the `research` tool investigate:** it reads in its own context and hands back only a short report, so your chat stays small.
+- **Let the `agent` tool do the long parts:** it researches, reviews a change or runs the tests in its own context and hands back only a short report, so your chat stays small. With llama.cpp it works with one slot: llama-server keeps your chat in its RAM prompt cache while the helper runs (`--cache-ram`, on by default with 8 GB). If the line under the chat says "sub-agent replaced the cache", the chat did not fit in that cache: start llama-server with a larger `--cache-ram`.
 - **Use the Think button** to turn thinking off or choose an effort level. Low effort is often enough and much faster.
 - **Add a Reminder** (Settings): a line such as "Answer in Hungarian. Keep it short." is added to every message you send, so the model doesn't forget it.
 - **Use guides** for long rules instead of a long system prompt.

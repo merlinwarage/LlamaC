@@ -71,6 +71,19 @@ static int prov_llama_only(const char *key)
     return 0;
 }
 
+/* ---------- sub-agents and server slots (agent tool, research.h) ---------- */
+/* nslots = llama-server's slots (/props total_slots; 0 = unknown, always 0 for the others). The chat waits for its
+   sub-agent, so one slot is enough: the sub-agent's prompt replaces the chat's in that slot, and llama-server's RAM
+   prompt cache (--cache-ram, on by default, 8 GB) brings the chat's back on its next request (measured 2026-12-17,
+   Nemotron-3.5-Bolt-E4B, -np 1: a 55k-token chat came back with 2 tokens processed). User decision 2026-12-17: on with
+   any known slot count. llama.cpp before /props was read (0): off. Ollama and APIs: always on. */
+static int prov_subagents(int p, int nslots) { return p != PROV_LLAMA || nslots > 0; }
+/* the slot a request is pinned to (id_slot), -1 = none. The chat: slot 0 with the per-chat KV cache (it saves and
+   restores that slot) or whenever there are sub-agent slots, so a sub-agent never lands in the chat's slot; a
+   sub-agent: slot 1. Pin both or neither: a pinned sub-agent next to a floating chat could take the chat's slot. */
+static int prov_chat_slot(int p, int nslots, int kvslot) { return p == PROV_LLAMA && (kvslot || nslots > 1) ? 0 : -1; }
+static int prov_sub_slot(int p, int nslots) { return p == PROV_LLAMA && nslots > 1 ? 1 : -1; }
+
 /* ---------- context size ---------- */
 /* the size compression and fitting work with. setting = Context limit (0 = none), nctx = the server's size (llama.cpp
    /props n_ctx, Ollama /api/ps or /api/show; 0 = unknown), learned = the size an API's "too long" error or a silent

@@ -765,6 +765,15 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     gc[0] = gl[0] + 1;
     j->compat = cfg_compat(&G);
     j->cpt = g_cpt; /* the worker's speed estimate when an API sends no usage */
+    {   /* "a sub-agent used the chat's only slot" (research.h) is about the chat it ran in: another chat's request
+           would be reported for a cache miss that is not the sub-agent's */
+        static char ag_conv[40];
+        if (strcmp(ag_conv, cur->id))
+        {
+            g_ag_shared = 0;
+            snprintf(ag_conv, sizeof ag_conv, "%s", cur->id);
+        }
+    }
     if (G.kvslot && !j->compat && strcmp(g_slot_conv, cur->id))
     { /* slot 0 holds another chat's cache: save it under that chat, load this chat's if it was ever saved */
         snprintf(j->save_id, sizeof j->save_id, "%s", g_slot_conv);

@@ -36,8 +36,8 @@ static char *shot_call(J *a);
 static void extra_register(void);
 static char *mcp_call_tool(int srv, const char *rname, J *args); /* mcp.h */
 static char *mem_call(const char *tool, J *args);
-static char *research_call(J *args); /* research.h: the research sub-agent */
-static void research_register(void);
+static char *agent_call(J *args); /* research.h: the agent tool (sub-agents) */
+static void agent_register(void);
 static char *date_call(void);      /* below */
 static void mem_register(void);    /* memory.h */
 static void fs_register(void);     /* tools_fs.h */
@@ -188,10 +188,10 @@ static int toolset_allows(int set, const Tool *t) /* the tool set alone, ignorin
 {
     static const char *const chat[] = {"get_datetime", "read_guide", "use_skill", "ask_user", NULL};
     static const char *const coding[] = {"list_directory", "read_file", "grep", "glob", "find_symbol", "edit_file", "multi_edit", "write_file",
-                                         "copy_lines", "compare_lines", "run_command", "update_plan", "ask_user", "research", "read_guide",
+                                         "copy_lines", "compare_lines", "run_command", "update_plan", "ask_user", "agent", "read_guide",
                                          "use_skill", NULL};
     static const char *const research[] = {"list_directory", "read_file", "search_files", "grep", "glob", "find_symbol", "summarize_file",
-                                           "research", "get_datetime", "read_guide", "use_skill", "ask_user", "update_plan", NULL};
+                                           "agent", "get_datetime", "read_guide", "use_skill", "ask_user", "update_plan", NULL};
     static const char *const writing[] = {"list_directory", "read_file", "search_files", "glob", "summarize_file", "write_file", "edit_file",
                                           "get_datetime", "read_guide", "use_skill", "ask_user", "update_plan", NULL};
     const char *n = t->rname;
@@ -222,6 +222,8 @@ static int tool_in_set(const Tool *t)
 {
     if (t->kind == 0 && name_in_list(G.tooloff, t->name))
         return 0;
+    if (t->kind == 0 && !strcmp(t->rname, "agent") && !prov_subagents(G.provider, g_nslots))
+        return 0; /* sub-agents not possible (yet) with this server: research.h */
     if (t->kind == 1 && mcp_srv_lazy(t->srv))
         return 0;
     return toolset_allows(G.toolset, t);
@@ -688,8 +690,8 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
         res = ask_call(a);
     else if (t.kind == 0 && !strcmp(t.rname, "screenshot"))
         res = shot_call(a);
-    else if (t.kind == 0 && !strcmp(t.rname, "research"))
-        res = research_call(a);
+    else if (t.kind == 0 && !strcmp(t.rname, "agent"))
+        res = agent_call(a);
     else if (t.kind == 0 && !strcmp(t.rname, "mcp_tools"))
         res = mcp_tools_call(a);
     else if (t.kind == 0 && !strcmp(t.rname, "mcp_call"))
@@ -869,8 +871,8 @@ static DWORD WINAPI tool_runner(LPVOID arg)
             if (!ars[i])
                 ars[i] = "{}";
             tool_canon(nms[i], cn[i], 128);
-            if (!tool_is_ro(cn[i]) || !strcmp(cn[i], "summarize_file") || !strcmp(cn[i], "research"))
-                allro = 0; /* summarize_file and research are read-only but use the shared g_req handle (and the KV slot) */
+            if (!tool_is_ro(cn[i]) || !strcmp(cn[i], "summarize_file") || !strcmp(cn[i], "agent"))
+                allro = 0; /* summarize_file and agent are read-only but use the shared g_req handle (and the KV slot) */
         }
     }
     if (n > 1 && allro)
@@ -1156,7 +1158,7 @@ static void tools_apply_settings(void)
     guides_register();
     skills_register();
     extra_register();
-    research_register();
+    agent_register();
     if (G.tools_on && !g_mcp_started)
         mcp_start_async();
 }
@@ -1168,7 +1170,7 @@ static void tools_startup(void)
     guides_register();
     skills_register();
     extra_register();
-    research_register();
+    agent_register();
     if (G.tools_on)
         mcp_start_async();
 }

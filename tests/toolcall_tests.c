@@ -408,8 +408,18 @@ static void t_slash_note(void)
     CHECK(!tc_slash_note(a, b, sizeof b));
     j_free(a);
 }
+/* names models use for a sub-agent reach the agent tool; the old tool name too */
+static void t_alias_agent(void)
+{
+    static const char *const n[] = {"task", "research", "dispatch_agent", "subagent", "sub_agent", "delegate", NULL};
+    for (int i = 0; n[i]; i++)
+        CHECK(tc_alias(n[i]) && !strcmp(tc_alias(n[i]), "agent"));
+    CHECK(tc_alias("agent") == NULL);
+}
+
 int main(void)
 {
+    t_alias_agent();
     t_cmd_multiline();
     t_cmd_unix();
     t_slash_note();

@@ -51,6 +51,9 @@ static const char *SUMMARY_IN_CHAT =
 #define ENV_OTHER "- Other places (Documents, Desktop, other drives) cannot be read or written. If the user asks for one, tell them instead of trying."
 /* with run_command */
 #define ENV_SHELL "\n- run_command starts in the root folder."
+/* after a user message sent with another root folder than the previous one, when the chat already has tool results
+   (request.h build_messages, Node.root): the new root, then the old one. Before the reminder. */
+#define ROOT_CHANGED_FMT "\n\n<note>The root folder of your file tools is now %s (it was %s). Files read or listed earlier in this chat may come from the old folder: read them again before you rely on them.</note>"
 /* working rules (setting workrules), after the root folder note; each line only when its tools are in the set */
 #define WORK_HEAD "\n\n# How to work\n- Understand before you act: read the files, or the parts that matter, before you change or explain them"
 /* ends WORK_HEAD with grep / glob / find_symbol (else ".\n") */
@@ -69,6 +72,10 @@ static const char *SUMMARY_IN_CHAT =
 #define WORK_VERIFY_B "); its output follows the write result: read it and fix what fails.\n"
 /* with update_plan */
 #define WORK_PLAN "- For work with several steps, keep a checklist with update_plan and mark steps done as you finish them.\n"
+/* with the agent tool (research.h): A, then B with run_command (the check kind), then C */
+#define WORK_AGENT_A "- Keep this conversation short by delegating to agent: kind research for a question that needs many reads, review for a second look at a non-trivial change before you report"
+#define WORK_AGENT_B ", check to run a long build or test command (you get its exit code and failure lines)"
+#define WORK_AGENT_C ". It sees only the task you write.\n"
 /* with ask_user */
 #define WORK_GO_ASK "- Keep going until the task is done; do not stop to ask for permission between steps. Ask (ask_user) only when the request is ambiguous or a choice is the user's to make.\n"
 /* without ask_user */
@@ -171,23 +178,53 @@ static const char *LOOP_NUDGE =
 /* the user's messages over their share (first and latest kept) */
 #define LOOP_USERS_CUT_FMT "\n\n[... %llu characters of the user's messages left out ...]\n\n"
 
-/* ---------- Research sub-agent (research.h) ---------- */
+/* ---------- Sub-agents: the agent tool (research.h) ---------- */
+/* kind research: investigates with read-only tools (files, MCP) */
 static const char *RS_SYS =
     "You are a research sub-agent. Another assistant gave you the task below. It cannot see your work, only your final "
     "report, so the report must stand on its own.\n"
     "# How to work\n"
-    "- Find the right places first (grep, glob, find_symbol, search_files, list_directory), then read only the parts that "
-    "matter (read_file with offset/limit) and follow the references that the task depends on.\n"
+    "- Find the right places first (grep, glob, find_symbol, search_files, list_directory, or the search tools you have), "
+    "then read only the parts that matter (read_file with offset/limit) and follow the references that the task depends on.\n"
     "- Never guess: report only what you have seen in a file or tool result. Several tool calls in one turn are fine.\n"
     "- Stop calling tools as soon as you can answer.\n"
     "# Report (your last message, no tool call)\n"
     "## Answer\nThe direct answer to the task.\n"
-    "## Evidence\npath:line references with short exact quotes (or the sources you used).\n"
+    "## Evidence\npath:line references (or URLs) with short exact quotes.\n"
     "## Not verified\nWhat you could not find or confirm (or \"nothing\").\n"
     "Dense and exact: names, paths, signatures, numbers the other assistant will need. At most about 600 words unless "
     "the task asks for more.";
+/* kind review: a second look at a change; RV_SYS_CMD only when it has run_command */
+static const char *RV_SYS =
+    "You are a review sub-agent. Another assistant changed code and asks you to review the change described below. It "
+    "cannot see your work, only your final report, so the report must stand on its own.\n"
+    "# How to work\n"
+    "- Read the changed code and what it depends on: callers, the types and functions it uses, its tests.\n"
+    "- Look for real defects: wrong behaviour, a case the task names that is not handled, broken callers, crashes, "
+    "off-by-one errors, missing error handling, a change that does not do what the task says. Not style or naming.\n"
+    "- Never guess: report only what you have seen. Do not change any file.\n";
+static const char *RV_SYS_CMD = "- When the task names a build or test command, run it with run_command and report what fails.\n";
+static const char *RV_SYS_REPORT =
+    "# Report (your last message, no tool call)\n"
+    "## Findings\nEach defect, most serious first: path:line, what is wrong, and a concrete case where it goes wrong. "
+    "Or \"No defects found.\"\n"
+    "## Checked\nWhat you read and ran.\n"
+    "## Not verified\nWhat you could not check (or \"nothing\").\n"
+    "Short and exact: at most about 500 words.";
+/* kind check: runs the given commands */
+static const char *CK_SYS =
+    "You are a check sub-agent. Another assistant asks you to run the build or test command(s) in the task below and "
+    "report the result. It cannot see your work, only your final report.\n"
+    "# How to work\n"
+    "- Run the command(s) with run_command, as given. When one fails, read the failing code only as far as needed to "
+    "say where and why.\n"
+    "- Do not change any file and do not try to fix anything. Never guess: report only what the output shows.\n"
+    "# Report (your last message, no tool call)\n"
+    "## Result\nPASSED or FAILED, with each command's exit code.\n"
+    "## Failures\nEach failure: the test or path:line, the error message, the likely cause in one line. Or \"none\".\n"
+    "Do not paste long output: at most about 300 words.";
 /* a user message at the round limit or 3/4 of the budget (sent with tool_choice none) */
-#define RS_FORCE_REPORT "Stop investigating now (tool rounds or context used up) and write your report from what you found."
+#define RS_FORCE_REPORT "Stop now (tool rounds or context used up) and write your report from what you found."
 /* when it stopped calling tools without writing a report */
 #define RS_REPORT_NOW "Write your report now."
 

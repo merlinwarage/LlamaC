@@ -870,6 +870,11 @@ static void sys_extra_refresh(void)
     }
     else
         free(env);
+    { /* the root's full path alone, for Node.root (request.h): with the root note only, i.e. while file tools are sent */
+        wchar_t rf[MAX_PATH];
+        free(g_root_txt);
+        g_root_txt = g_env_txt && fs_root(rf, NULL) ? u_from(rf) : NULL;
+    }
     if (G.agentsmd)
     {
         DWORD n = GetEnvironmentVariableW(L"USERPROFILE", up, MAX_PATH);

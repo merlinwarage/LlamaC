@@ -194,6 +194,87 @@ static void t_reminder(Cfg *g)
     g->remind[0] = 0;
     conv_free(c);
 }
+static int count_of(const char *s, const char *w)
+{
+    int k = 0;
+    for (const char *q = s; (q = strstr(q, w)) != NULL; q += strlen(w))
+        k++;
+    return k;
+}
+/* root folder switched mid-chat: the next message carries one note naming both folders; earlier messages and the
+   cached prefix stay as they were; no note without earlier tool results or without a known earlier root */
+static void t_rootnote(Cfg *g)
+{
+    Conv *c = agent_chat(1, 100);
+    char *b, *b2, *b3, *e, *note, *qb;
+    int u0 = 1, u1, u2;
+    g_req_lim = 0;
+    g_root_txt = "C:\\A";
+    b = build_request(c, g); /* turn 0 under A: stamped, no note */
+    CHECK(c->n[u0].role == ROLE_USER && c->n[u0].root && !strcmp(c->n[u0].root, "C:\\A"));
+    CHECK(strstr(b, "<note>") == NULL);
+    add(c, c->leaf, ROLE_USER, "Question B");
+    u1 = c->leaf;
+    g_root_txt = "C:\\B";
+    strcpy(g->remind, "Be brief.");
+    b2 = build_request(c, g);
+    CHECK(valid_json(b2));
+    CHECK(c->n[u1].root && !strcmp(c->n[u1].root, "C:\\B") && !strcmp(c->n[u0].root, "C:\\A")); /* older stays */
+    e = strstr(b, "],\"stream\"");
+    CHECK(e && !strncmp(b2, b, (size_t)(e - b))); /* the earlier messages are unchanged: cached prefix */
+    note = strstr(b2, "<note>The root folder of your file tools is now C:\\\\B (it was C:\\\\A).");
+    qb = strstr(b2, "Question B");
+    CHECK(note && qb && note > qb && count_of(b2, "<note>") == 1);              /* after the new message's text */
+    CHECK(note && strstr(b2, "<reminder>") && strstr(b2, "<reminder>") > note); /* before the reminder */
+    dump("rootnote", b2);
+    b3 = build_request(c, g); /* the same chat again: the same bytes (the note is rebuilt from saved roots) */
+    CHECK(!strcmp(b2, b3));
+    free(b3);
+    /* the next message under B gets none; the old note stays on its message */
+    add(c, c->leaf, ROLE_ASSIST, "ok");
+    add(c, c->leaf, ROLE_USER, "Question B2");
+    b3 = build_request(c, g);
+    CHECK(count_of(b3, "<note>") == 1 && strstr(b3, "Question B2\\n\\n<reminder>"));
+    free(b3);
+    /* A -> no file tools -> back to A: no note; then B again after a message without a root: the note names B and A */
+    add(c, c->leaf, ROLE_ASSIST, "ok");
+    g_root_txt = NULL;
+    add(c, c->leaf, ROLE_USER, "No tools");
+    u2 = c->leaf;
+    b3 = build_request(c, g);
+    CHECK(!c->n[u2].root && count_of(b3, "<note>") == 1);
+    free(b3);
+    add(c, c->leaf, ROLE_ASSIST, "ok");
+    g_root_txt = "C:\\A";
+    add(c, c->leaf, ROLE_USER, "Back to A");
+    b3 = build_request(c, g);
+    CHECK(count_of(b3, "<note>") == 2 && strstr(b3, "now C:\\\\A (it was C:\\\\B)"));
+    free(b3);
+    free(b);
+    free(b2);
+    conv_free(c);
+    /* no tool results before the switch: nothing to warn about */
+    c = conv_new();
+    add(c, c->root, ROLE_USER, "hi");
+    g_root_txt = "C:\\A";
+    free(build_request(c, g));
+    add(c, c->leaf, ROLE_ASSIST, "hello");
+    add(c, c->leaf, ROLE_USER, "again");
+    g_root_txt = "C:\\B";
+    b = build_request(c, g);
+    CHECK(strstr(b, "<note>") == NULL && c->n[c->leaf].root);
+    free(b);
+    conv_free(c);
+    /* an older chat (no saved roots): no note on the first message sent with one */
+    c = agent_chat(1, 100);
+    add(c, c->leaf, ROLE_USER, "after the update");
+    b = build_request(c, g);
+    CHECK(strstr(b, "<note>") == NULL && !c->n[1].root && c->n[c->leaf].root);
+    free(b);
+    conv_free(c);
+    g_root_txt = NULL;
+    g->remind[0] = 0;
+}
 /* compression summary in the chat's own context: the same messages as the last request, then the instruction */
 static void t_summary_req(Cfg *g)
 {
@@ -245,6 +326,7 @@ static void t_summary_keep(Cfg *g)
     main_b = build_request(c, g); /* the last request: no budget, no reminder */
     add(c, c->leaf, ROLE_USER, "Next question, just sent");
     strcpy(g->remind, "Be brief.");
+    g_root_txt = "C:\\work"; /* the root folder is stamped like the reminder */
     strcpy(g->rbud, "8192");
     g->budget = 1;
     g_cpt = 3.0;
@@ -255,7 +337,7 @@ static void t_summary_keep(Cfg *g)
     for (int i = 0; i < c->cnt; i++)
     {
         fitted |= c->n[i].fitm != 0 || c->n[i].fitcap != 0;
-        stamped |= c->n[i].remind != NULL;
+        stamped |= c->n[i].remind != NULL || c->n[i].root != NULL;
     }
     CHECK(!fitted && !stamped && !c->fit_thin && !c->dirty);
     CHECK(strstr(sum_b, "reasoning_budget_tokens") == NULL);
@@ -266,13 +348,14 @@ static void t_summary_keep(Cfg *g)
     for (int i = 0; i < c->cnt; i++)
     {
         fitted |= c->n[i].fitm != 0;
-        stamped |= c->n[i].remind != NULL;
+        stamped |= c->n[i].remind != NULL && c->n[i].root != NULL;
     }
     CHECK(fitted && stamped && strstr(main_b, "\"reasoning_budget_tokens\":8192"));
     (void)e;
     free(main_b);
     free(sum_b);
     g->remind[0] = 0;
+    g_root_txt = NULL;
     g->rbud[0] = 0;
     g->budget = 0;
     g_req_lim = 0;
@@ -453,6 +536,16 @@ static void t_compat(Cfg *g)
     CHECK(strstr(b, "\"max_tokens\":2048") != NULL);
     CHECK(strstr(b, "\"id_slot\":0") != NULL);
     free(b);
+    h.kvslot = 0; /* no per-chat KV cache: pinned only when there are sub-agent slots */
+    b = build_request(c, &h);
+    CHECK(strstr(b, "id_slot") == NULL);
+    free(b);
+    g_nslots = 2;
+    b = build_request(c, &h);
+    CHECK(strstr(b, "\"id_slot\":0") != NULL);
+    free(b);
+    g_nslots = 0;
+    h.kvslot = 1;
     h.provider = 1;
     CHECK(!strcmp(ep_chat(&h), "/chat/completions") && !strcmp(ep_models(&h), "/models"));
     b = build_request(c, &h);
@@ -533,6 +626,19 @@ static void t_model_short(void)
 }
 static void t_provider(void)
 {
+    /* sub-agents: llama.cpp once the slot count is known (one slot is enough: the prompt cache restores the chat), the
+       others always; pin both the chat (0) and the sub-agent (1) or neither */
+    CHECK(!prov_subagents(PROV_LLAMA, 0) && prov_subagents(PROV_LLAMA, 1) && prov_subagents(PROV_LLAMA, 2));
+    CHECK(prov_subagents(PROV_OPENAI, 0) && prov_subagents(PROV_OLLAMA, 0));
+    CHECK(prov_chat_slot(PROV_LLAMA, 1, 0) == -1 && prov_chat_slot(PROV_LLAMA, 1, 1) == 0 && prov_chat_slot(PROV_LLAMA, 4, 0) == 0);
+    CHECK(prov_chat_slot(PROV_OPENAI, 4, 1) == -1 && prov_chat_slot(PROV_OLLAMA, 0, 1) == -1);
+    CHECK(prov_sub_slot(PROV_LLAMA, 1) == -1 && prov_sub_slot(PROV_LLAMA, 2) == 1 && prov_sub_slot(PROV_OLLAMA, 2) == -1);
+    { /* the tool renamed research -> agent: off lists of older versions */
+        char a[64] = "|grep|research|run_command|", b[64] = "|research|", c[64] = "|researcher|", d[64] = "";
+        tooloff_migrate(a), tooloff_migrate(b), tooloff_migrate(c), tooloff_migrate(d);
+        CHECK(!strcmp(a, "|grep|agent|run_command|") && !strcmp(b, "|agent|") && !strcmp(c, "|researcher|") && !d[0]);
+        tooloff_migrate(NULL);
+    }
     /* context size: the setting wins; llama.cpp = n_ctx; Ollama = n_ctx, else learned, else the fallback; an API =
        learned below the default, else the default */
     CHECK(prov_ctx_lim(PROV_LLAMA, 0, 32768, 9000) == 32768);
@@ -1357,6 +1463,7 @@ int main(int argc, char **argv)
     t_elided(&g);
     t_agents(&g);
     t_reminder(&g);
+    t_rootnote(&g);
     t_fit(&g);
     t_logprobs(&g);
     t_prefill(&g);

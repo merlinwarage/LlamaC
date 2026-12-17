@@ -104,7 +104,7 @@ static void tv_label(const char *nm, J *a, SB *verb, SB *tgt, SB *det)
     } T[] = {
         {"list_directory", "List", "path"}, {"glob", "Glob", "pattern"}, {"find_symbol", "Find", "name"},
         {"summarize_file", "Summarize", "path"}, {"edit_file", "Edit", "path"}, {"delete_file", "Delete", "path"},
-        {"create_directory", "New folder", "path"}, {"run_command", "Run", "command"}, {"research", "Research", "task"},
+        {"create_directory", "New folder", "path"}, {"run_command", "Run", "command"}, {"agent", "Agent", "task"}, {"research", "Research", "task"},
         {"read_guide", "Guide", "name"}, {"use_skill", "Skill", "name"}, {"ask_user", "Ask", "question"},
         {"screenshot", "Screenshot", "window"}, {"save_note", "Note", "text"}, {"memory_save", "Remember", "text"},
         {"memory_search", "Recall", "query"}, {"memory_list", "Memories", "category"}, {"memory_delete", "Forget", "id"},

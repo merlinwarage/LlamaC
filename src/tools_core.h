@@ -685,7 +685,7 @@ static const char *tc_alias(const char *n)
         "todo_write", "update_plan", "todowrite", "update_plan", "plan", "update_plan", "write_todos", "update_plan", "todo", "update_plan",
         "ask", "ask_user", "ask_followup_question", "ask_user", "ask_question", "ask_user",
         "date", "get_datetime", "time", "get_datetime", "now", "get_datetime", "current_time", "get_datetime", "get_time", "get_datetime",
-        "task", "research", "agent", "research", "dispatch_agent", "research", "subagent", "research",
+        "task", "agent", "research", "agent", "dispatch_agent", "agent", "subagent", "agent", "sub_agent", "agent", "delegate", "agent",
         NULL};
     for (int i = 0; A[i]; i += 2)
         if (!strcmp(A[i], n))

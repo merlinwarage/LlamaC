@@ -1,33 +1,69 @@
-/* research.h - research: a sub-agent with its own context that investigates with read-only tools and returns a report
-   The main model gives a self-contained task; the sub-agent runs its own tool loop (search, read, follow references)
-   on this tool thread and only its final report enters the conversation, so the raw file contents never fill the
-   main context. Same server, model, sampling and thinking settings as the chat. Runs on a tool-runner thread, never
-   in a parallel batch (it uses g_req, the cancel handle Stop closes, and the KV slot like summarize_file). */
+/* research.h - the agent tool: a sub-agent with its own context that works with a fixed set of tools and returns a
+   report. The main model gives a self-contained task and a kind; the sub-agent runs its own tool loop on this tool
+   thread and only its final report enters the conversation, so the raw file contents and command output never fill
+   the main context. Kinds: research (read-only: files, MCP), review (reads, run_command when the chat has it: a
+   second look at a change, changes nothing itself), check (runs the given commands; llamac appends each command's
+   exit code and failure lines copied from the output, tx_cmd_digest). Same server, model, sampling and thinking
+   settings as the chat. Exists only where provider.h prov_subagents says so (llama.cpp: once /props gave the slot
+   count); with 2+ slots pinned to its own (prov_sub_slot), with one it shares the chat's (saved / restored with the
+   per-chat KV cache, else the server's prompt cache restores the chat). Runs on a tool-runner thread, never in a parallel batch (it uses g_req, the cancel handle
+   Stop closes). The tool was called "research" before 2026-12-17 (config.h tooloff_migrate). */
 #ifndef LLAMAC_RESEARCH_H
 #define LLAMAC_RESEARCH_H
 
 #define RS_MAXROUNDS 16 /* tool rounds, then the report is asked for */
-/* built-in tools the sub-agent gets (when registered and not switched off in the Tools dialog); MCP tools: those the
-   chat's tool set sends. Nothing that changes files, asks the user or calls the model itself (summarize_file would
-   overwrite the saved KV slot). */
+#define AG_CMDS_MAX 4000 /* bytes of copied command results in a report */
+enum
+{
+    AG_RESEARCH,
+    AG_REVIEW,
+    AG_CHECK
+};
+static const char *const AG_KIND[] = {"research", "review", "check", NULL};
+/* built-in tools each kind gets (when registered and not switched off in the Tools dialog; run_command only when the
+   chat's tool set has it); MCP tools: research only, those the chat's tool set sends. Nothing that changes files, asks
+   the user or calls the model itself (summarize_file would overwrite the saved KV slot). */
 static const char *const RS_TOOLS[] = {"list_directory", "read_file", "search_files", "grep", "glob", "find_symbol",
                                        "get_datetime", "memory_search", "memory_list", "read_guide", NULL};
+static const char *const RV_TOOLS[] = {"list_directory", "read_file", "search_files", "grep", "glob", "find_symbol",
+                                       "compare_lines", "read_guide", "run_command", NULL};
+static const char *const CK_TOOLS[] = {"run_command", "read_file", "grep", "glob", "list_directory", "find_symbol", NULL};
+static __declspec(thread) int t_ag_kind; /* the kind the running agent call has (tools_schema_filter takes no context) */
+/* run_command exists and the chat's tool set and Tools list allow it (caller holds tl_enter) */
+static int ag_cmd_ok_locked(void)
+{
+    for (int i = 0; i < g_ntools; i++)
+        if (g_tools[i].kind == 0 && !strcmp(g_tools[i].rname, "run_command"))
+            return tool_in_set(&g_tools[i]);
+    return 0;
+}
 /* sent to the sub-agent; MCP servers loaded on demand come as mcp_tools / mcp_call, like in the chat */
 static int rs_keep(const Tool *t)
 {
+    const char *const *list = t_ag_kind == AG_CHECK ? CK_TOOLS : t_ag_kind == AG_REVIEW ? RV_TOOLS : RS_TOOLS;
     if (t->kind == 0)
-        return (str_in(t->rname, RS_TOOLS) || !strcmp(t->rname, "mcp_tools") || !strcmp(t->rname, "mcp_call")) &&
-               !name_in_list(G.tooloff, t->name);
-    return toolset_allows(G.toolset, t) && !mcp_srv_lazy(t->srv);
+    {
+        if (t_ag_kind == AG_RESEARCH && (!strcmp(t->rname, "mcp_tools") || !strcmp(t->rname, "mcp_call")))
+            return !name_in_list(G.tooloff, t->name);
+        if (!strcmp(t->rname, "run_command"))
+            return str_in(t->rname, list) && tool_in_set(t);
+        return str_in(t->rname, list) && !name_in_list(G.tooloff, t->name);
+    }
+    return t_ag_kind == AG_RESEARCH && toolset_allows(G.toolset, t) && !mcp_srv_lazy(t->srv);
 }
-/* what the sub-agent may run: what it was sent, and the tools of MCP servers loaded on demand by their full name */
-static int rs_allowed(const char *name)
+/* what the sub-agent may run: what it was sent, and (research) the tools of MCP servers loaded on demand by their
+   full name. rname gets the tool's real name ("" = unknown). */
+static int rs_allowed(const char *name, char *rname, size_t rn)
 {
     int ok = 0, i;
+    rname[0] = 0;
     tl_enter();
     i = tool_index_locked(name); /* "Read_File", "functions.grep": resolved as tool_execute_x runs them */
     if (i >= 0)
-        ok = rs_keep(&g_tools[i]) || (g_tools[i].kind == 1 && toolset_allows(G.toolset, &g_tools[i]));
+    {
+        ok = rs_keep(&g_tools[i]) || (t_ag_kind == AG_RESEARCH && g_tools[i].kind == 1 && toolset_allows(G.toolset, &g_tools[i]));
+        snprintf(rname, rn, "%s", g_tools[i].rname);
+    }
     tl_leave();
     return ok;
 }
@@ -200,18 +236,33 @@ static void rs_step(SB *steps, const char *name, const char *args)
     }
     j_free(a);
 }
-static char *research_call(J *a)
+static char *agent_call(J *a)
 {
-    const char *task = j_str(j_get(a, "task")), *where = j_str(j_get(a, "paths"));
+    const char *task = j_str(j_get(a, "task")), *where = j_str(j_get(a, "paths")), *ks = j_str(j_get(a, "kind"));
     char *tools, err[400] = "", *report = NULL;
-    int lim = ctx_lim() > 0 ? ctx_lim() : 8192, slot = -1, restore = 0, rounds = 0, ncalls = 0, final = 0, compat = cfg_compat(&G);
-    size_t budget, cap;
-    SB msgs = {0}, sys = {0}, user = {0}, steps = {0}, out = {0};
+    int lim = ctx_lim() > 0 ? ctx_lim() : 8192, slot, restore = 0, shared = 0, sent = 0, nskip = 0, rounds = 0, ncalls = 0, final = 0, compat = cfg_compat(&G), kind = -1, cmd_ok;
+    size_t budget, cap, rmark = 0;
+    SB msgs = {0}, sys = {0}, user = {0}, steps = {0}, out = {0}, cmds = {0};
     if (!task || !*task)
-        return xstrdup("Error: 'task' is required: say what to find out, with the context the sub-agent needs.");
+        return xstrdup("Error: 'task' is required: say what to do, with the names, paths and commands the sub-agent needs.");
+    for (int k = 0; AG_KIND[k]; k++)
+        if (!ks || !*ks ? k == AG_RESEARCH : !_stricmp(ks, AG_KIND[k]))
+            kind = k;
+    if (kind < 0)
+        return xstrdup("Error: 'kind' must be research, review or check.");
+    if (!prov_subagents(G.provider, g_nslots))
+    {
+        return xstrdup("Error: the server's slot count is not known yet (llama-server did not answer /props). Do the work yourself with your own tools.");
+    }
+    tl_enter();
+    cmd_ok = ag_cmd_ok_locked();
+    tl_leave();
+    if (kind == AG_CHECK && !cmd_ok)
+        return xstrdup("Error: kind check runs commands, and run_command is not available in this chat (tool set, Tools list or Settings). Use research or review.");
+    t_ag_kind = kind;
     tools = tools_schema_filter(rs_keep);
     if (!tools)
-        return xstrdup("Error: the research sub-agent has no tools to work with (the user can choose a file tools root folder with the folder button in the main window).");
+        return xstrdup("Error: the sub-agent has no tools to work with (the user can choose a file tools root folder with the folder button in the main window).");
     { /* its whole conversation has to fit the context with room for the report */
         double b = (lim * 0.8 - 3000) * g_cpt;
         budget = b < 12000 ? 12000 : (size_t)b;
@@ -221,7 +272,15 @@ static char *research_call(J *a)
         if (cap < 4000)
             cap = 4000;
     }
-    sb_puts(&sys, RS_SYS);
+    if (kind == AG_REVIEW)
+    {
+        sb_puts(&sys, RV_SYS);
+        if (cmd_ok)
+            sb_puts(&sys, RV_SYS_CMD);
+        sb_puts(&sys, RV_SYS_REPORT);
+    }
+    else
+        sb_puts(&sys, kind == AG_CHECK ? CK_SYS : RS_SYS);
     if (G.fsroot[0])
     {
         wchar_t rfull[MAX_PATH];
@@ -246,15 +305,18 @@ static char *research_call(J *a)
     sb_puts(&msgs, "},{\"role\":\"user\",\"content\":");
     sb_json(&msgs, sbs(&user));
     sb_putc(&msgs, '}');
-    if (G.kvslot && !compat)
-    { /* keep the chat's KV cache: another slot, or save slot 0 and restore it afterwards (as summarize_file) */
-        if (g_nslots > 1)
-            slot = 1;
-        else if (g_slot_conv[0] && slot_action("save", g_slot_conv))
+    slot = prov_sub_slot(G.provider, g_nslots); /* its own slot with 2+: the chat's (slot 0) keeps its KV cache */
+    if (slot < 0 && G.provider == PROV_LLAMA)
+    { /* one slot, shared with the chat: with the per-chat KV cache, slot 0 is saved now and restored afterwards (that
+         cache is saved under the chat's name on a chat switch: it must not be the sub-agent's); otherwise the
+         server's RAM prompt cache brings the chat's prompt back, and worker.h reports it when it did not */
+        if (G.kvslot && g_slot_conv[0] && slot_action("save", g_slot_conv))
         {
             post_msg(MSG_KVSAVED, g_slot_conv);
             restore = 1;
         }
+        else
+            shared = 1;
     }
     for (;;)
     {
@@ -270,15 +332,36 @@ static char *research_call(J *a)
         sb_putc(&msgs, ']');
         body = build_sub_request(&G, msgs.p, tools, final, slot);
         msgs.p[--msgs.n] = 0;
-        snprintf(what, sizeof what, final ? "Research: writing the report" : "Research: step %d", rounds + 1);
+        if (final)
+            snprintf(what, sizeof what, "Agent (%s): writing the report", AG_KIND[kind]);
+        else
+            snprintf(what, sizeof what, "Agent (%s): step %d", AG_KIND[kind], rounds + 1);
         post_msg(MSG_STATUS, what);
+        sent = 1;
         if (!rs_stream(body, &o, what, err, sizeof err))
         {
+            int lim_named = 0;
             free(body);
             rs_out_free(&o);
+            if (!final && !g_stop && rmark && api_ctx_overflow(err, &lim_named))
+            { /* the last round's results did not fit: drop them and ask for the report from what came before */
+                msgs.n = rmark;
+                msgs.p[msgs.n] = 0;
+                final = 1;
+                err[0] = 0;
+                sb_puts(&msgs, ",{\"role\":\"user\",\"content\":\"" RS_FORCE_REPORT "\"}");
+                continue;
+            }
             break;
         }
         free(body);
+        if (!o.fin[0])
+        { /* the stream ended without a finish_reason: the server closed the connection mid-reply. Neither its text
+             (a fragment) nor its calls (maybe cut) are used. */
+            snprintf(err, sizeof err, "the server closed the connection before the reply was complete");
+            rs_out_free(&o);
+            break;
+        }
         if (!final && !strcmp(o.fin, "length"))
             tcs_drop_cut(&o.tc); /* a call cut at the token limit never runs */
         calls = final ? NULL : tcs_build(&o.tc);
@@ -302,6 +385,7 @@ static char *research_call(J *a)
             break;
         }
         /* the assistant turn with its calls, then one result per call */
+        rmark = msgs.n;
         sb_puts(&msgs, ",{\"role\":\"assistant\",\"content\":");
         if (*content)
             sb_json(&msgs, content);
@@ -318,26 +402,56 @@ static char *research_call(J *a)
         rounds++;
         {
             J *arr = json_parse(calls);
+            int left = 0;
             for (J *c = arr ? arr->child : NULL; c; c = c->next)
+                left++;
+            for (J *c = arr ? arr->child : NULL; c; c = c->next, left--)
             {
                 const char *id = j_str(j_get(c, "id")), *nm = j_str(j_get(j_get(c, "function"), "name")),
                            *ar = j_str(j_get(j_get(c, "function"), "arguments"));
-                char *res, st[240];
+                char *res, st[240], rn[64];
                 if (!nm)
                     nm = "";
                 if (!ar)
                     ar = "{}";
-                snprintf(st, sizeof st, "Research step %d: %.150s ...", rounds, nm);
+                snprintf(st, sizeof st, "Agent (%s) step %d: %.150s ...", AG_KIND[kind], rounds, nm);
                 post_msg(MSG_STATUS, st);
                 if (g_stop)
                     res = xstrdup("Stopped by the user.");
-                else if (!rs_allowed(nm))
-                    res = xstrdup("Error: this tool is not available to the research sub-agent (read-only tools only).");
+                else if (!rs_allowed(nm, rn, sizeof rn))
+                    res = xstrdup(kind == AG_RESEARCH ? "Error: this tool is not available to the research sub-agent (read-only tools only)."
+                                                      : "Error: this tool is not available to this sub-agent.");
                 else
+                {
                     res = tool_execute_x(nm, ar, 1);
+                    if (!res)
+                        res = xstrdup("Error: the tool returned nothing.");
+                    if (!strcmp(rn, "run_command") && cmds.n >= AG_CMDS_MAX)
+                        nskip++;
+                    else if (!strcmp(rn, "run_command"))
+                    { /* the command and what it printed, copied for the report */
+                        J *ca = json_parse(ar);
+                        const char *cl = j_str(j_get(ca, "command"));
+                        size_t L;
+                        if (!cl || !*cl)
+                            cl = "?";
+                        L = strlen(cl);
+                        sb_puts(&cmds, "- ");
+                        sb_add(&cmds, cl, tx_cut(cl, L, 200));
+                        sb_puts(&cmds, L > 200 ? "...\n" : "\n");
+                        if (tx_cmd_digest(&cmds, res, AG_CMDS_MAX / 2) < 0)
+                            sb_puts(&cmds, "  (not run)\n");
+                        j_free(ca);
+                    }
+                }
                 ncalls++;
                 rs_step(&steps, nm, ar);
-                res = tool_cap(res, cap, nm);
+                { /* each result gets its share of what is left of the budget, so one round cannot overflow the context */
+                    size_t room = budget * 9 / 10 > msgs.n ? (budget * 9 / 10 - msgs.n) / (size_t)(left > 0 ? left : 1) : 0, c1 = cap;
+                    if (room < c1)
+                        c1 = room < 1500 ? 1500 : room;
+                    res = tool_cap(res, c1, rn[0] ? rn : nm); /* the real name: run_command keeps its tail (the errors) */
+                }
                 utf8_sanitize(res);
                 sb_puts(&msgs, ",{\"role\":\"tool\",\"tool_call_id\":");
                 sb_json(&msgs, id ? id : "");
@@ -358,9 +472,14 @@ static char *research_call(J *a)
     }
     if (restore)
         slot_action("restore", g_slot_conv);
+    if (shared && sent)
+        g_ag_shared = 1;
     if (report)
     {
-        sb_printf(&out, "Research report (sub-agent, %d tool round%s, %d call%s", rounds, rounds == 1 ? "" : "s", ncalls, ncalls == 1 ? "" : "s");
+        static const char *const tail[] = {"Check what you rely on with read_file before you change code.",
+                                           "Check a finding in the code before you act on it.",
+                                           "The command results below were copied from the output by llamac."};
+        sb_printf(&out, "Agent report (%s sub-agent, %d tool round%s, %d call%s", AG_KIND[kind], rounds, rounds == 1 ? "" : "s", ncalls, ncalls == 1 ? "" : "s");
         if (steps.n)
         {
             sb_puts(&out, ": ");
@@ -368,36 +487,66 @@ static char *research_call(J *a)
             if (steps.n >= 900)
                 sb_puts(&out, ", ...");
         }
-        sb_puts(&out, "). Check what you rely on with read_file before you change code.\n\n");
-        sb_puts(&out, report);
+        sb_printf(&out, "). %s", tail[kind]);
     }
     else
-        sb_printf(&out, "Error: research failed after %d tool round%s: %s", rounds, rounds == 1 ? "" : "s", err[0] ? err : "unknown error");
+        sb_printf(&out, "Error: the %s sub-agent failed after %d tool round%s: %s. %s", AG_KIND[kind], rounds, rounds == 1 ? "" : "s",
+                  err[0] ? err : "unknown error", g_stop ? "" : "Do the work yourself with your own tools (do not call agent again for it).");
+    if (kind != AG_RESEARCH)
+    { /* what the commands printed, whatever the report says (also after a failure: it may have run some); before the
+         report, because the main runner keeps the head of a long result */
+        if (cmds.n)
+        {
+            sb_puts(&out, "\n\n## Command results (copied from the output by llamac)\n");
+            sb_puts(&out, sbs(&cmds));
+            if (nskip)
+                sb_printf(&out, "(%d later command%s not shown)\n", nskip, nskip == 1 ? "" : "s");
+        }
+        else if (kind == AG_CHECK)
+            sb_puts(&out, "\n\n## Command results (copied from the output by llamac)\nNo command was run.\n");
+    }
+    if (report)
+    {
+        sb_puts(&out, kind != AG_RESEARCH && cmds.n ? "\n## Report\n" : "\n\n");
+        sb_puts(&out, report);
+    }
     free(report);
     free(tools);
     free(msgs.p);
     free(sys.p);
     free(user.p);
     free(steps.p);
+    free(cmds.p);
     return out.p;
 }
-static void research_register(void)
-{ /* tool_add keeps an existing entry, so the tool order (and the server's cached prompt prefix) stays */
+/* registers the agent tool with the other built-in tools (tools on, a root folder), so its place in the tools array is
+   the same on every launch; tools.h tool_in_set leaves it out of the request while sub-agents are not possible
+   (provider.h prov_subagents: llama.cpp before /props gave the slot count). tool_add keeps an existing entry, so the
+   tool order (and the server's cached prompt prefix) stays. */
+static void agent_register(void)
+{
     if (!G.tools_on || !G.fsroot[0])
     {
-        tool_del("research");
+        tool_del("agent");
         return;
     }
-    tool_add("research",
-             "Delegate an investigation to a research sub-agent with its own context: it searches and reads files with read-only "
-             "tools and returns only a short report with path:line evidence, so the raw file contents stay out of this "
-             "conversation. Use it for questions that need many reads (how does X work, where is Y handled, what uses Z, "
-             "which files matter for a change). It cannot see this conversation: give a complete task with the names and "
-             "context it needs. Slower than one read: for a single known file, read it yourself.",
-             "{\"type\":\"object\",\"properties\":{\"task\":{\"type\":\"string\",\"description\":\"What to find out, self-contained "
-             "(the sub-agent sees only this)\"},\"paths\":{\"type\":\"string\",\"description\":\"Files or folders to start from, "
-             "if known (optional)\"}},\"required\":[\"task\"]}",
-             0, 0, "research", 1, 0);
+    tool_add("agent",
+             "Delegate work to a sub-agent with its own context (the same model). Only its short report enters this "
+             "conversation, so the files and command output it reads do not fill your context. It cannot see this "
+             "conversation: give a complete task with the names, paths and commands it needs. Kinds: "
+             "research = answer a question: how something works, where it is handled, what uses it; "
+             "review = a second look at a change you made: name the files and what the change must do; it reports defects "
+             "with path:line; "
+             "check = run a build or test command and get the result: exit code and the failure lines. "
+             "No kind changes files: make the changes yourself. Its report is a summary, not the exact text: read code you "
+             "will edit yourself (edit_file needs the exact lines). "
+             "Slower than one call: for a single known file or a short command, do it yourself.",
+             "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"research\",\"review\",\"check\"],"
+             "\"description\":\"research (default), review or check\"},\"task\":{\"type\":\"string\",\"description\":\"What "
+             "to do, self-contained (the sub-agent sees only this): the question, the change to review, or the commands to run\"},"
+             "\"paths\":{\"type\":\"string\",\"description\":\"Files or folders to start from, if known (optional)\"}},"
+             "\"required\":[\"task\"]}",
+             0, 0, "agent", 1, 0);
 }
 
 #endif /* LLAMAC_RESEARCH_H */

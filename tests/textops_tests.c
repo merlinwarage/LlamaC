@@ -668,6 +668,63 @@ static void t_replace(void)
     CHECK(!strcmp(r, "abc") && f == (size_t)-1);
     free(r);
 }
+/* tx_cmd_digest: short output whole; long output: status lines and failure lines verbatim, the tail when a failure
+   has no error line */
+static void t_cmd_digest(void)
+{
+    SB o = {0}, log = {0};
+    int c = tx_cmd_digest(&o, "exit code: 0\nTotal: 38.00\n", 4000);
+    CHECK(c == 0 && !strcmp(o.p, "exit code: 0\n  Total: 38.00\n")); /* a wrong result with exit 0 is shown */
+    free(o.p);
+    memset(&o, 0, sizeof o);
+    c = tx_cmd_digest(&o, "[killed: timeout after 60 s]\nexit code: 1\nstep 1\n\nstep 2\n", 4000);
+    CHECK(c == 1 && !strcmp(o.p, "[killed: timeout after 60 s]\nexit code: 1\n  step 1\n  step 2\n"));
+    free(o.p);
+    memset(&o, 0, sizeof o);
+    /* long pytest output: failure lines only, a repeated one once */
+    sb_puts(&log, "exit code: 1\n");
+    for (int i = 0; i < 30; i++)
+        sb_printf(&log, "test_a.py::test_%d PASSED\n", i);
+    sb_puts(&log, "test_a.py::test_x FAILED\nE   AssertionError: 2 != 3\nE   AssertionError: 2 != 3\n1 failed, 30 passed\n");
+    c = tx_cmd_digest(&o, log.p, 4000);
+    CHECK(c == 1 && !strncmp(o.p, "exit code: 1\n", 13));
+    CHECK(strstr(o.p, "  test_a.py::test_x FAILED\n") && strstr(o.p, "  E   AssertionError: 2 != 3\n"));
+    CHECK(strstr(strstr(o.p, "AssertionError") + 1, "AssertionError") == NULL);
+    CHECK(strstr(o.p, "  1 failed, 30 passed\n") && !strstr(o.p, "PASSED"));
+    free(o.p), free(log.p);
+    memset(&o, 0, sizeof o);
+    memset(&log, 0, sizeof log);
+    /* long output, a pass: nothing but the code */
+    sb_puts(&log, "exit code: 0\n");
+    for (int i = 0; i < 30; i++)
+        sb_printf(&log, "compiling unit %d ok\n", i);
+    sb_puts(&log, "Build succeeded.\n    0 Error(s)\n");
+    c = tx_cmd_digest(&o, log.p, 4000);
+    CHECK(c == 0 && !strcmp(o.p, "exit code: 0\n"));
+    free(o.p), free(log.p);
+    memset(&o, 0, sizeof o);
+    memset(&log, 0, sizeof log);
+    /* long output, failed without an error line: the last lines */
+    sb_puts(&log, "exit code: 3\n");
+    for (int i = 0; i < 30; i++)
+        sb_printf(&log, "step %d\n", i);
+    c = tx_cmd_digest(&o, log.p, 4000);
+    CHECK(c == 3 && strstr(o.p, "  step 24\n") && strstr(o.p, "  step 29\n") && !strstr(o.p, "step 23\n"));
+    free(o.p), free(log.p);
+    memset(&o, 0, sizeof o);
+    memset(&log, 0, sizeof log);
+    /* many errors: at most TX_DIG_LINES, then a count */
+    sb_puts(&log, "exit code: 2\n");
+    for (int i = 0; i < 40; i++)
+        sb_printf(&log, "src/a.c(%d): error C2065: 'x%d': undeclared identifier\n", i + 1, i);
+    c = tx_cmd_digest(&o, log.p, 4000);
+    CHECK(c == 2 && strstr(o.p, "(+28 more failure lines)\n") && strstr(o.p, "a.c(12):") && !strstr(o.p, "a.c(13):"));
+    free(o.p), free(log.p);
+    memset(&o, 0, sizeof o);
+    CHECK(tx_cmd_digest(&o, "no status here\nbut short\n", 4000) == -1);
+    free(o.p);
+}
+
 int main(void)
 {
     t_replace();
@@ -675,6 +732,7 @@ int main(void)
     t_fences();
     t_glob();
     t_clip_cmd();
+    t_cmd_digest();
     t_has_words();
     t_compare();
     t_symbols();

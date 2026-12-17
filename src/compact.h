@@ -302,7 +302,7 @@ static char *compact_summarize(const char *transcript, char *err, size_t es)
     sb_puts(&t, SUM_TRANSCRIPT_HEAD);
     sb_puts(&t, transcript);
     sb_puts(&t, SUM_TRANSCRIPT_END);
-    r = llm_complete(SUMMARY_PROMPT, sbs(&t), 6144, -1, &g_creq, &g_ccancel, "Compressing older messages", err, es);
+    r = llm_complete(SUMMARY_PROMPT, sbs(&t), 6144, prov_sub_slot(G.provider, g_nslots), &g_creq, &g_ccancel, "Compressing older messages", err, es);
     free(t.p);
     return r;
 }

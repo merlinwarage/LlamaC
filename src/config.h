@@ -428,6 +428,22 @@ static char *cfg_serialize(Cfg *g)
     }
     return o.p;
 }
+/* an off list ("|a|b|", settings / profiles / chats) of an older version: tools renamed since then get their new
+   name, in place (a new name is never longer). research -> agent (2026-12-17). */
+static void tooloff_migrate(char *list)
+{
+    static const char *const ren[] = {"|research|", "|agent|", NULL};
+    for (int i = 0; list && ren[i]; i += 2)
+    {
+        char *at;
+        size_t lo = strlen(ren[i]), ln = strlen(ren[i + 1]);
+        while ((at = strstr(list, ren[i])) != NULL)
+        {
+            memcpy(at, ren[i + 1], ln);
+            memmove(at + ln, at + lo, strlen(at + lo) + 1);
+        }
+    }
+}
 static void cfg_parse(Cfg *g, char *txt)
 {
     for (char *ln = strtok(txt, "\n"); ln; ln = strtok(NULL, "\n"))
@@ -466,6 +482,7 @@ static void cfg_parse(Cfg *g, char *txt)
         g->loop_max = 20;
     path_clean(g->fsroot);
     path_clean(g->kvdir);
+    tooloff_migrate(g->tooloff);
 }
 
 #endif /* LLAMAC_CONFIG_H */

@@ -538,6 +538,7 @@ static void t_io_elided(void)
     att_add(&c->n[u], ATT_TEXT, "spec.txt", "spec", "");
     c->n[u].att[0].elided = 1;
     setstr(&c->n[u].remind, "Be brief.");
+    setstr(&c->n[u].root, "C:\\work\\\xc3\xa1"); /* the root folder it was sent with, non-ASCII */
     t = call(c, u, "read_file", "{\"path\":\"a\"}");
     c->n[t].elided = 2;
     t = call(c, t, "read_file", "{\"path\":\"b\"}");
@@ -550,6 +551,7 @@ static void t_io_elided(void)
     CHECK(d && !strcmp(d->n[u].att[0].data, "passage")); /* the text itself is kept in the file */
     CHECK(d && d->n[3].elided == 2 && d->n[5].elided == 1);
     CHECK(d && d->n[u].remind && !strcmp(d->n[u].remind, "Be brief.") && !d->n[3].remind); /* stored reminder */
+    CHECK(d && d->n[u].root && !strcmp(d->n[u].root, c->n[u].root) && !d->n[3].root); /* stored root folder */
     CHECK(d && d->n[5].diff && !strcmp(d->n[5].diff, c->n[t].diff) && !d->n[3].diff); /* the diff survives, only where set */
     j_free(o);
     free(s.p);

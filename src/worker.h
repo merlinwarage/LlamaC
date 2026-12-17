@@ -163,7 +163,7 @@ static void handle_line(char *ln)
     J *t = j_get(r, "timings");
     if (t)
     {
-        char b[300];
+        char b[420];
         int pn = (int)j_num(j_get(t, "prompt_n"), 0);
         int cn = (int)j_num(j_get(t, "cache_n"), 0); // reused from KV cache
         int gn = (int)j_num(j_get(t, "predicted_n"), 0);
@@ -202,6 +202,13 @@ static void handle_line(char *ln)
             int dn = (int)j_num(j_get(t, "draft_n"), 0), da = (int)j_num(j_get(t, "draft_n_accepted"), 0);
             if (dn > 0) /* speculative decoding is on: how many drafted tokens the model accepted */
                 snprintf(b + strlen(b), sizeof b - strlen(b), "   |   draft %d%% accepted", da * 100 / dn);
+        }
+        if (g_ag_shared && !g_w_compat)
+        { /* the first chat request after a sub-agent used its only slot: processed again means the prompt cache did
+             not hold the chat (research.h) */
+            g_ag_shared = 0;
+            if (pn > 4096 && pn * 2 > total_prompt)
+                snprintf(b + strlen(b), sizeof b - strlen(b), "   |   sub-agent replaced the cache: %d tokens again (raise llama-server --cache-ram)", pn);
         }
         g_last_prompt_n = total_prompt;
         g_last_pred_n = gn;

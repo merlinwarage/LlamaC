@@ -185,7 +185,6 @@ static WNDPROC oldInput;
 static const wchar_t *FACE = L"Segoe UI", *MONO = L"Consolas";
 static int g_nctx;   /* context window from /props, 0 = unknown */
 static int g_vision; /* the model accepts images (/props modalities) */
-static int g_nslots; /* server slots (/props total_slots), 0 = unknown */
 static int g_last_prompt_n, g_last_pred_n;
 static int g_compacting;
 #define DOCK_H 48           /* composer row: buttons, input (1 line) and Send are this tall */
