@@ -228,13 +228,15 @@ static void url_open(const char *u)
     ShellExecuteW(hMain, L"open", w, NULL, NULL, SW_SHOWNORMAL);
     free(w);
 }
+/* a small link on the line under a code block or chart (Copy / Download, Copy data / Save image) */
 static void re_link(const char *txt, int blk, int act)
 {
+    int sv = re_pt;
+    re_pt = 9;
     re_track = 1;
-    re_bg = cCodeHdr;
-    re_add(txt, strlen(txt), cAccent, CFE_BOLD | CFE_UNDERLINE, MONO);
-    re_bg = CLR_INVALID;
+    re_add(txt, strlen(txt), cDim, CFE_UNDERLINE, FACE);
     re_track = 0;
+    re_pt = sv;
     link_new(re_s, re_e, blk, act);
 }
 /* LlamaC Loop: a link to another session (chat id) of the same task */
@@ -358,20 +360,19 @@ static void code_block(const char *lang, const char *code, size_t n)
     blks[id].lang[23] = 0;
     char *pc = pad_code(code, n, &pn, &w);
     snprintf(hl, sizeof hl, "  %s", lang[0] ? lang : "code");
-    /* bars as wide as the padded rows: header = language, footer = Copy / Download, right-aligned (at the end of
-       the block, where the reader is after a long one) */
-    size_t tot = w + 2, hn = strlen(hl), links_w = 6 + 2 + 10, gap = tot > links_w + 2 ? tot - links_w : 2, fill = tot > hn ? tot - hn : 0;
-    char *sp = (char *)malloc((gap > fill ? gap : fill) + 1);
-    memset(sp, ' ', gap > fill ? gap : fill);
+    /* header bar as wide as the padded rows (the language); Copy / Download as small links on the line under the
+       block (where the reader is after a long one), like the ones under a chart */
+    size_t tot = w + 2, hn = strlen(hl), fill = tot > hn ? tot - hn : 0;
+    char *sp = (char *)malloc(fill + 1);
+    memset(sp, ' ', fill);
     re_code_bg(hl, hn, cDim, CFE_ITALIC, cCodeHdr);
     re_code_bg(sp, fill, cDim, 0, cCodeHdr);
     re_nl();
     highlight(pc, pn, lang);
     re_nl();
-    re_code_bg(sp, gap, cDim, 0, cCodeHdr);
-    re_link(" Copy ", id, 0);
-    re_code_bg("  ", 2, cDim, 0, cCodeHdr);
-    re_link(" Download ", id, 1);
+    re_link("Copy", id, 0);
+    re_add("   ", 3, cDim, 0, FACE);
+    re_link("Download", id, 1);
     re_nl();
     free(sp);
     free(pc);

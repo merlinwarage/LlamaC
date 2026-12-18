@@ -46,7 +46,7 @@ The complete description of how LlamaC works: every setting, the exact behaviour
 
 ### Rendering and attachments
 
-- **Rich rendering** in a native RichEdit control: Markdown (headings, lists, quotes, tables, inline code), syntax-highlighted code blocks with **Copy** and **Download** buttons in a bar at the bottom of the block (no scrolling back up after a long one). Long code lines wrap inside the block.
+- **Rich rendering** in a native RichEdit control: Markdown (headings, lists, quotes, tables, inline code), syntax-highlighted code blocks with small **Copy** and **Download** links on the line under the block (no scrolling back up after a long one), styled like the ones under a chart. Long code lines wrap inside the block.
 - **Charts.** A ` ```chart ` block in a reply is drawn as a bar, line or pie chart (in the theme's colours; a theme switch redraws it). The setting **Charts in replies** (on by default) adds a short section to the system prompt that describes the format, so the model uses it when numbers call for one; off, the section is not sent, but charts the model writes anyway are still drawn. Under the chart: **Copy data** (the JSON) and **Save image** (a PNG at twice the size). JSON the chart cannot use stays a code block with the reason under it (`Chart not drawn: 2 labels but 3 values`). A block that is still being written stays code until its closing fence arrives. The format:
 
   ```chart
@@ -554,7 +554,7 @@ src/
   theme.h           colours, DWM frame, owner-drawn controls
   richtext.h        RichEdit output primitives, scroll keeping, smooth follow (glide)
   highlight.h       syntax highlighter
-  codeblocks.h      code blocks, Copy/Download links (footer bar)
+  codeblocks.h      code blocks, Copy/Download links (the line under the block)
   chartview.h       ```chart blocks drawn as pictures (GDI, WIC PNG, ITextRange2::InsertImage), Copy data / Save image
   markdown.h        Markdown renderer
   toolview.h        tool call lines (label, live status animation) and the diff card of file changes

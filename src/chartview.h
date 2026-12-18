@@ -438,18 +438,6 @@ static LONG chv_insert(const unsigned char *png, size_t n, int w, int h, const c
     return SUCCEEDED(hr) ? cr.cpMin : -1;
 }
 
-/* a small link under the picture (Copy data / Save image) */
-static void chv_link(const char *txt, int blk, int act)
-{
-    int sv = re_pt;
-    re_pt = 9;
-    re_track = 1;
-    re_add(txt, strlen(txt), cDim, CFE_UNDERLINE, FACE);
-    re_track = 0;
-    re_pt = sv;
-    link_new(re_s, re_e, blk, act);
-}
-
 /* A ```chart block (closed fence). Shows the picture, or the code with the reason when it cannot be drawn. */
 static void chart_block(const char *code, size_t n)
 {
@@ -523,9 +511,9 @@ static void chart_block(const char *code, size_t n)
     id = nblk++;
     blks[id].text = xstrndup(code, n);
     strcpy(blks[id].lang, "chart");
-    chv_link("Copy data", id, 0);
+    re_link("Copy data", id, 0);
     re_add("   ", 3, cDim, 0, FACE);
-    chv_link("Save image", id, 1);
+    re_link("Save image", id, 1);
     re_nl();
 }
 
