@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "kanban": {
+      "command": ".\\kanban.exe",
+      "args": [
+        "--no-ui"
+      ]
+    }
+  }
+}
