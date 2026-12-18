@@ -7,6 +7,10 @@
         "mcp-remote",
         "https://mcp.exa.ai/mcp"
       ]
+    },
+	"kanban": {
+      "command": ".\\kanban.exe",
+      "args": [ "--no-ui" ]
     }
   }
 }

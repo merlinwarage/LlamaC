@@ -1,24 +1,16 @@
 {
   "mcpServers": {
-    "example-stdio": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-everything"],
-      "env": {},
-      "autoApprove": [],
-      "disabled": true
-    },
-    "example-http": {
-      "url": "http://127.0.0.1:3000/mcp",
-      "headers": { "Authorization": "Bearer TOKEN" },
-      "disabled": true
-    },
-	"exa": {
+    "exa": {
       "command": "npx",
       "args": [
         "-y",
         "mcp-remote",
         "https://mcp.exa.ai/mcp"
       ]
+    },
+	"kanban": {
+      "command": ".\\kanban.exe",
+      "args": [ "--no-ui" ]
     }
   }
 }

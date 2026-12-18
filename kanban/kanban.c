@@ -20,19 +20,35 @@
 #include "json.h"
 
 #define PROTO_VERSION "2024-11-05"
-#define MAX_COLS 3
+#define MAX_COLS 4
 #define MAX_LINE 65536
+#define MENU_PROJECT_ADD 21
+#define MENU_PROJECT_EDIT 22
+#define ID_PROJECT_LIST 201
+#define ID_PROJECT_ADD 202
+#define ID_PROJECT_EDIT 203
+#define ID_PROJECT_DELETE 204
 
 /* ---------------- store ---------------- */
 
-static const char *COL_NAMES[MAX_COLS] = { "backlog", "in_progress", "done" };
+static const char *COL_NAMES[MAX_COLS] = { "backlog", "in_progress", "blocked", "done" };
+
+typedef struct Project {
+    int id;
+    char *name, *desc;
+    char created_at[32], updated_at[32];
+} Project;
+static Project *g_projects = NULL;
+static int g_nprojects = 0, g_project_cap = 0, g_next_project_id = 1, g_active_project_id = 1;
 
 typedef struct Task {
     int id;
+    int project_id;
     char *title, *desc, *log;
+    char *blocked_reason;
     int col;              /* index into COL_NAMES */
     int prio;             /* 0 none, 1 low, 2 medium, 3 high */
-    char updated[32];
+    char updated[32], created_at[32], started_at[32], blocked_at[32], done_at[32];
 } Task;
 
 static Task *g_tasks = NULL;
@@ -66,39 +82,87 @@ static Task *find_task(int id) {
     return NULL;
 }
 
-static void save_board(void) {
+static Project *find_project(int id) {
+    int i;
+    for (i = 0; i < g_nprojects; i++) if (g_projects[i].id == id) return &g_projects[i];
+    return NULL;
+}
+
+static void ensure_project(void) {
+    Project *p;
+    if (g_nprojects) return;
+    if (g_project_cap < 1) { g_project_cap = 8; g_projects = (Project *)realloc(g_projects, sizeof(Project) * g_project_cap); }
+    p = &g_projects[g_nprojects++]; memset(p, 0, sizeof(*p));
+    p->id = g_next_project_id = g_active_project_id = 1; g_next_project_id = 2;
+    p->name = xstr("My project"); p->desc = xstr("");
+    now_str(p->created_at, sizeof(p->created_at)); strcpy(p->updated_at, p->created_at);
+}
+
+static void sort_done_desc(void) {
+    int i, j;
+    for (i = 0; i < g_ntasks; i++) if (g_tasks[i].col == 3)
+        for (j = i + 1; j < g_ntasks; j++) if (g_tasks[j].col == 3 && strcmp(g_tasks[j].done_at, g_tasks[i].done_at) > 0) {
+            Task tmp = g_tasks[i]; g_tasks[i] = g_tasks[j]; g_tasks[j] = tmp;
+        }
+}
+
+static int save_board(void) {
     JB b; int i;
-    JVal *root = json_new(JV_OBJ), *arr = json_new(JV_ARR);
+    JVal *root = json_new(JV_OBJ), *arr = json_new(JV_ARR), *projects = json_new(JV_ARR);
     json_obj_set(root, "next_id", json_num(g_next_id));
+    json_obj_set(root, "next_project_id", json_num(g_next_project_id));
+    json_obj_set(root, "active_project_id", json_num(g_active_project_id));
+    for (i = 0; i < g_nprojects; i++) {
+        JVal *p = json_new(JV_OBJ);
+        json_obj_set(p, "id", json_num(g_projects[i].id));
+        json_obj_set(p, "name", json_str(g_projects[i].name));
+        json_obj_set(p, "description", json_str(g_projects[i].desc));
+        json_obj_set(p, "createdAt", json_str(g_projects[i].created_at));
+        json_obj_set(p, "updatedAt", json_str(g_projects[i].updated_at));
+        json_arr_push(projects, p);
+    }
+    json_obj_set(root, "projects", projects);
     json_obj_set(root, "tasks", arr);
     for (i = 0; i < g_ntasks; i++) {
         JVal *t = json_new(JV_OBJ);
         json_obj_set(t, "id", json_num(g_tasks[i].id));
+        json_obj_set(t, "projectId", json_num(g_tasks[i].project_id));
         json_obj_set(t, "title", json_str(g_tasks[i].title));
         json_obj_set(t, "desc", json_str(g_tasks[i].desc));
         json_obj_set(t, "column", json_str(COL_NAMES[g_tasks[i].col]));
         json_obj_set(t, "prio", json_num(g_tasks[i].prio));
         json_obj_set(t, "log", json_str(g_tasks[i].log));
         json_obj_set(t, "updated", json_str(g_tasks[i].updated));
+        json_obj_set(t, "blockedReason", json_str(g_tasks[i].blocked_reason));
+        json_obj_set(t, "createdAt", json_str(g_tasks[i].created_at));
+        json_obj_set(t, "startedAt", json_str(g_tasks[i].started_at));
+        json_obj_set(t, "blockedAt", json_str(g_tasks[i].blocked_at));
+        json_obj_set(t, "doneAt", json_str(g_tasks[i].done_at));
         json_arr_push(arr, t);
     }
     jb_init(&b);
     jb_print(&b, root, 0);
     FILE *f = fopen(g_file, "w");
     if (f) {
-        fwrite(b.buf, 1, b.len, f);
-        fclose(f);
+        int ok = fwrite(b.buf, 1, b.len, f) == (size_t)b.len;
+        if (fclose(f) != 0) ok = 0;
+        if (ok) {
         g_seen_file_time_valid = board_file_time(&g_seen_file_time);
+        json_free(root);
+        jb_free(&b);
+        return 1;
+        }
     }
     json_free(root);
     jb_free(&b);
+    return 0;
 }
 
 static int load_board(void) {
     FILE *f = fopen(g_file, "r");
     JB b; size_t got;
-    JVal *root, *arr;
-    int i;
+    JVal *root, *arr, *projects;
+    int i, migrated = 0;
     if (!f) return 0;
     jb_init(&b);
     while ((got = fread(b.buf + b.len, 1, b.cap - b.len - 1, f)) > 0) {
@@ -111,11 +175,33 @@ static int load_board(void) {
     jb_free(&b);
     if (!root) return 0;
     for (i = 0; i < g_ntasks; i++) {
-        free(g_tasks[i].title); free(g_tasks[i].desc); free(g_tasks[i].log);
+        free(g_tasks[i].title); free(g_tasks[i].desc); free(g_tasks[i].log); free(g_tasks[i].blocked_reason);
     }
     g_ntasks = 0;
+    for (i = 0; i < g_nprojects; i++) { free(g_projects[i].name); free(g_projects[i].desc); }
+    g_nprojects = 0;
     g_next_id = 1;
     g_next_id = (int)jnum(root, "next_id", 1);
+    g_next_project_id = (int)jnum(root, "next_project_id", 1);
+    g_active_project_id = (int)jnum(root, "active_project_id", 1);
+    projects = (JVal *)json_get(root, "projects");
+    if (!projects || projects->t != JV_ARR) migrated = 1;
+    if (projects && projects->t == JV_ARR) for (i = 0; i < projects->nitems; i++) {
+        JVal *v = projects->items[i]; Project *p;
+        if (g_nprojects >= g_project_cap) { g_project_cap = g_project_cap ? g_project_cap * 2 : 8; g_projects = (Project *)realloc(g_projects, sizeof(Project) * g_project_cap); }
+        p = &g_projects[g_nprojects++]; memset(p, 0, sizeof(*p));
+        p->id = (int)jnum(v, "id", g_next_project_id++);
+        p->name = xstr(jstr(v, "name", "Untitled project")); p->desc = xstr(jstr(v, "description", ""));
+        strcpy(p->created_at, jstr(v, "createdAt", "")); strcpy(p->updated_at, jstr(v, "updatedAt", ""));
+        if (p->id >= g_next_project_id) g_next_project_id = p->id + 1;
+    }
+    if (g_nprojects == 0) {
+        Project *p;
+        g_project_cap = g_project_cap ? g_project_cap : 8; g_projects = (Project *)realloc(g_projects, sizeof(Project) * g_project_cap);
+        p = &g_projects[g_nprojects++]; memset(p, 0, sizeof(*p)); p->id = 1; p->name = xstr("My project"); p->desc = xstr("");
+        now_str(p->created_at, sizeof(p->created_at)); strcpy(p->updated_at, p->created_at); g_next_project_id = 2; g_active_project_id = 1;
+    }
+    if (!find_project(g_active_project_id)) g_active_project_id = g_projects[0].id;
     arr = (JVal *)json_get(root, "tasks");
     if (arr && arr->t == JV_ARR) {
         for (i = 0; i < arr->nitems; i++) {
@@ -128,16 +214,26 @@ static int load_board(void) {
             tk = &g_tasks[g_ntasks++];
             memset(tk, 0, sizeof(*tk));
             tk->id = (int)jnum(t, "id", g_next_id);
+            if (!json_get(t, "projectId")) migrated = 1;
+            tk->project_id = (int)jnum(t, "projectId", g_projects[0].id);
+            if (!find_project(tk->project_id)) tk->project_id = g_projects[0].id;
             tk->title = xstr(jstr(t, "title", ""));
             tk->desc = xstr(jstr(t, "desc", ""));
             tk->log = xstr(jstr(t, "log", ""));
+            tk->blocked_reason = xstr(jstr(t, "blockedReason", ""));
             tk->col = c < MAX_COLS ? c : 0;
             tk->prio = (int)jnum(t, "prio", 0);
             strcpy(tk->updated, jstr(t, "updated", ""));
+            strcpy(tk->created_at, jstr(t, "createdAt", ""));
+            strcpy(tk->started_at, jstr(t, "startedAt", ""));
+            strcpy(tk->blocked_at, jstr(t, "blockedAt", ""));
+            strcpy(tk->done_at, jstr(t, "doneAt", ""));
+            if (!tk->created_at[0]) strcpy(tk->created_at, tk->updated);
             if (tk->id >= g_next_id) g_next_id = tk->id + 1;
         }
     }
     json_free(root);
+    if (migrated) save_board();
     g_seen_file_time_valid = board_file_time(&g_seen_file_time);
     return 1;
 }
@@ -229,12 +325,27 @@ static int prio_from(const JVal *a) { /* "low"|"medium"|"high" or 0..3 */
 static JVal *task_to_json(const Task *t) {
     JVal *o = json_new(JV_OBJ);
     json_obj_set(o, "id", json_num(t->id));
+    json_obj_set(o, "projectId", json_num(t->project_id));
+    { Project *p = find_project(t->project_id); if (p) json_obj_set(o, "projectName", json_str(p->name)); }
     json_obj_set(o, "title", json_str(t->title));
     json_obj_set(o, "desc", json_str(t->desc));
     json_obj_set(o, "column", json_str(COL_NAMES[t->col]));
     json_obj_set(o, "prio", json_num(t->prio));
     json_obj_set(o, "log", json_str(t->log));
     json_obj_set(o, "updated", json_str(t->updated));
+    json_obj_set(o, "blockedReason", json_str(t->blocked_reason));
+    json_obj_set(o, "createdAt", json_str(t->created_at));
+    json_obj_set(o, "startedAt", json_str(t->started_at));
+    json_obj_set(o, "blockedAt", json_str(t->blocked_at));
+    json_obj_set(o, "doneAt", json_str(t->done_at));
+    return o;
+}
+
+static JVal *project_to_json(const Project *p) {
+    JVal *o = json_new(JV_OBJ);
+    json_obj_set(o, "id", json_num(p->id)); json_obj_set(o, "name", json_str(p->name));
+    json_obj_set(o, "description", json_str(p->desc)); json_obj_set(o, "createdAt", json_str(p->created_at));
+    json_obj_set(o, "updatedAt", json_str(p->updated_at)); json_obj_set(o, "active", json_bool(p->id == g_active_project_id));
     return o;
 }
 
@@ -242,7 +353,11 @@ static void move_task_locked(int id, int col, const char *who) {
     Task *t = find_task(id);
     if (!t || t->col == col) return;
     t->col = col;
+    if (col == 1 && !t->started_at[0]) now_str(t->started_at, sizeof(t->started_at));
+    if (col == 2) now_str(t->blocked_at, sizeof(t->blocked_at));
+    if (col == 3) now_str(t->done_at, sizeof(t->done_at));
     now_str(t->updated, sizeof(t->updated));
+    sort_done_desc();
     save_board();
     notify_changed(who);
 }
@@ -258,7 +373,7 @@ static void reorder_locked(int id, int col, int slot) {
     memmove(&g_tasks[from], &g_tasks[from + 1], sizeof(Task) * (g_ntasks - from - 1));
     g_ntasks--;
     for (i = 0; i < g_ntasks; i++)
-        if (g_tasks[i].col == col) { if (seen++ == slot) { pos = i; goto ins; } }
+        if (g_tasks[i].col == col && g_tasks[i].project_id == g_active_project_id) { if (seen++ == slot) { pos = i; goto ins; } }
     pos = g_ntasks; /* end of column */
 ins:
     if (g_ntasks >= g_cap) { g_cap = g_cap ? g_cap * 2 : 16; g_tasks = (Task *)realloc(g_tasks, sizeof(Task) * g_cap); }
@@ -268,6 +383,7 @@ ins:
     t = &g_tasks[pos];
     t->col = col;
     now_str(t->updated, sizeof(t->updated));
+    sort_done_desc();
     save_board();
     notify_changed("move");
 }
@@ -276,21 +392,66 @@ ins:
 static char *call_tool(const char *name, const JVal *a) {
     JB b;
     jb_init(&b);
-    if (strcmp(name, "list_tasks") == 0) {
-        int i;
+    if (strcmp(name, "list_projects") == 0) {
+        int i; JVal *arr = json_new(JV_ARR);
+        EnterCriticalSection(&g_cs);
+        for (i = 0; i < g_nprojects; i++) json_arr_push(arr, project_to_json(&g_projects[i]));
+        LeaveCriticalSection(&g_cs); jb_print(&b, arr, 2); json_free(arr);
+    } else if (strcmp(name, "create_project") == 0) {
+        const char *nm = jstr(a, "name", NULL), *desc = jstr(a, "description", ""); Project *p; int id;
+        if (!nm || !*nm) { jb_put(&b, "{\"error\":\"name required\"}"); return b.buf; }
+        EnterCriticalSection(&g_cs);
+        if (g_nprojects >= g_project_cap) { g_project_cap = g_project_cap ? g_project_cap * 2 : 8; g_projects = (Project *)realloc(g_projects, sizeof(Project) * g_project_cap); }
+        p = &g_projects[g_nprojects++]; memset(p, 0, sizeof(*p)); p->id = g_next_project_id++;
+        p->name = xstr(nm); p->desc = xstr(desc); now_str(p->created_at, sizeof(p->created_at)); strcpy(p->updated_at, p->created_at);
+        id = p->id; save_board(); LeaveCriticalSection(&g_cs); notify_changed("project_create");
+        sprintf(b.buf, "{\"id\":%d}", id);
+    } else if (strcmp(name, "update_project") == 0) {
+        int id = (int)jnum(a, "id", 0); const char *nm = jstr(a, "name", NULL), *desc = jstr(a, "description", NULL); Project *p;
+        EnterCriticalSection(&g_cs); p = find_project(id);
+        if (!p) jb_put(&b, "{\"error\":\"no such project\"}");
+        else {
+            if (nm) { free(p->name); p->name = xstr(nm); }
+            if (desc) { free(p->desc); p->desc = xstr(desc); }
+            now_str(p->updated_at, sizeof(p->updated_at)); save_board(); jb_put(&b, "{\"ok\":true}");
+        }
+        LeaveCriticalSection(&g_cs); if (p && (nm || desc)) notify_changed("project_update");
+    } else if (strcmp(name, "delete_project") == 0) {
+        int id = (int)jnum(a, "id", 0), i, has_tasks = 0, ok = 0; Project *p;
+        EnterCriticalSection(&g_cs); p = find_project(id);
+        if (p) for (i = 0; i < g_ntasks; i++) if (g_tasks[i].project_id == id) { has_tasks = 1; break; }
+        if (!p) jb_put(&b, "{\"error\":\"no such project\"}");
+        else if (has_tasks) jb_put(&b, "{\"error\":\"project still has tasks; move or delete them first\"}");
+        else if (g_nprojects == 1) jb_put(&b, "{\"error\":\"cannot delete the last project\"}");
+        else {
+            i = (int)(p - g_projects); free(p->name); free(p->desc); memmove(&g_projects[i], &g_projects[i+1], sizeof(Project) * (g_nprojects-i-1)); g_nprojects--;
+            if (g_active_project_id == id) g_active_project_id = g_projects[0].id;
+            ok = save_board(); jb_put(&b, ok ? "{\"ok\":true}" : "{\"error\":\"could not save board file\"}");
+        }
+        LeaveCriticalSection(&g_cs); if (ok) notify_changed("project_delete");
+    } else if (strcmp(name, "set_active_project") == 0) {
+        int id = (int)jnum(a, "id", 0); Project *p;
+        EnterCriticalSection(&g_cs); p = find_project(id);
+        if (!p) jb_put(&b, "{\"error\":\"no such project\"}");
+        else { g_active_project_id = id; save_board(); jb_put(&b, "{\"ok\":true}"); }
+        LeaveCriticalSection(&g_cs); if (p) notify_changed("project_select");
+    } else if (strcmp(name, "list_tasks") == 0) {
+        int i, pid = (int)jnum(a, "projectId", 0);
         JVal *arr = json_new(JV_ARR);
         EnterCriticalSection(&g_cs);
-        for (i = 0; i < g_ntasks; i++) json_arr_push(arr, task_to_json(&g_tasks[i]));
+        for (i = 0; i < g_ntasks; i++) if (!pid || g_tasks[i].project_id == pid) json_arr_push(arr, task_to_json(&g_tasks[i]));
         LeaveCriticalSection(&g_cs);
         jb_print(&b, arr, 2);
         json_free(arr);
     } else if (strcmp(name, "get_board") == 0) {
-        int i, c;
+        int i, c, pid = (int)jnum(a, "projectId", g_active_project_id);
         JVal *root = json_new(JV_OBJ);
         EnterCriticalSection(&g_cs);
+        { Project *p = find_project(pid); if (!p) { LeaveCriticalSection(&g_cs); json_free(root); jb_put(&b, "{\"error\":\"no such project\"}"); return b.buf; }
+          json_obj_set(root, "project", project_to_json(p)); }
         for (c = 0; c < MAX_COLS; c++) {
             JVal *arr = json_new(JV_ARR);
-            for (i = 0; i < g_ntasks; i++) if (g_tasks[i].col == c) json_arr_push(arr, task_to_json(&g_tasks[i]));
+            for (i = 0; i < g_ntasks; i++) if (g_tasks[i].project_id == pid && g_tasks[i].col == c) json_arr_push(arr, task_to_json(&g_tasks[i]));
             json_obj_set(root, COL_NAMES[c], arr);
         }
         LeaveCriticalSection(&g_cs);
@@ -300,24 +461,32 @@ static char *call_tool(const char *name, const JVal *a) {
         const char *title = jstr(a, "title", NULL);
         const char *desc = jstr(a, "description", "");
         const char *cn = jstr(a, "column", "backlog");
-        int col = 0, id, prio = 0;
+        int col = 0, id, prio = 0, project_id = (int)jnum(a, "projectId", g_active_project_id);
         Task *t;
         while (cn && col < MAX_COLS && strcmp(cn, COL_NAMES[col]) != 0) col++;
         prio = prio_from(a);
         if (!title || !*title) { jb_put(&b, "{\"error\":\"title required\"}"); return b.buf; }
         if (!cn || col >= MAX_COLS) { jb_put(&b, "{\"error\":\"unknown column\"}"); return b.buf; }
         EnterCriticalSection(&g_cs);
+        if (!find_project(project_id)) { LeaveCriticalSection(&g_cs); jb_put(&b, "{\"error\":\"no such project\"}"); return b.buf; }
         if (g_ntasks >= g_cap) { g_cap = g_cap ? g_cap * 2 : 16; g_tasks = (Task *)realloc(g_tasks, sizeof(Task) * g_cap); }
         t = &g_tasks[g_ntasks++];
         memset(t, 0, sizeof(*t));
         t->id = g_next_id++;
+        t->project_id = project_id;
         t->title = xstr(title);
         t->desc = xstr(desc);
         t->log = xstr("");
+        t->blocked_reason = xstr(jstr(a, "blockedReason", ""));
         t->col = col;
         t->prio = prio;
         now_str(t->updated, sizeof(t->updated));
+        strcpy(t->created_at, t->updated);
+        if (col == 1) strcpy(t->started_at, t->updated);
+        if (col == 2) strcpy(t->blocked_at, t->updated);
+        if (col == 3) strcpy(t->done_at, t->updated);
         id = t->id;
+        sort_done_desc();
         save_board();
         LeaveCriticalSection(&g_cs);
         notify_changed("create");
@@ -347,32 +516,44 @@ static char *call_tool(const char *name, const JVal *a) {
         t = find_task(id);
         if (!t) jb_put(&b, "{\"error\":\"no such task\"}");
         else {
+            if (json_get(a, "projectId") && !find_project((int)jnum(a, "projectId", 0))) {
+                jb_put(&b, "{\"error\":\"no such project\"}"); LeaveCriticalSection(&g_cs); return b.buf;
+            }
             if (title) { free(t->title); t->title = xstr(title); }
             if (desc) { free(t->desc); t->desc = xstr(desc); }
+            if (json_get(a, "projectId")) {
+                int pid = (int)jnum(a, "projectId", 0);
+                t->project_id = pid;
+            }
+            if (json_get(a, "blockedReason")) { free(t->blocked_reason); t->blocked_reason = xstr(jstr(a, "blockedReason", "")); }
+            if (json_get(a, "createdAt")) strcpy(t->created_at, jstr(a, "createdAt", ""));
+            if (json_get(a, "startedAt")) strcpy(t->started_at, jstr(a, "startedAt", ""));
+            if (json_get(a, "blockedAt")) strcpy(t->blocked_at, jstr(a, "blockedAt", ""));
+            if (json_get(a, "doneAt")) strcpy(t->done_at, jstr(a, "doneAt", ""));
             if (json_get(a, "priority")) t->prio = prio;
             now_str(t->updated, sizeof(t->updated));
             save_board();
             jb_put(&b, "{\"ok\":true}");
         }
         LeaveCriticalSection(&g_cs);
-        if (t && (title || desc || json_get(a, "priority"))) notify_changed("update");
+        if (t && (title || desc || json_get(a, "projectId") || json_get(a, "priority") || json_get(a, "blockedReason") || json_get(a, "createdAt") || json_get(a, "startedAt") || json_get(a, "blockedAt") || json_get(a, "doneAt"))) notify_changed("update");
     } else if (strcmp(name, "delete_task") == 0) {
         int id = (int)jnum(a, "id", 0);
         int i, ok = 0;
         EnterCriticalSection(&g_cs);
         for (i = 0; i < g_ntasks; i++) {
             if (g_tasks[i].id == id) {
-                free(g_tasks[i].title); free(g_tasks[i].desc); free(g_tasks[i].log);
+                free(g_tasks[i].title); free(g_tasks[i].desc); free(g_tasks[i].log); free(g_tasks[i].blocked_reason);
                 memmove(&g_tasks[i], &g_tasks[i + 1], sizeof(Task) * (g_ntasks - i - 1));
                 g_ntasks--;
                 ok = 1;
                 break;
             }
         }
-        if (ok) save_board();
+        if (ok && !save_board()) { ok = 0; jb_put(&b, "{\"error\":\"could not save board file\"}"); }
         LeaveCriticalSection(&g_cs);
         if (ok) notify_changed("delete");
-        sprintf(b.buf, "{\"ok\":%s}", ok ? "true" : "false");
+        if (strncmp(b.buf, "{\"error\":", 9) != 0) sprintf(b.buf, "{\"ok\":%s}", ok ? "true" : "false");
     } else {
         jb_put(&b, "{\"error\":\"unknown tool\"}");
     }
@@ -382,20 +563,25 @@ static char *call_tool(const char *name, const JVal *a) {
 static void tools_list(JB *b) {
     /* name, description, inputSchema */
     const char *defs[] = {
-        "list_tasks", "List all tasks.", "{}",
-        "get_board", "Board grouped by column.", "{}",
+        "list_projects", "List projects.", "{}",
+        "create_project", "Create a project.", "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"minLength\":1},\"description\":{\"type\":\"string\"}},\"required\":[\"name\"]}",
+        "update_project", "Update project name or description.", "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\",\"minimum\":1},\"name\":{\"type\":\"string\",\"minLength\":1},\"description\":{\"type\":\"string\"}},\"required\":[\"id\"]}",
+        "delete_project", "Delete an empty project.", "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"id\"]}",
+        "set_active_project", "Select the active project for board tools and task creation.", "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"id\"]}",
+        "list_tasks", "List tasks across projects; optionally filter by projectId.", "{\"type\":\"object\",\"properties\":{\"projectId\":{\"type\":\"integer\"}}}",
+        "get_board", "Board grouped by column for a project (defaults to the active project).", "{\"type\":\"object\",\"properties\":{\"projectId\":{\"type\":\"integer\"}}}",
         "create_task", "Create a task. priority: low|medium|high.",
-        "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"column\":{\"type\":\"string\",\"enum\":[\"backlog\",\"in_progress\",\"done\"]},\"priority\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"]}},\"required\":[\"title\"]}",
+        "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"projectId\":{\"type\":\"integer\"},\"description\":{\"type\":\"string\"},\"column\":{\"type\":\"string\",\"enum\":[\"backlog\",\"in_progress\",\"blocked\",\"done\"]},\"priority\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"]},\"blockedReason\":{\"type\":\"string\"},\"createdAt\":{\"type\":\"string\"},\"startedAt\":{\"type\":\"string\"},\"blockedAt\":{\"type\":\"string\"},\"doneAt\":{\"type\":\"string\"}},\"required\":[\"title\"]}",
         "move_task", "Move a task to another column. ",
-        "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"column\":{\"type\":\"string\",\"enum\":[\"backlog\",\"in_progress\",\"done\"]}},\"required\":[\"id\",\"column\"]}",
-        "update_task", "Update title, description, or priority of a task.",
-        "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\",\"minimum\":1},\"title\":{\"type\":\"string\",\"minLength\":1},\"description\":{\"type\":\"string\"},\"priority\":{\"type\":\"string\",\"enum\":[\"none\",\"low\",\"medium\",\"high\"]}},\"required\":[\"id\"]}",
+        "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"column\":{\"type\":\"string\",\"enum\":[\"backlog\",\"in_progress\",\"blocked\",\"done\"]}},\"required\":[\"id\",\"column\"]}",
+        "update_task", "Update task fields, blocked reason, and lifecycle dates.",
+        "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\",\"minimum\":1},\"projectId\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\",\"minLength\":1},\"description\":{\"type\":\"string\"},\"priority\":{\"type\":\"string\",\"enum\":[\"none\",\"low\",\"medium\",\"high\"]},\"blockedReason\":{\"type\":\"string\"},\"createdAt\":{\"type\":\"string\"},\"startedAt\":{\"type\":\"string\"},\"blockedAt\":{\"type\":\"string\"},\"doneAt\":{\"type\":\"string\"}},\"required\":[\"id\"]}",
         "delete_task", "Delete a task by id.",
         "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"}},\"required\":[\"id\"]}",
     };
     int i;
     jb_put(b, "{\"tools\":[");
-    for (i = 0; i < 6; i++) {
+    for (i = 0; i < 11; i++) {
         if (i) jb_put(b, ",");
         jb_put(b, "{\"name\":");
         jb_escaped(b, defs[i * 3]);
@@ -676,7 +862,7 @@ static void ui_loop(void) {
 #define MENU_DELETE  11
 #define MENU_EDIT    12
 
-static HWND g_hMain, g_hDlg;
+static HWND g_hMain, g_hDlg, g_hProjects;
 static HFONT g_fTitle, g_fBody, g_fSub;
 static HBRUSH g_brCol, g_brCard;
 static int g_drag = -1;     /* task id under drag, -1 none */
@@ -687,17 +873,34 @@ static int g_menuId = -1;   /* task id the popup menu targets */
 static int g_addCol;        /* column the add-task dialog targets */
 static int g_editId = -1;   /* task being edited in the dialog, -1 = new task */
 static int g_scrollX;
+static int g_scrollY[MAX_COLS];
+static int g_projectEditId = -2;
+#define GUI_SIDE 190
+
+static void gui_refresh_projects(void) {
+    int i, selected = -1;
+    if (!g_hProjects) return;
+    EnterCriticalSection(&g_cs);
+    SendMessageA(g_hProjects, LB_RESETCONTENT, 0, 0);
+    for (i = 0; i < g_nprojects; i++) {
+        int row = (int)SendMessageA(g_hProjects, LB_ADDSTRING, 0, (LPARAM)g_projects[i].name);
+        SendMessageA(g_hProjects, LB_SETITEMDATA, row, (LPARAM)g_projects[i].id);
+        if (g_projects[i].id == g_active_project_id) selected = row;
+    }
+    if (selected >= 0) SendMessageA(g_hProjects, LB_SETCURSEL, selected, 0);
+    LeaveCriticalSection(&g_cs);
+}
 
 static int card_h(const Task *t) { return (t->desc && *t->desc) ? 58 : 40; }
 
 static void board_layout(RECT win, RECT cols[MAX_COLS]) {
     int i;
-    int w = win.right - win.left, h = win.bottom - win.top;
-    int cw = (w - 2 * GUI_M - 2 * GUI_GAP) / 3;
+    int w = win.right - win.left - GUI_SIDE, h = win.bottom - win.top;
+    int cw = (w - 2 * GUI_M - (MAX_COLS - 1) * GUI_GAP) / MAX_COLS;
     if (cw < GUI_COL_MIN) cw = GUI_COL_MIN;
     if (cw > GUI_COL_MAX) cw = GUI_COL_MAX;
     for (i = 0; i < MAX_COLS; i++) {
-        cols[i].left = GUI_M + i * (cw + GUI_GAP) - g_scrollX;
+        cols[i].left = GUI_SIDE + GUI_M + i * (cw + GUI_GAP) - g_scrollX;
         cols[i].right = cols[i].left + cw;
         cols[i].top = GUI_HDR;
         cols[i].bottom = h - GUI_M;
@@ -708,9 +911,9 @@ static void board_layout(RECT win, RECT cols[MAX_COLS]) {
 static int card_layout(RECT win, RECT cols[MAX_COLS], RECT *rc, int *ti) {
     int c, i, n = 0;
     for (c = 0; c < MAX_COLS; c++) {
-        int y = cols[c].top + 44;
+        int y = cols[c].top + 44 - g_scrollY[c];
         for (i = 0; i < g_ntasks; i++) {
-            if (g_tasks[i].col != c) continue;
+            if (g_tasks[i].col != c || g_tasks[i].project_id != g_active_project_id) continue;
             rc[n].left = cols[c].left + 8;
             rc[n].right = cols[c].right - 8;
             rc[n].top = y;
@@ -730,7 +933,7 @@ static RECT gui_del_rect(RECT r) { RECT d = { r.right - 26, r.top + 5, r.right -
 static int drop_slot(const RECT *rc, const int *ti, int n, int c, int y) {
     int i, slot = 0;
     for (i = 0; i < n; i++) {
-        if (g_tasks[ti[i]].col != c) continue;
+        if (g_tasks[ti[i]].col != c || g_tasks[ti[i]].project_id != g_active_project_id) continue;
         if (y < (rc[i].top + rc[i].bottom) / 2) break;
         slot++;
     }
@@ -844,12 +1047,15 @@ static void paint_board(HDC dc, RECT win) {
     /* Board identity and live status */
     SelectObject(dc, g_fTitle);
     SetTextColor(dc, C_TEXT);
-    { RECT t = { GUI_M, 9, 170, 39 };
-      DrawTextA(dc, "My board", -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE); }
+    { RECT t = { GUI_M, 9, GUI_SIDE - 12, 39 };
+      DrawTextA(dc, "PROJECTS", -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE); }
+    { RECT t = { GUI_SIDE + GUI_M, 9, GUI_SIDE + 340, 39 }; Project *p = find_project(g_active_project_id);
+      DrawTextA(dc, p ? p->name : "My project", -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS); }
     SelectObject(dc, g_fSub);
     SetTextColor(dc, C_SUB);
-    { char s[256]; RECT r = { GUI_M, 39, win.right - GUI_M, 62 };
-      sprintf(s, "%d tasks   |   Local workspace", g_ntasks);
+    { char s[256]; RECT r = { GUI_SIDE + GUI_M, 39, win.right - GUI_M, 62 };
+      int project_tasks = 0, q; for (q = 0; q < g_ntasks; q++) if (g_tasks[q].project_id == g_active_project_id) project_tasks++;
+      sprintf(s, "%d tasks   |   %s", project_tasks, g_file ? g_file : "kanban.json");
       DrawTextA(dc, s, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS); }
     if (g_drag >= 0 && g_dropCol >= 0) { /* yellow insertion line while dragging */
         int slot = drop_slot(rc, ti, n, g_dropCol, g_dragY);
@@ -872,8 +1078,13 @@ static void paint_board(HDC dc, RECT win) {
     for (i = 0; i < n; i++) {
         const Task *t = &g_tasks[ti[i]];
         int hov = (g_drag < 0 && g_hover == t->id);
-        if (g_drag == t->id) continue; /* ghost drawn on top instead */
+        int c = t->col;
+        RECT body = { cols[c].left + 1, cols[c].top + 44, cols[c].right - 1, cols[c].bottom - 1 };
+        int saved = SaveDC(dc);
+        IntersectClipRect(dc, body.left, body.top, body.right, body.bottom);
+        if (g_drag == t->id) { RestoreDC(dc, saved); continue; } /* ghost drawn on top instead */
         draw_card(dc, rc[i], t, hov);
+        RestoreDC(dc, saved);
     }
     if (g_drag >= 0) {
         Task *t = find_task(g_drag);
@@ -893,7 +1104,11 @@ static int gui_hit(POINT p, int *ti, RECT *cr) {
     GetClientRect(g_hMain, &win);
     board_layout(win, cols);
     n = card_layout(win, cols, rc, idx);
-    for (i = 0; i < n; i++) if (PtInRect(&rc[i], p)) { *ti = idx[i]; if (cr) *cr = rc[i]; return 1; }
+    for (i = 0; i < n; i++) {
+        RECT body = { cols[g_tasks[idx[i]].col].left + 1, cols[g_tasks[idx[i]].col].top + 44,
+                        cols[g_tasks[idx[i]].col].right - 1, cols[g_tasks[idx[i]].col].bottom - 1 };
+        if (PtInRect(&body, p) && PtInRect(&rc[i], p)) { *ti = idx[i]; if (cr) *cr = rc[i]; return 1; }
+    }
     return 0;
 }
 
@@ -907,6 +1122,31 @@ static int gui_col_at(POINT p) {
 }
 
 static LRESULT CALLBACK gui_dlg_proc(HWND, UINT, WPARAM, LPARAM);
+
+static void gui_project_dialog(int editId) {
+    WNDCLASSEXA wc; Project *p = NULL;
+    if (g_hDlg) { SetForegroundWindow(g_hDlg); return; }
+    memset(&wc, 0, sizeof(wc)); wc.cbSize = sizeof(wc); wc.lpfnWndProc = gui_dlg_proc;
+    wc.hInstance = GetModuleHandleA(NULL); wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.hbrBackground = g_brCol; wc.lpszClassName = "KanbanDlg";
+    RegisterClassExA(&wc);
+    g_hDlg = CreateWindowExA(WS_EX_DLGMODALFRAME, "KanbanDlg", editId >= 0 ? "Edit project" : "New project",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 0, 440, 265, NULL, NULL, wc.hInstance, NULL);
+    CreateWindowExA(0, "STATIC", "PROJECT NAME", WS_CHILD | WS_VISIBLE, 24, 18, 372, 18, g_hDlg, NULL, wc.hInstance, NULL);
+    CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", NULL, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 24, 40, 372, 30, g_hDlg, (HMENU)101, wc.hInstance, NULL);
+    CreateWindowExA(0, "STATIC", "DESCRIPTION", WS_CHILD | WS_VISIBLE, 24, 82, 372, 18, g_hDlg, NULL, wc.hInstance, NULL);
+    CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", NULL, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL, 24, 104, 372, 70, g_hDlg, (HMENU)102, wc.hInstance, NULL);
+    CreateWindowExA(0, "BUTTON", editId >= 0 ? "Save changes" : "Add project", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, 220, 195, 176, 36, g_hDlg, (HMENU)1, wc.hInstance, NULL);
+    CreateWindowExA(0, "BUTTON", "Cancel", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, 112, 195, 96, 36, g_hDlg, (HMENU)2, wc.hInstance, NULL);
+    g_projectEditId = editId;
+    if (editId >= 0) {
+        EnterCriticalSection(&g_cs); p = find_project(editId);
+        if (p) { SetWindowTextA(GetDlgItem(g_hDlg, 101), p->name); SetWindowTextA(GetDlgItem(g_hDlg, 102), p->desc); }
+        LeaveCriticalSection(&g_cs);
+    }
+    { RECT mr; GetWindowRect(g_hMain, &mr); SetWindowPos(g_hDlg, NULL, (mr.left+mr.right)/2-220, (mr.top+mr.bottom)/2-132, 0, 0, SWP_NOSIZE|SWP_NOZORDER); }
+    { HWND child = GetWindow(g_hDlg, GW_CHILD); while (child) { SendMessageA(child, WM_SETFONT, (WPARAM)g_fBody, TRUE); child = GetWindow(child, GW_HWNDNEXT); } }
+    ShowWindow(g_hDlg, SW_SHOW); SetForegroundWindow(g_hDlg);
+}
 
 static void gui_add_dialog(int col, int editId) {
     WNDCLASSEXA wc;
@@ -940,6 +1180,7 @@ static void gui_add_dialog(int col, int editId) {
                     220, 300, 176, 36, g_hDlg, (HMENU)1, wc.hInstance, NULL);
     CreateWindowExA(0, "BUTTON", "Cancel", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
                     112, 300, 96, 36, g_hDlg, (HMENU)2, wc.hInstance, NULL);
+    g_projectEditId = -2;
     g_addCol = col;
     g_editId = editId;
     if (editId >= 0) { /* prefill for editing */
@@ -972,6 +1213,20 @@ static void gui_add_dialog(int col, int editId) {
     SetForegroundWindow(g_hDlg);
 }
 
+static void gui_delete_task(int id) {
+    JVal *a = json_new(JV_OBJ);
+    char *result;
+    json_obj_set(a, "id", json_num(id));
+    result = call_tool("delete_task", a);
+    if (result && strncmp(result, "{\"error\":", 9) == 0) {
+        char msg[512];
+        sprintf(msg, "The task was removed from the board but could not be saved to:\n%s", g_file);
+        MessageBoxA(g_hMain, msg, "Kanban save failed", MB_OK | MB_ICONERROR);
+    }
+    free(result);
+    json_free(a);
+}
+
 static LRESULT CALLBACK gui_dlg_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_ERASEBKGND: {
@@ -993,7 +1248,7 @@ static LRESULT CALLBACK gui_dlg_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         RoundRect(di->hDC, r.left, r.top, r.right, r.bottom, 9, 9);
         SetBkMode(di->hDC, TRANSPARENT);
         SetTextColor(di->hDC, ink);
-        DrawTextA(di->hDC, di->CtlID == 1 ? (g_editId >= 0 ? "Save changes" : "Add task") : "Cancel",
+        DrawTextA(di->hDC, di->CtlID == 1 ? (g_projectEditId != -2 ? (g_projectEditId >= 0 ? "Save changes" : "Add project") : (g_editId >= 0 ? "Save changes" : "Add task")) : "Cancel",
                   -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         if (di->itemState & ODS_FOCUS) {
             InflateRect(&r, -4, -4);
@@ -1009,6 +1264,19 @@ static LRESULT CALLBACK gui_dlg_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             JVal *a = json_new(JV_OBJ);
             GetWindowTextA(GetDlgItem(h, 101), title, sizeof(title));
             GetWindowTextA(GetDlgItem(h, 102), desc, sizeof(desc));
+            if (g_projectEditId != -2) {
+                if (title[0]) {
+                    json_obj_set(a, "name", json_str(title)); json_obj_set(a, "description", json_str(desc));
+                    if (g_projectEditId >= 0) {
+                        char *res; json_obj_set(a, "id", json_num(g_projectEditId)); res = call_tool("update_project", a); free(res);
+                    } else {
+                        char *res; int new_id = 0; res = call_tool("create_project", a);
+                        if (res) sscanf(res, "{\"id\":%d}", &new_id); free(res);
+                        if (new_id) { JVal *sel = json_new(JV_OBJ); json_obj_set(sel, "id", json_num(new_id)); res = call_tool("set_active_project", sel); free(res); json_free(sel); }
+                    }
+                }
+                json_free(a); DestroyWindow(h); gui_refresh_projects(); InvalidateRect(g_hMain, NULL, FALSE); return 0;
+            }
             if (title[0]) {
                 int sel = (int)SendMessage(GetDlgItem(h, 103), CB_GETCURSEL, 0, 0);
                 json_obj_set(a, "title", json_str(title));
@@ -1033,6 +1301,7 @@ static LRESULT CALLBACK gui_dlg_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_DESTROY:
         g_hDlg = NULL;
+        g_projectEditId = -2;
         return 0;
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
@@ -1049,6 +1318,47 @@ static LRESULT CALLBACK gui_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_ERASEBKGND:
         return 1;
+    case WM_DRAWITEM: {
+        DRAWITEMSTRUCT *di = (DRAWITEMSTRUCT *)l;
+        if (di->CtlID == ID_PROJECT_LIST) {
+            int text_len = (int)SendMessageA(di->hwndItem, LB_GETTEXTLEN, di->itemID, 0);
+            char *label = text_len >= 0 ? (char *)malloc((size_t)text_len + 1) : NULL; RECT r = di->rcItem;
+            if (!label) return TRUE;
+            int selected = (di->itemState & ODS_SELECTED) != 0;
+            HBRUSH br = CreateSolidBrush(selected ? C_CARDH : C_COL);
+            HPEN pen = CreatePen(PS_SOLID, 1, selected ? C_ACC : RGB(39, 47, 62));
+            HGDIOBJ ob = SelectObject(di->hDC, br), op = SelectObject(di->hDC, pen);
+            InflateRect(&r, -2, -2); RoundRect(di->hDC, r.left, r.top, r.right, r.bottom, 9, 9);
+            SelectObject(di->hDC, ob); SelectObject(di->hDC, op); DeleteObject(br); DeleteObject(pen);
+            SendMessageA(di->hwndItem, LB_GETTEXT, di->itemID, (LPARAM)label);
+            SetBkMode(di->hDC, TRANSPARENT); SetTextColor(di->hDC, selected ? C_ACC : C_TEXT);
+            r.left += 12; r.right -= 8; SelectObject(di->hDC, g_fBody);
+            DrawTextA(di->hDC, label, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            free(label);
+            return TRUE;
+        }
+        if (di->CtlID == ID_PROJECT_ADD || di->CtlID == ID_PROJECT_EDIT || di->CtlID == ID_PROJECT_DELETE) {
+            int primary = di->CtlID == ID_PROJECT_ADD;
+            const char *label = di->CtlID == ID_PROJECT_ADD ? "Add" : (di->CtlID == ID_PROJECT_EDIT ? "Edit" : "Delete");
+            RECT r = di->rcItem;
+            HBRUSH br = CreateSolidBrush(primary ? C_ACC : C_CARDH);
+            HPEN pen = CreatePen(PS_SOLID, 1, primary ? C_ACC : RGB(67, 78, 96));
+            HGDIOBJ ob = SelectObject(di->hDC, br), op = SelectObject(di->hDC, pen);
+            if (di->itemState & ODS_SELECTED) OffsetRect(&r, 1, 1);
+            RoundRect(di->hDC, r.left, r.top, r.right, r.bottom, 9, 9);
+            SelectObject(di->hDC, ob); SelectObject(di->hDC, op); DeleteObject(br); DeleteObject(pen);
+            SetBkMode(di->hDC, TRANSPARENT); SetTextColor(di->hDC, primary ? C_BG : C_TEXT); SelectObject(di->hDC, g_fSub);
+            DrawTextA(di->hDC, label, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            if (di->itemState & ODS_FOCUS) { InflateRect(&r, -4, -4); DrawFocusRect(di->hDC, &r); }
+            return TRUE;
+        }
+        break;
+    }
+    case WM_MEASUREITEM: {
+        MEASUREITEMSTRUCT *mi = (MEASUREITEMSTRUCT *)l;
+        if (mi->CtlID == ID_PROJECT_LIST) { mi->itemHeight = 38; return TRUE; }
+        break;
+    }
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(h, &ps);
@@ -1068,12 +1378,19 @@ static LRESULT CALLBACK gui_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_SIZE: {
         RECT r; SCROLLINFO si; int cw, total;
-        GetClientRect(h, &r); cw = (r.right - 2 * GUI_M - 2 * GUI_GAP) / 3;
+        GetClientRect(h, &r);
+        if (g_hProjects) {
+            MoveWindow(g_hProjects, 12, GUI_HDR, GUI_SIDE - 24, r.bottom - GUI_HDR - 108, TRUE);
+            MoveWindow(GetDlgItem(h, ID_PROJECT_ADD), 12, r.bottom - 88, 52, 32, TRUE);
+            MoveWindow(GetDlgItem(h, ID_PROJECT_EDIT), 68, r.bottom - 88, 52, 32, TRUE);
+            MoveWindow(GetDlgItem(h, ID_PROJECT_DELETE), 124, r.bottom - 88, 54, 32, TRUE);
+        }
+        cw = (r.right - GUI_SIDE - 2 * GUI_M - (MAX_COLS - 1) * GUI_GAP) / MAX_COLS;
         if (cw < GUI_COL_MIN) cw = GUI_COL_MIN;
         if (cw > GUI_COL_MAX) cw = GUI_COL_MAX;
-        total = 2 * GUI_M + 3 * cw + 2 * GUI_GAP;
+        total = 2 * GUI_M + MAX_COLS * cw + (MAX_COLS - 1) * GUI_GAP;
         memset(&si, 0, sizeof(si)); si.cbSize = sizeof(si); si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-        si.nMin = 0; si.nMax = total - 1; si.nPage = r.right; si.nPos = g_scrollX;
+        si.nMin = 0; si.nMax = total - 1; si.nPage = r.right - GUI_SIDE; si.nPos = g_scrollX;
         SetScrollInfo(h, SB_HORZ, &si, TRUE);
         return 0;
     }
@@ -1091,10 +1408,12 @@ static LRESULT CALLBACK gui_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         InvalidateRect(h, NULL, FALSE); return 0;
     }
     case WM_MOUSEWHEEL: {
-        WPARAM code = GET_KEYSTATE_WPARAM(w);
-        if (GET_WHEEL_DELTA_WPARAM(w) > 0) SendMessageA(h, WM_HSCROLL, SB_LINELEFT, 0);
+        POINT p; int c;
+        GetCursorPos(&p); ScreenToClient(h, &p); c = gui_col_at(p);
+        if (c >= 0) { g_scrollY[c] -= GET_WHEEL_DELTA_WPARAM(w) / 3; if (g_scrollY[c] < 0) g_scrollY[c] = 0; InvalidateRect(h, NULL, FALSE); }
+        else if (GET_WHEEL_DELTA_WPARAM(w) > 0) SendMessageA(h, WM_HSCROLL, SB_LINELEFT, 0);
         else SendMessageA(h, WM_HSCROLL, SB_LINERIGHT, 0);
-        (void)code; return 0;
+        return 0;
     }
     case WM_LBUTTONDOWN: {
         POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
@@ -1103,10 +1422,7 @@ static LRESULT CALLBACK gui_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (gui_hit(p, &ti, &cr)) {
             RECT del = gui_del_rect(cr);
             if (PtInRect(&del, p)) { /* delete button on the card */
-                JVal *a = json_new(JV_OBJ);
-                json_obj_set(a, "id", json_num(g_tasks[ti].id));
-                free(call_tool("delete_task", a));
-                json_free(a);
+                gui_delete_task(g_tasks[ti].id);
                 InvalidateRect(h, NULL, FALSE);
                 return 0;
             }
@@ -1192,7 +1508,22 @@ static LRESULT CALLBACK gui_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_COMMAND:
-        if (LOWORD(w) == MENU_EDIT && g_menuId >= 0) {
+        if (LOWORD(w) == ID_PROJECT_LIST && HIWORD(w) == LBN_SELCHANGE) {
+            int row = (int)SendMessageA(g_hProjects, LB_GETCURSEL, 0, 0);
+            if (row >= 0) {
+                g_active_project_id = (int)SendMessageA(g_hProjects, LB_GETITEMDATA, row, 0);
+                EnterCriticalSection(&g_cs); save_board(); LeaveCriticalSection(&g_cs);
+                memset(g_scrollY, 0, sizeof(g_scrollY)); InvalidateRect(h, NULL, FALSE);
+            }
+        } else if (LOWORD(w) == ID_PROJECT_ADD) gui_project_dialog(-1);
+        else if (LOWORD(w) == ID_PROJECT_EDIT) gui_project_dialog(g_active_project_id);
+        else if (LOWORD(w) == ID_PROJECT_DELETE) {
+            JVal *a = json_new(JV_OBJ); char *res;
+            json_obj_set(a, "id", json_num(g_active_project_id)); res = call_tool("delete_project", a);
+            if (res && strncmp(res, "{\"error\":", 9) == 0) MessageBoxA(h, res, "Could not delete project", MB_OK | MB_ICONINFORMATION);
+            free(res); json_free(a); gui_refresh_projects(); InvalidateRect(h, NULL, FALSE);
+        }
+        else if (LOWORD(w) == MENU_EDIT && g_menuId >= 0) {
             Task *t;
             int c = 0;
             EnterCriticalSection(&g_cs);
@@ -1202,18 +1533,18 @@ static LRESULT CALLBACK gui_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             gui_add_dialog(c, g_menuId);
         }
         else if (LOWORD(w) == MENU_DELETE && g_menuId >= 0) {
-            JVal *a = json_new(JV_OBJ);
-            json_obj_set(a, "id", json_num(g_menuId));
-            free(call_tool("delete_task", a));
-            json_free(a);
+            gui_delete_task(g_menuId);
         }
         return 0;
     case WM_TIMER:
         EnterCriticalSection(&g_cs);
-        reload_board_if_changed();
+        { int changed = reload_board_if_changed();
         LeaveCriticalSection(&g_cs);
+        if (changed) gui_refresh_projects(); }
         InvalidateRect(h, NULL, FALSE);
         return 0;
+    case WM_CTLCOLORLISTBOX:
+        SetTextColor((HDC)w, C_TEXT); SetBkColor((HDC)w, C_COL); return (LRESULT)g_brCol;
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
@@ -1238,7 +1569,16 @@ static void gui_run(void) {
     g_brCol = CreateSolidBrush(C_COL);
     g_brCard = CreateSolidBrush(C_CARD);
     g_hMain = CreateWindowExA(0, "KanbanBoard", "Kanban",
-        WS_OVERLAPPEDWINDOW | WS_HSCROLL, 60, 60, 1180, 760, NULL, NULL, wc.hInstance, NULL);
+        WS_OVERLAPPEDWINDOW | WS_HSCROLL | WS_CLIPCHILDREN, 60, 60, 1320, 760, NULL, NULL, wc.hInstance, NULL);
+    g_hProjects = CreateWindowExA(0, "LISTBOX", NULL,
+        WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
+        12, GUI_HDR, GUI_SIDE - 24, 500, g_hMain, (HMENU)ID_PROJECT_LIST, wc.hInstance, NULL);
+    SendMessageA(g_hProjects, WM_SETFONT, (WPARAM)g_fBody, TRUE);
+    CreateWindowExA(0, "BUTTON", "Add", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 12, 600, 52, 32, g_hMain, (HMENU)ID_PROJECT_ADD, wc.hInstance, NULL);
+    CreateWindowExA(0, "BUTTON", "Edit", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 68, 600, 52, 32, g_hMain, (HMENU)ID_PROJECT_EDIT, wc.hInstance, NULL);
+    CreateWindowExA(0, "BUTTON", "Delete", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 124, 600, 54, 32, g_hMain, (HMENU)ID_PROJECT_DELETE, wc.hInstance, NULL);
+    { RECT r; GetClientRect(g_hMain, &r); SendMessageA(g_hMain, WM_SIZE, SIZE_RESTORED, MAKELPARAM(r.right, r.bottom)); }
+    gui_refresh_projects();
     ShowWindow(g_hMain, SW_SHOW);
     SetTimer(g_hMain, 1, 900, NULL);
     for (;;) {
@@ -1288,6 +1628,7 @@ int main(int argc, char **argv) {
     InitializeCriticalSection(&g_conn_cs);
 
     load_board();
+    ensure_project();
 
     if (port) {
         SOCKET ls;

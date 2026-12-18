@@ -15,7 +15,11 @@ kanban.exe --gui
 kanban.exe --no-ui --file board.json
 ```
 
-The GUI supports drag and drop, per-column task creation, edit (double click or right click), and delete. The MCP server supports `list_tasks`, `get_board`, `create_task`, `move_task`, `update_task`, and `delete_task`.
+The GUI supports a project list with add, edit, and delete actions. Selecting a project shows its task board; projects with tasks cannot be deleted. Existing board files are migrated into a default project on load. The JSON file stores `projects`, `active_project_id`, and tasks with `projectId` ownership.
+
+The GUI also supports drag and drop, horizontal board scrolling, per-column card scrolling with the mouse wheel, per-column task creation, edit (double click or right click), and delete. Columns are `backlog`, `in_progress`, `blocked`, and `done`. Tasks expose `blockedReason`, `createdAt`, `startedAt`, `blockedAt`, and `doneAt`; moving a task sets the relevant lifecycle date, and done tasks are ordered by completion date descending.
+
+MCP tools include `list_projects`, `create_project`, `update_project`, `delete_project`, and `set_active_project`. `list_tasks` returns tasks with their project IDs and accepts an optional `projectId` filter. `get_board` returns one project's columns (defaults to the active project); task creation defaults to that project and accepts an explicit `projectId`. Task updates can move tasks between projects.
 
 MCP config example:
 
