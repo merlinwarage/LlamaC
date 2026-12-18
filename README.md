@@ -55,6 +55,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 - Keep typing while the model works: your message joins the task at its next step.
 - Attach images, audio, text files, PDF, Word and Excel documents by drag and drop, by pasting, or with the **+** button.
 - Code blocks are syntax-highlighted and have **Copy** and **Download** buttons.
+- When an answer compares numbers, shows a trend or splits a whole into parts, the model can draw a **bar, line or pie chart** right in the reply, in light or dark to match the theme. Under each chart, **Copy data** and **Save image** (PNG). You can also ask for one: "show this as a chart". Turn it off in Settings (Display, **Charts in replies**).
 - Search your chats, and import or export them in the llama.cpp WebUI format (cog menu at the top right).
 - Optionally shade the words the model was unsure about, and continue from one of its alternatives.
 

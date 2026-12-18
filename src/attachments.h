@@ -111,23 +111,10 @@ static void pend_add(int kind, const char *name, const char *data, const char *m
 /* HBITMAP -> PNG (WIC) -> "data:image/png;base64,..."; NULL on failure. Used by paste and the screenshot tool. */
 static char *hbm_png(HBITMAP hb)
 {
-    IWICImagingFactory *fac = NULL;
-    IWICBitmap *bmp = NULL;
-    IWICBitmapEncoder *enc = NULL;
-    IWICBitmapFrameEncode *frm = NULL;
-    IPropertyBag2 *props = NULL;
-    IStream *st = NULL;
+    IStream *st;
     char *out = NULL;
     HRESULT hc = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    if (hb && SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&fac)) &&
-        SUCCEEDED(IWICImagingFactory_CreateBitmapFromHBITMAP(fac, hb, NULL, WICBitmapIgnoreAlpha, &bmp)) &&
-        SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &st)) &&
-        SUCCEEDED(IWICImagingFactory_CreateEncoder(fac, &GUID_ContainerFormatPng, NULL, &enc)) &&
-        SUCCEEDED(IWICBitmapEncoder_Initialize(enc, st, WICBitmapEncoderNoCache)) &&
-        SUCCEEDED(IWICBitmapEncoder_CreateNewFrame(enc, &frm, &props)) &&
-        SUCCEEDED(IWICBitmapFrameEncode_Initialize(frm, props)) &&
-        SUCCEEDED(IWICBitmapFrameEncode_WriteSource(frm, (IWICBitmapSource *)bmp, NULL)) &&
-        SUCCEEDED(IWICBitmapFrameEncode_Commit(frm)) && SUCCEEDED(IWICBitmapEncoder_Commit(enc)))
+    if ((st = hbm_png_stream(hb)) != NULL)
     {
         HGLOBAL g;
         STATSTG ss;
@@ -145,19 +132,8 @@ static char *hbm_png(HBITMAP hb)
                 GlobalUnlock(g);
             }
         }
-    }
-    if (props)
-        IPropertyBag2_Release(props);
-    if (frm)
-        IWICBitmapFrameEncode_Release(frm);
-    if (enc)
-        IWICBitmapEncoder_Release(enc);
-    if (st)
         IStream_Release(st);
-    if (bmp)
-        IWICBitmap_Release(bmp);
-    if (fac)
-        IWICImagingFactory_Release(fac);
+    }
     if (SUCCEEDED(hc))
         CoUninitialize();
     return out;

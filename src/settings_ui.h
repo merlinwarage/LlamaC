@@ -366,6 +366,8 @@ static const SItem SLAY[] = {
     {"thoughts", "Reasoning blocks", "Show thinking and tool results as collapsible blocks.",
      "Show the model's reasoning as a collapsible Thinking block above the answer, and tool results as collapsible blocks (click to open). Off hides both; the tool calls stay visible."},
     {"stats", "Generation stats", "Tokens, speed and context use in the status bar.", "Status bar shows prompt / generated tokens, speed and context use while generating."},
+    {"charts", "Charts in replies", "The model may answer with bar, line and pie charts when numbers call for one.",
+     "Tells the model (a short section in the system prompt) that it can add a bar, line or pie chart when its answer compares numbers, shows a trend or splits a whole. LlamaC draws the chart in the reply; Copy data and Save image are under it. Off: the section is not sent; charts the model writes anyway are still drawn."},
     {"fade", "Fade-in", "Streamed text fades in instead of appearing at once.", "Streamed text fades in instead of appearing at once."},
     {"smooth", "Smooth follow", "The view glides down while a reply streams.", "While a reply streams, the view glides down as lines are added instead of jumping a line at a time."},
     {"smartpaste", "Long paste as attachment", "More than 2000 characters become pasted-text.txt.",

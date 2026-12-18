@@ -869,6 +869,12 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
             sb_puts(&sy, "\n\n");
         sb_puts(&sy, g_loop_txt);
     }
+    if (g->charts)
+    {
+        if (sy.n)
+            sb_puts(&sy, "\n\n");
+        sb_puts(&sy, SYS_CHARTS);
+    }
     if (md)
     {
         if (sy.n)

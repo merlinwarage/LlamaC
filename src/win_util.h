@@ -108,5 +108,41 @@ static char *b64(const unsigned char *d, size_t len)
     s[n] = 0;
     return s;
 }
+/* HBITMAP -> PNG (WIC) in a new memory stream, NULL on failure. COM must be initialised on the calling thread.
+   Used by the paste / screenshot data URLs (attachments.h) and the chart pictures (chartview.h). */
+static IStream *hbm_png_stream(HBITMAP hb)
+{
+    IWICImagingFactory *fac = NULL;
+    IWICBitmap *bmp = NULL;
+    IWICBitmapEncoder *enc = NULL;
+    IWICBitmapFrameEncode *frm = NULL;
+    IPropertyBag2 *props = NULL;
+    IStream *st = NULL;
+    int ok = hb && SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&fac)) &&
+             SUCCEEDED(IWICImagingFactory_CreateBitmapFromHBITMAP(fac, hb, NULL, WICBitmapIgnoreAlpha, &bmp)) &&
+             SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &st)) &&
+             SUCCEEDED(IWICImagingFactory_CreateEncoder(fac, &GUID_ContainerFormatPng, NULL, &enc)) &&
+             SUCCEEDED(IWICBitmapEncoder_Initialize(enc, st, WICBitmapEncoderNoCache)) &&
+             SUCCEEDED(IWICBitmapEncoder_CreateNewFrame(enc, &frm, &props)) &&
+             SUCCEEDED(IWICBitmapFrameEncode_Initialize(frm, props)) &&
+             SUCCEEDED(IWICBitmapFrameEncode_WriteSource(frm, (IWICBitmapSource *)bmp, NULL)) &&
+             SUCCEEDED(IWICBitmapFrameEncode_Commit(frm)) && SUCCEEDED(IWICBitmapEncoder_Commit(enc));
+    if (props)
+        IPropertyBag2_Release(props);
+    if (frm)
+        IWICBitmapFrameEncode_Release(frm);
+    if (enc)
+        IWICBitmapEncoder_Release(enc);
+    if (bmp)
+        IWICBitmap_Release(bmp);
+    if (fac)
+        IWICImagingFactory_Release(fac);
+    if (!ok && st)
+    {
+        IStream_Release(st);
+        st = NULL;
+    }
+    return st;
+}
 
 #endif /* LLAMAC_WIN_UTIL_H */

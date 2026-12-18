@@ -543,6 +543,7 @@ static void md_render(const char *s, COLORREF col)
             }
             lang[m] = 0;
             const char *body = *e ? e + 1 : e, *x = body, *bend = NULL;
+            int closed;
             while (*x)
             {
                 const char *xe = strchr(x, '\n');
@@ -556,6 +557,7 @@ static void md_render(const char *s, COLORREF col)
                 }
                 x = *xe ? xe + 1 : xe;
             }
+            closed = bend != NULL;
             if (!bend)
             {
                 bend = x;
@@ -566,7 +568,10 @@ static void md_render(const char *s, COLORREF col)
                 bl--;
             if (bl && body[bl - 1] == '\r')
                 bl--;
-            code_block(lang, body, bl);
+            if (closed && !strcmp(lang, "chart")) /* an unclosed one is still being written: shown as code */
+                chart_block(body, bl);
+            else
+                code_block(lang, body, bl);
         }
         else if (l == 0)
             re_nl();

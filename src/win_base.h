@@ -43,6 +43,8 @@
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "uxtheme.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "oleaut32.lib") /* SysAllocString (chartview.h InsertImage) */
+#pragma comment(lib, "msimg32.lib")  /* GradientFill (chartview.h) */
 #pragma comment(linker, "/SUBSYSTEM:WINDOWS")
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 /* /MANIFESTUAC is not allowed in a #pragma (LNK4229) - build.bat passes it, with /MANIFEST:EMBED */

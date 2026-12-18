@@ -47,6 +47,15 @@ The complete description of how LlamaC works: every setting, the exact behaviour
 ### Rendering and attachments
 
 - **Rich rendering** in a native RichEdit control: Markdown (headings, lists, quotes, tables, inline code), syntax-highlighted code blocks with **Copy** and **Download** buttons in a bar at the bottom of the block (no scrolling back up after a long one). Long code lines wrap inside the block.
+- **Charts.** A ` ```chart ` block in a reply is drawn as a bar, line or pie chart (in the theme's colours; a theme switch redraws it). The setting **Charts in replies** (on by default) adds a short section to the system prompt that describes the format, so the model uses it when numbers call for one; off, the section is not sent, but charts the model writes anyway are still drawn. Under the chart: **Copy data** (the JSON) and **Save image** (a PNG at twice the size). JSON the chart cannot use stays a code block with the reason under it (`Chart not drawn: 2 labels but 3 values`). A block that is still being written stays code until its closing fence arrives. The format:
+
+  ```chart
+  {"type": "bar", "title": "Sales by quarter", "subtitle": "optional", "labels": ["Q1", "Q2", "Q3"],
+   "series": [{"name": "2025", "values": [12, 15, 9]}, {"name": "2026", "values": [14, 18, 11]}],
+   "unit": "%", "stacked": false, "x_label": "optional", "y_label": "optional"}
+  ```
+
+  `type` is `bar` (also `column`, `stacked_bar`), `line` (also `area`) or `pie` (also `donut`); without it, `bar`. Each series has one value per label (`null` is a gap in a line), at most 8 series (one palette colour each, never repeated) and 500 labels; a pie takes one series of values that are not negative, and more than 8 slices fold into "Other". A short `unit` (4 bytes at most, e.g. `%`, `EUR`, `h`) follows the values; a longer one becomes the axis title. Also accepted, because models write them: one top-level `values` array, `[{"label": "A", "value": 30}, ...]`, and the Chart.js shape (`data.labels`, `data.datasets[].label / data`, `options.plugins.title.text`). Numbers written as strings (`"12.5"`) count.
 - **Clickable links.** `[text](url)` links and bare `http(s)://` URLs open in your default browser. Only `http`, `https` and `mailto` links are opened.
 - **Attachments.** Images, audio (`.mp3`, `.wav`), text files and **PDF / DOCX / XLSX** (attached as their text), via the button, drag and drop onto the window, the input box or the chat view, a long paste that becomes an attachment, or **Ctrl+V of a screenshot or of files copied in Explorer**. While attachments are waiting, the **+** button lists them, so you can remove one or all before sending.
 - **Documents.** PDF, DOCX and XLSX are read as text, by the file tools and as attachments, with no other software installed.
@@ -546,6 +555,7 @@ src/
   richtext.h        RichEdit output primitives, scroll keeping, smooth follow (glide)
   highlight.h       syntax highlighter
   codeblocks.h      code blocks, Copy/Download links (footer bar)
+  chartview.h       ```chart blocks drawn as pictures (GDI, WIC PNG, ITextRange2::InsertImage), Copy data / Save image
   markdown.h        Markdown renderer
   toolview.h        tool call lines (label, live status animation) and the diff card of file changes
   render.h          thinking and tool-result blocks, streaming (word reveal, fade), render_all
@@ -579,6 +589,7 @@ src/
   compact.h         chat compression (tool-result stubs, streaming summary)
   loop.h            LlamaC Loop, portable: handoff note, plan / files / commands from the tool log
   update_core.h     app update, portable: version compare, release JSON, SHA-256, zip checks
+  chart_core.h      charts, portable: ```chart JSON -> layout (ticks, labels, bars, lines, donut) as drawing ops
   loop_ui.h         LlamaC Loop: handoff trigger, new session, plan nudges
   ctxview.h         "What is in the context" window
   checkpoint.h      file checkpoints for rewinding a chat
@@ -591,13 +602,14 @@ tests/
   kb_tests.c        knowledge folder: folding, chunking, search, follow-ups (optional timing run over files)
   loop_tests.c      LlamaC Loop: what is carried over, plan, note round trip, copied ranges, chat file fields
   update_tests.c    app update: versions, release JSON, SHA-256, CRC-32, zip and program checks
+  chart_tests.c     charts: spec shapes and errors, ticks, number labels, layout inside the picture
   toolcall_tests.c  tool calls: JSON error position, argument repair, name suggestions, calls in text, repeated calls,
                     MCP servers on demand (which ones, tool query, arguments checked against the schema)
   eval/             fixed tasks run through the real app (run_eval.py, see "Measuring changes")
   make_doc_fixtures.py  writes the test documents (Python standard library only)
 ```
 
-The portable modules (`util`, `json`, `config`, `chat_tree`, `regex`, `textops`, `inflate`, `docs`, `kb`, `tools_core`, `request`, `chat_io`, `loop`, `update_core`) use no Windows APIs. The tests build with `cl /nologo /W3 /utf-8 tests\textops_tests.c` (likewise `request_tests.c`, `docs_tests.c`, `skills_tests.c`, `kb_tests.c`, `loop_tests.c`, `update_tests.c` and `toolcall_tests.c`) and need no Windows UI. `kb_tests.exe file...` also times a search over the given files. `docs_tests` needs `python tests\make_doc_fixtures.py <folder>` first. It also checks `<folder>\browser.pdf` if present, a page printed with `msedge --headless --print-to-pdf`.
+The portable modules (`util`, `json`, `config`, `chat_tree`, `regex`, `textops`, `inflate`, `docs`, `kb`, `tools_core`, `request`, `chat_io`, `loop`, `update_core`, `chart_core`) use no Windows APIs. The tests build with `cl /nologo /W3 /utf-8 tests\textops_tests.c` (likewise `request_tests.c`, `docs_tests.c`, `skills_tests.c`, `kb_tests.c`, `loop_tests.c`, `update_tests.c`, `chart_tests.c` and `toolcall_tests.c`) and need no Windows UI. `kb_tests.exe file...` also times a search over the given files. `docs_tests` needs `python tests\make_doc_fixtures.py <folder>` first. It also checks `<folder>\browser.pdf` if present, a page printed with `msedge --headless --print-to-pdf`.
 
 For developers: building with `/DLLAMAC_TOOLTEST` adds `llamac.exe --tool <name> <args.json> <out.txt>`. It runs one built-in tool with the saved settings, without approval dialogs, and writes the result to a file. Release builds do not contain it.
 

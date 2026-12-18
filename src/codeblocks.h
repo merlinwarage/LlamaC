@@ -80,6 +80,7 @@ typedef struct
 } LinkR;
 static void act_branch_token(int node, int tok, const char *alt); /* actions.h */
 static void loop_open_chat(const char *id);                        /* loop_ui.h */
+static void chart_save(int b);                                     /* chartview.h: Save image of a chart */
 static LinkR *links;
 static int nlinks, caplinks;
 typedef struct
@@ -398,7 +399,7 @@ static void blk_copy(int b)
         EmptyClipboard();
         SetClipboardData(CF_UNICODETEXT, g);
         CloseClipboard();
-        set_status("Code copied to clipboard");
+        set_status(strcmp(blks[b].lang, "chart") ? "Code copied to clipboard" : "Chart data copied to clipboard");
     }
     else if (g)
         GlobalFree(g);
@@ -409,6 +410,11 @@ static void blk_save(int b)
 {
     if (b < 0 || b >= nblk)
         return;
+    if (!strcmp(blks[b].lang, "chart"))
+    {
+        chart_save(b);
+        return;
+    }
     wchar_t f[MAX_PATH];
     const char *ext = ext_for(blks[b].lang);
     if (!strcmp(ext, "Dockerfile"))

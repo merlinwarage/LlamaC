@@ -54,6 +54,15 @@ static const char *SUMMARY_IN_CHAT =
 /* after a user message sent with another root folder than the previous one, when the chat already has tool results
    (request.h build_messages, Node.root): the new root, then the old one. Before the reminder. */
 #define ROOT_CHANGED_FMT "\n\n<note>The root folder of your file tools is now %s (it was %s). Files read or listed earlier in this chat may come from the old folder: read them again before you rely on them.</note>"
+/* charts (setting charts): the chat draws a ```chart block (chart_core.h parses it, leniently) */
+#define SYS_CHARTS "# Charts\nThe chat draws a ```chart code block as a chart. When your answer has numbers that compare a few categories, " \
+                   "change over time or split a whole into parts, add one after the text that explains them:\n" \
+                   "```chart\n{\"type\": \"bar\", \"title\": \"Sales by quarter\", \"labels\": [\"Q1\", \"Q2\", \"Q3\"], " \
+                   "\"series\": [{\"name\": \"2025\", \"values\": [12, 15, 9]}, {\"name\": \"2026\", \"values\": [14, 18, 11]}]}\n```\n" \
+                   "- type: bar, line (over time) or pie (parts of a whole, one series). One value per label in each series, at most 8 " \
+                   "series. Optional: \"unit\" (\"%\", \"EUR\"), \"stacked\": true.\n" \
+                   "- Only numbers from the conversation, tools or files, never made up. No chart for one or two numbers."
+
 /* working rules (setting workrules), after the root folder note; each line only when its tools are in the set */
 #define WORK_HEAD "\n\n# How to work\n- Understand before you act: read the files, or the parts that matter, before you change or explain them"
 /* ends WORK_HEAD with grep / glob / find_symbol (else ".\n") */

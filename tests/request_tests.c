@@ -116,6 +116,27 @@ static void t_plain(Cfg *g)
     free(b);
     conv_free(c);
 }
+/* the charts section (setting charts) is in the system message only while on, after the system prompt */
+static void t_charts(Cfg *g)
+{
+    Conv *c = agent_chat(1, 100);
+    char *b, *sys, *ch;
+    strcpy(g->sys, "SYSPROMPT");
+    g_req_lim = 0;
+    g->charts = 1;
+    b = build_request(c, g);
+    sys = strstr(b, "SYSPROMPT");
+    ch = strstr(b, "# Charts\\nThe chat draws a ```chart code block");
+    CHECK(valid_json(b) && sys && ch && sys < ch);
+    CHECK(strstr(b, "{\\\"type\\\": \\\"bar\\\"") != NULL); /* the example, escaped once in the JSON string */
+    free(b);
+    g->charts = 0;
+    b = build_request(c, g);
+    CHECK(strstr(b, "# Charts") == NULL);
+    free(b);
+    g->sys[0] = 0;
+    conv_free(c);
+}
 /* AGENTS.md text joins the one system message, after the system prompt */
 static void t_agents(Cfg *g)
 {
@@ -1511,6 +1532,8 @@ int main(int argc, char **argv)
     Cfg g;
     cfg_defaults(&g);
     g_out = argc > 1 ? argv[1] : NULL;
+    t_charts(&g);
+    g.charts = 0; /* the other tests measure request sizes without it */
     t_plain(&g);
     t_elided(&g);
     t_agents(&g);
