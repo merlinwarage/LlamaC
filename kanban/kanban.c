@@ -4,7 +4,7 @@
  *  - Acts as an MCP server over newline-delimited JSON-RPC on stdio.
  *  - Console and Win32 UIs support local task management.
  *
- * Build: cl /std:c11 /W3 /D_CRT_SECURE_NO_WARNINGS json.c kanban.c /Fe:kanban.exe gdi32.lib user32.lib
+ * Build: cl /std:c11 /W3 /D_CRT_SECURE_NO_WARNINGS json.c kanban.c /Fe:kanban.exe gdi32.lib user32.lib /link /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup
  */
 #define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN

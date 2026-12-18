@@ -5,7 +5,7 @@ A native Win32 Kanban board with an MCP server over newline-delimited JSON-RPC o
 ## Build
 
 ```bat
-cl /nologo /std:c11 /W3 json.c kanban.c /Fe:kanban.exe ws2_32.lib gdi32.lib user32.lib
+cl /nologo /std:c11 /W3 json.c kanban.c /Fe:kanban.exe ws2_32.lib gdi32.lib user32.lib /link /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup
 ```
 
 ## Run
