@@ -18,6 +18,33 @@ static int re_special(const wchar_t *w, int i)
            (c >= 0x2E80 && c <= 0xD7FF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE00 && c <= 0xFE0F) ||
            c == 0x200D || c == 0x20E3;
 }
+/* 1 if the code font has a glyph for every char of w[0..n). Such a run is inserted with RichEdit's font binding
+   (IMF_AUTOFONT) off: with it on, RichEdit put box-drawing bars into Segoe UI Symbol, arrows into Cambria Math and
+   the spaces after them into Segoe UI / Calibri, so table and code padding came out narrower and the columns
+   shifted (measured 2026-12-18 with a standalone RichEdit test). Runs with a char the font lacks keep the binding,
+   so they still get a fallback font. */
+static int re_mono_has(const wchar_t *w, int n)
+{
+    static HDC dc;
+    if (!dc)
+    {
+        dc = CreateCompatibleDC(NULL);
+        if (!dc)
+            return 0;
+        SelectObject(dc, CreateFontW(-16, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, FIXED_PITCH, MONO));
+    }
+    WORD g[256];
+    for (int a = 0; a < n; a += 256)
+    {
+        int m = n - a < 256 ? n - a : 256;
+        if (GetGlyphIndicesW(dc, w + a, m, g, GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR)
+            return 0;
+        for (int i = 0; i < m; i++)
+            if (g[i] == 0xFFFF && w[a + i] != L'\r')
+                return 0;
+    }
+    return 1;
+}
 /* Freezes / thaws the chat's display through its text object model (ITextDocument::Freeze; counted, so calls must
    pair). WM_SETREDRAW FALSE alone still lets the RichEdit do display work for every insert: measured 2026-12-13 with a
    standalone benchmark, 0.17 ms per select + format + insert unfrozen vs 0.008 ms frozen (20000 inserts, layout at
@@ -85,6 +112,7 @@ static void re_add(const char *s, size_t len, COLORREF col, DWORD eff, const wch
     else
         cf.crBackColor = re_bg;
     wcsncpy(cf.szFaceName, face, LF_FACESIZE - 1);
+    int mono = face == MONO || !wcscmp(face, MONO);
     SendMessageW(hChat, EM_SETSEL, (WPARAM)re_at, (LPARAM)re_at); /* -1, -1 = the end */
     if (re_track)
     {
@@ -102,7 +130,18 @@ static void re_add(const char *s, size_t len, COLORREF col, DWORD eff, const wch
         if (a > 0 && re_at < 0) /* after EM_REPLACESEL the caret is already behind the inserted text */
             SendMessageW(hChat, EM_SETSEL, (WPARAM)-1, (LPARAM)-1);
         SendMessageW(hChat, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+        LRESULT lo = 0;
+        int nobind = mono && !sp && re_mono_has(w + a, b - a);
+        if (nobind)
+        {
+            lo = SendMessageW(hChat, EM_GETLANGOPTIONS, 0, 0);
+            nobind = (lo & IMF_AUTOFONT) != 0;
+            if (nobind)
+                SendMessageW(hChat, EM_SETLANGOPTIONS, 0, lo & ~IMF_AUTOFONT);
+        }
         SendMessageW(hChat, EM_REPLACESEL, FALSE, (LPARAM)(w + a));
+        if (nobind)
+            SendMessageW(hChat, EM_SETLANGOPTIONS, 0, lo);
         w[b] = keep;
         a = b;
     }
