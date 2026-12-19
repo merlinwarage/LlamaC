@@ -291,7 +291,7 @@ static void select_conv(Conv *c)
     if (c && conv_in_loop(c) && c->loop_next[0] && conv_find_id(c->loop_next))
         lexp_set(conv_gid(c), 1); /* an earlier session (a link, a deletion): show where it is */
     refresh_list();
-    render_all();
+    render_switch(); /* render.h: at once, or behind the loading overlay */
 }
 /* the speed / token line and the gauge described the previous chat: clear them (not while a reply streams) */
 static void stats_reset(void)

@@ -492,7 +492,7 @@ static int tanim_tick(int frame)
     ScrollKeep k;
     int any = 0, edit = 0;
     LONG len;
-    if (!g_nta || cur != g_rd_conv)
+    if (!g_nta || cur != g_rd_conv || g_rs_on)
         return 0;
     for (int i = 0; i < g_nta; i++)
         if (!g_ta[i].fin)

@@ -292,6 +292,7 @@ static int at_bottom(void)
         return 1; /* everything fits */
     return si.nPos + (int)si.nPage >= si.nMax - 8;
 }
+static int g_rs_on; /* render.h: a chat is being rendered in slices (render_switch): the timers leave the chat alone */
 static void keep_begin(ScrollKeep *k)
 {
     k->follow = g_follow;

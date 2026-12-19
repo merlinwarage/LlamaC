@@ -1,4 +1,4 @@
-/* render.h - Thinking blocks, streaming flush, render_all */
+/* render.h - Thinking blocks, streaming flush, render_all, render_switch (a chat switch in slices) */
 #ifndef LLAMAC_RENDER_H
 #define LLAMAC_RENDER_H
 
@@ -183,6 +183,8 @@ static int fade_tick(void)
     ScrollKeep k;
     if (!g_nfade)
         return 0;
+    if (g_rs_on)
+        return 1; /* the chat is being rebuilt: no edits in between (render_switch) */
     keep_begin(&k);
     for (int i = 0; i < g_nfade; i++)
     {
@@ -902,11 +904,22 @@ static void render_node(const int *p, int i, int n, int base)
 }
 static void plan_refresh(void);     /* planview.h: the plan card follows the chat */
 static void prompt_sync(int force); /* presets.h: G follows the shown chat's prompt */
-static void render_all(void)
+/* One rebuild of the shown chat, in three parts: rd_begin (what can stay, clear the rest), rd_node (one node of the
+   path), rd_end (offsets kept for the next rebuild, scroll, repaint). render_all runs them at once; render_switch
+   (another chat was chosen) runs the nodes in slices between messages, behind the loading overlay. */
+typedef struct
 {
-    int *p = NULL, n = 0, start = 0, base = 0, frozen;
-    int key = (G.dark ? 1 : 0) | (G.thoughts ? 2 : 0) | (g_cp_on ? 4 : 0) | (g_colw << 3);
+    int *p, n, start, base, key, frozen, i;
+    Conv *conv;
     ScrollKeep k;
+    size_t wsum, wdone; /* progress: weight (bytes) of the nodes to render, and of those done */
+} RdJob;
+static int rd_key(void) { return (G.dark ? 1 : 0) | (G.thoughts ? 2 : 0) | (g_cp_on ? 4 : 0) | (g_colw << 3); }
+static void rd_begin(RdJob *j)
+{
+    int *p = NULL, n = 0, start = 0, base = 0;
+    memset(j, 0, sizeof *j);
+    j->key = rd_key();
     prompt_sync(0); /* every way of showing another chat ends here */
     g_pend.n = 0;
     if (g_pend.p)
@@ -922,7 +935,7 @@ static void render_all(void)
                 base = i;
                 break;
             }
-    if (cur && cur == g_rd_conv && key == g_rd_key && base == g_rd_base && n > 0 && g_rdn > 0)
+    if (cur && cur == g_rd_conv && j->key == g_rd_key && base == g_rd_base && n > 0 && g_rdn > 0)
     {
         int d = 0;
         while (d < n && d < g_rdn && g_rd[d].id == p[d])
@@ -937,9 +950,9 @@ static void render_all(void)
         if (start < base)
             start = 0; /* a change before the shown exchange: rebuild */
     }
-    keep_begin(&k);
+    keep_begin(&j->k);
     SendMessageW(hChat, WM_SETREDRAW, FALSE, 0);
-    frozen = re_freeze(); /* richtext.h: ~20x cheaper inserts; thawed before the scroll position is set */
+    j->frozen = re_freeze(); /* richtext.h: ~20x cheaper inserts; thawed before the scroll position is set */
     if (start == 0)
     {
         SetWindowTextW(hChat, L"");
@@ -981,40 +994,296 @@ static void render_all(void)
         g_rdcap = n + 16;
         g_rd = (RdNode *)realloc(g_rd, (size_t)g_rdcap * sizeof(RdNode));
     }
-    for (int i = start; i < n; i++)
-    {
-        if (frozen && g_gen_live && busy && cur == genConv && p[i] == genNode)
-        { /* the streaming message (the last): its live thinking box asks for wrapped line numbers (lt_fit) */
-            re_thaw(frozen);
-            frozen = 0;
-        }
-        g_rd[i].id = p[i];
-        g_rd[i].off = re_len();
-        g_rd[i].nb = nblk;
-        g_rd[i].nl = nlinks;
-        g_rd[i].nt = nthink;
-        if (i >= base) /* the nodes before base keep offset 0: nothing of them is shown */
-            render_node(p, i, n, base);
-        g_rdn = i + 1;
+    j->p = p;
+    j->n = n;
+    j->start = start;
+    j->base = base;
+    j->i = start;
+    j->conv = cur;
+}
+static void rd_node(RdJob *j)
+{
+    int i = j->i, *p = j->p;
+    if (j->frozen && g_gen_live && busy && cur == genConv && p[i] == genNode)
+    { /* the streaming message (the last): its live thinking box asks for wrapped line numbers (lt_fit) */
+        re_thaw(j->frozen);
+        j->frozen = 0;
     }
-    g_rd_conv = cur;
-    g_rd_key = key;
-    g_rd_base = base;
-    free(p);
-    re_thaw(frozen);
+    g_rd[i].id = p[i];
+    g_rd[i].off = re_len();
+    g_rd[i].nb = nblk;
+    g_rd[i].nl = nlinks;
+    g_rd[i].nt = nthink;
+    if (i >= j->base) /* the nodes before base keep offset 0: nothing of them is shown */
+        render_node(p, i, j->n, j->base);
+    g_rdn = i + 1;
+    j->i = i + 1;
+}
+static void rd_end(RdJob *j)
+{
+    g_rd_conv = j->conv;
+    g_rd_key = j->key;
+    g_rd_base = j->base;
+    free(j->p);
+    j->p = NULL;
+    re_thaw(j->frozen);
     SendMessageW(hChat, WM_SETREDRAW, TRUE, 0);
-    if (start == 0)
+    if (j->start == 0)
     { /* another chat, or a full rebuild: start at the bottom, following */
         g_follow = 1;
-        k.follow = 1;
-        k.jump = 1;
-        k.sel.cpMin = k.sel.cpMax = 0;
+        j->k.follow = 1;
+        j->k.jump = 1;
+        j->k.sel.cpMin = j->k.sel.cpMax = 0;
     }
-    k.frozen = 0; /* redraw is already back on, the repaint follows */
-    keep_end(&k); /* the same chat: bottom while following, else the view stays where the user scrolled */
+    j->k.frozen = 0; /* redraw is already back on, the repaint follows */
+    keep_end(&j->k); /* the same chat: bottom while following, else the view stays where the user scrolled */
     InvalidateRect(hChat, NULL, TRUE);
     InvalidateRect(hMain, &rcHead, FALSE);
     plan_refresh();
+}
+
+/* ---------- chat switch in slices ----------
+   A long chat takes a while to build (RichEdit inserts, markdown, code highlighting). Choosing it in the list
+   shows it at once when the first RS_FIRST_MS are enough; otherwise the chat area gets an overlay (blank, with
+   "Loading chat" and a progress bar once RS_SHOW_MS have passed) and main timer RS_TIMER builds the rest in slices
+   that end as soon as a key or mouse button waits. Any other rebuild (render_all) first finishes the pending one,
+   or drops it when the chat or the look changed meanwhile; so does every WM_COMMAND (main_window.h). */
+#define RS_TIMER 8
+#define RS_FIRST_MS 30.0
+#define RS_SLICE_MS 60.0
+#define RS_SHOW_MS 150.0
+static RdJob g_rj;
+static double g_rs_t0;
+static double g_rs_rate = 0.001; /* ms per byte of rd_weight: about 1 ms per KB measured, then learned */
+static HWND hLoad; /* the overlay over the chat while it loads */
+/* about what building a node costs, in bytes of plain text (progress, slice planning) */
+static size_t rd_weight(const Conv *c, int id)
+{
+    const Node *m = &c->n[id];
+    size_t w = 200, L;
+    if (c != cur || !rd_shown(id))
+        return 50;
+    if (m->diff && *m->diff)
+        w += 4 * strlen(m->diff) + 4000; /* a diff card: highlighted rows */
+    if (m->role == ROLE_TOOL && !G.thoughts)
+        return w;
+    if (G.thoughts && m->reasoning)
+        w += strlen(m->reasoning) / 4; /* folded */
+    L = m->content ? strlen(m->content) : 0;
+    w += m->role == ROLE_TOOL && L > 4000 ? 4000 : L; /* a tool result shows its first 4000 bytes */
+    if (m->tcalls)
+        w += strlen(m->tcalls);
+    return w;
+}
+static void rs_place(void)
+{ /* over the chat, above it in z-order */
+    RECT r;
+    if (!hLoad || !(GetWindowLongW(hLoad, GWL_STYLE) & WS_VISIBLE)) /* its own flag: the main window may be hidden */
+        return;
+    GetWindowRect(hChat, &r);
+    MapWindowPoints(NULL, GetParent(hChat), (POINT *)&r, 2);
+    SetWindowPos(hLoad, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+}
+static void rs_hide(void)
+{
+    KillTimer(hMain, RS_TIMER);
+    if (hLoad && IsWindowVisible(hLoad))
+        ShowWindow(hLoad, SW_HIDE);
+}
+/* drops a pending switch half done: the next rebuild starts from scratch */
+static void rs_abort(void)
+{
+    if (!g_rs_on)
+        return;
+    g_rs_on = 0;
+    free(g_rj.p);
+    g_rj.p = NULL;
+    re_thaw(g_rj.frozen);
+    SendMessageW(hChat, WM_SETREDRAW, TRUE, 0);
+    g_rdn = 0;
+    g_rd_conv = NULL;
+    rs_hide();
+    InvalidateRect(hChat, NULL, TRUE);
+}
+/* builds nodes for up to ms (with yield: also stops once input waits); 1 while more remains, 0 = done and shown */
+static int rs_run(double ms, int yield)
+{
+    double t0 = qpc_ms(), el = 0;
+    size_t wslice = 0; /* bytes built in this slice: their time predicts the next node's */
+    while (g_rj.i < g_rj.n)
+    {
+        size_t w = rd_weight(g_rj.conv, g_rj.p[g_rj.i]);
+        double est = (wslice ? el / (double)wslice : g_rs_rate) * (double)w;
+        if ((wslice || !yield) && el + est > ms)
+            break; /* a big node would overrun the slice: it starts the next one (the first, before any, goes behind
+                      the overlay; a timer slice always builds at least one node) */
+        rd_node(&g_rj);
+        g_rj.wdone += w;
+        wslice += w;
+        el = qpc_ms() - t0;
+        if (el >= ms || (yield && el >= 4.0 && HIWORD(GetQueueStatus(QS_KEY | QS_MOUSEBUTTON))))
+            break;
+    }
+    if (wslice > 20000)
+        g_rs_rate = (g_rs_rate + el / (double)wslice) / 2; /* this machine's speed, for the next first slice */
+    if (g_rj.i < g_rj.n)
+        return 1;
+    g_rs_on = 0;
+    rd_end(&g_rj); /* the chat is painted again before the overlay goes: no flash of an empty area */
+    rs_hide();
+    return 0;
+}
+/* finishes a pending switch now */
+static void rs_settle(void)
+{
+    if (g_rs_on && g_rj.conv != cur)
+        rs_abort();
+    else if (g_rs_on)
+        rs_run(1e12, 0);
+}
+static void rs_tick(void)
+{
+    if (!g_rs_on || g_rj.conv != cur)
+    { /* cur changed without a rebuild (cannot happen: every switch goes through render_all / render_switch) */
+        rs_abort();
+        KillTimer(hMain, RS_TIMER);
+        return;
+    }
+    if (rs_run(RS_SLICE_MS, 1) && hLoad)
+        InvalidateRect(hLoad, NULL, FALSE);
+}
+static LRESULT CALLBACK LoadProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m)
+    {
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorW(NULL, IDC_APPSTARTING));
+        return TRUE;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps), md;
+        RECT rc;
+        HBITMAP bm, ob;
+        HBRUSH br;
+        int W, H;
+        GetClientRect(h, &rc);
+        W = rc.right;
+        H = rc.bottom;
+        if (W > 0 && H > 0)
+        {
+            md = CreateCompatibleDC(dc);
+            bm = CreateCompatibleBitmap(dc, W, H);
+            ob = (HBITMAP)SelectObject(md, bm);
+            br = CreateSolidBrush(cBg);
+            FillRect(md, &rc, br);
+            DeleteObject(br);
+            if (g_rs_on && qpc_ms() - g_rs_t0 >= RS_SHOW_MS && g_rj.wsum)
+            { /* "Loading chat" over a thin bar, a little above the middle */
+                int bw = W - 80 < 280 ? W - 80 : 280, bh = 4, x, y = H * 2 / 5;
+                double f = (double)g_rj.wdone / (double)g_rj.wsum;
+                RECT tr;
+                HFONT of;
+                HPEN op;
+                HBRUSH obr;
+                if (bw < 40)
+                    bw = 40;
+                x = (W - bw) / 2;
+                SetBkMode(md, TRANSPARENT);
+                SetTextColor(md, cDim);
+                of = (HFONT)SelectObject(md, hFont);
+                SetRect(&tr, 0, y - 34, W, y - 10);
+                DrawTextW(md, L"Loading chat\x2026", -1, &tr, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+                SelectObject(md, of);
+                op = (HPEN)SelectObject(md, GetStockObject(NULL_PEN));
+                br = CreateSolidBrush(cBorder);
+                obr = (HBRUSH)SelectObject(md, br);
+                RoundRect(md, x, y, x + bw + 1, y + bh + 1, bh, bh);
+                SelectObject(md, obr);
+                DeleteObject(br);
+                if (f > 1)
+                    f = 1;
+                if ((int)(bw * f) >= bh)
+                {
+                    br = CreateSolidBrush(cAccent);
+                    obr = (HBRUSH)SelectObject(md, br);
+                    RoundRect(md, x, y, x + (int)(bw * f) + 1, y + bh + 1, bh, bh);
+                    SelectObject(md, obr);
+                    DeleteObject(br);
+                }
+                SelectObject(md, op);
+            }
+            BitBlt(dc, 0, 0, W, H, md, 0, 0, SRCCOPY);
+            SelectObject(md, ob);
+            DeleteObject(bm);
+            DeleteDC(md);
+        }
+        EndPaint(h, &ps);
+        return 0;
+    }
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static void rs_show(void)
+{
+    if (!hLoad)
+    {
+        WNDCLASSEXW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.cbSize = sizeof wc;
+        wc.lpfnWndProc = LoadProc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursorW(NULL, IDC_APPSTARTING);
+        wc.lpszClassName = L"LCLoad";
+        RegisterClassExW(&wc);
+        hLoad = CreateWindowExW(0, L"LCLoad", L"", WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 10, 10, GetParent(hChat), NULL, wc.hInstance, NULL);
+        if (!hLoad)
+            return;
+    }
+    InvalidateRect(hLoad, NULL, FALSE);
+    ShowWindow(hLoad, SW_SHOWNA);
+    rs_place();
+}
+
+static void render_all(void)
+{
+    RdJob j;
+    if (g_rs_on)
+    {
+        if (g_rj.conv == cur && g_rj.key == rd_key())
+            rs_settle(); /* the switch is done first: what follows only adds to it */
+        else
+            rs_abort();
+    }
+    rd_begin(&j);
+    while (j.i < j.n)
+        rd_node(&j);
+    rd_end(&j);
+}
+/* another chat was chosen: shown at once, or behind the loading overlay while it is built (see above) */
+static void render_switch(void)
+{
+    rs_abort();
+    if (g_cp_on || g_ev_on || (busy && cur == genConv))
+    { /* the copilot panel shows one exchange; a test run and a streaming chat want the whole render at once */
+        render_all();
+        return;
+    }
+    rd_begin(&g_rj);
+    for (int i = g_rj.start; i < g_rj.n; i++)
+        g_rj.wsum += rd_weight(g_rj.conv, g_rj.p[i]);
+    g_rs_on = 1;
+    g_rs_t0 = qpc_ms();
+    if (g_rj.start == 0)
+        g_rd_conv = NULL; /* half built: no other rebuild may take it as done (rs_abort) */
+    if (!rs_run(RS_FIRST_MS, 0))
+        return;
+    rs_show();
+    InvalidateRect(hMain, &rcHead, FALSE); /* the new title now */
+    plan_refresh();
+    SetTimer(hMain, RS_TIMER, USER_TIMER_MINIMUM, NULL);
 }
 
 #endif /* LLAMAC_RENDER_H */

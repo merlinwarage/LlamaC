@@ -232,6 +232,7 @@ static void layout(void)
     }
     MoveWindow(hStatus, left + 4, yStatus + 1, cw - 190, 18, TRUE);
     SetRect(&rcGauge, left + cw - 176, yStatus + 1, left + cw, yStatus + 19);
+    rs_place(); /* render.h: the loading overlay stays over the chat */
     RedrawWindow(hMain, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 /* how full the context is: measured tokens of the last request (plus anything added since) / context size */
@@ -1480,7 +1481,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (s >= 0 && s < nmap && convs[lmap[s]] != cur)
             {
                 cur = convs[lmap[s]];
-                render_all();
+                render_switch(); /* at once, or behind the loading overlay (render.h) */
                 stats_reset();
             }
             return 0;
@@ -1515,6 +1516,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             }
             return 0;
         }
+        rs_settle(); /* render.h: a command acts on the shown chat: a switch still loading is finished first */
         switch (id)
         {
         case IDC_NEW:
@@ -1662,6 +1664,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         else if (w == 5)
             sc_tick(); /* the glide kills its own timer when it ends */
+        else if (w == RS_TIMER)
+            rs_tick(); /* render.h: the next slice of a chat switch */
         else if (w == 9)
             ev_tick(); /* --run test mode */
         else if (w == SRV_TIMER)

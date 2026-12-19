@@ -101,6 +101,8 @@ static void conv_delete(Conv *c)
         g_wait_conv = NULL;
     if (g_cp_exconv == c)
         g_cp_exconv = NULL;
+    if (g_rs_on && g_rj.conv == c)
+        rs_abort(); /* render.h: a half built switch to it would go on reading freed nodes */
     if (cur == c)
         cur = NULL;
     if (genConv == c) /* it keeps the last generating chat after the reply: save_all would write into freed memory */
