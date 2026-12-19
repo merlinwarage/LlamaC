@@ -1,7 +1,7 @@
 ﻿# Kanban
 
 A small native Windows Kanban board. It is also an MCP server, so LlamaC (or any MCP client) can read and change the
-board while you watch it in the window.
+board while you watch it in the window. Clients start it themselves from their `mcp.json`; no separate bridge is needed.
 
 ## Run
 
