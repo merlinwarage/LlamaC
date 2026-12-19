@@ -307,6 +307,7 @@ typedef struct ChatBatch
 {
     int n, nf, done;
     Conv *v[CHAT_BATCH];
+    int vf[CHAT_BATCH]; /* v[i] came from g_cl_files[vf[i]] (still allocated when the batch is taken) */
     struct
     {
         wchar_t name[MAX_PATH];
@@ -340,17 +341,42 @@ static const char *chat_file_load(const wchar_t *name, Conv **out)
     free(b);
     return *out ? NULL : len ? "not a valid chat file - damaged?" : "empty file";
 }
+static ChatBatch *chats_batch(void)
+{
+    ChatBatch *b;
+    while ((b = (ChatBatch *)calloc(1, sizeof *b)) == NULL)
+        Sleep(50); /* out of memory for a moment: the chats must still arrive */
+    return b;
+}
+/* hands a batch to the UI thread; a full message queue is waited out, a closed window frees it */
+static void chats_post(HWND to, ChatBatch *b)
+{
+    while (!PostMessageW(to, WM_APP_CHATS, 0, (LPARAM)b))
+    {
+        if (!IsWindow(to))
+        {
+            for (int i = 0; i < b->n; i++)
+                conv_free(b->v[i]);
+            free(b);
+            return;
+        }
+        Sleep(20);
+    }
+}
 static DWORD WINAPI chats_loader(LPVOID arg)
 {
     HWND to = (HWND)arg;
-    ChatBatch *b = (ChatBatch *)calloc(1, sizeof *b);
+    ChatBatch *b = chats_batch();
     DWORD t0 = GetTickCount();
     for (int i = g_cl_next; i < g_cl_n; i++)
     {
         Conv *c;
         const char *why = chat_file_load(g_cl_files[i].name, &c);
         if (c)
+        {
+            b->vf[b->n] = i;
             b->v[b->n++] = c;
+        }
         else
         {
             wcscpy(b->f[b->nf].name, g_cl_files[i].name);
@@ -358,13 +384,13 @@ static DWORD WINAPI chats_loader(LPVOID arg)
         }
         if (b->n == CHAT_BATCH || b->nf == 8 || GetTickCount() - t0 > 150)
         { /* hand over what is ready: the list fills while the rest loads */
-            PostMessageW(to, WM_APP_CHATS, 0, (LPARAM)b);
-            b = (ChatBatch *)calloc(1, sizeof *b);
+            chats_post(to, b);
+            b = chats_batch();
             t0 = GetTickCount();
         }
     }
     b->done = 1;
-    PostMessageW(to, WM_APP_CHATS, 0, (LPARAM)b);
+    chats_post(to, b);
     return 0;
 }
 /* WM_APP_INIT: the other chat files, in the background */
@@ -378,22 +404,7 @@ static void chats_load_start(HWND to)
     if (th)
         CloseHandle(th);
     else
-    { /* no thread: load them here, as before */
-        g_chats_loading = 0;
-        for (int i = g_cl_next; i < g_cl_n; i++)
-        {
-            Conv *c;
-            const char *why = chat_file_load(g_cl_files[i].name, &c);
-            if (c)
-            {
-                convs_add(c);
-                c->dirty = 0;
-            }
-            else
-                load_fail_note(g_cl_files[i].name, why);
-        }
-        g_cl_next = g_cl_n;
-    }
+        chats_loader(to); /* no thread: read them all now; the batches still arrive through chats_take */
 }
 static void load_all(void)
 {
@@ -493,7 +504,7 @@ static void load_all(void)
         g_cl_n = nf;
     }
     data_path(L"chats.json", p);
-    if (!nconv && !g_cl_found && (b = read_file_max(p, &len, CHAT_MAX_BYTES)) != NULL)
+    if (!nconv && (b = read_file_max(p, &len, CHAT_MAX_BYTES)) != NULL) /* no chat loaded: every file was tried */
     { /* first start after updating from the single-file format */
         J *r = json_parse((char *)b);
         if (r && r->t == J_ARR)

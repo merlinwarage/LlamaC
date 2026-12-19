@@ -13,7 +13,12 @@ kanban.exe --port 7070             also serve MCP on 127.0.0.1:7070
 ```
 
 The window and any number of MCP servers can use the same board file at the same time. Changes made by one show up in
-the others right away, and nothing is lost when two of them save at once.
+the others right away, and nothing is lost when two of them save at once. If the board cannot be saved (the file is
+read-only, for example), the change is reported as failed and undone.
+
+The `--port` connection takes one JSON-RPC message per line and closes at the first line that is not one, so a web page
+in your browser cannot use it. Anything on your computer can still connect to the port: use it only on a machine you
+trust.
 
 ## Using the board
 

@@ -1052,9 +1052,10 @@ static void rd_end(RdJob *j)
 #define RS_FIRST_MS 30.0
 #define RS_SLICE_MS 60.0
 #define RS_SHOW_MS 150.0
+#define RS_RATE_FIRST 0.001 /* ms per byte of rd_weight before a slice has measured any: ~1 ms/KB (diff cards, measured) */
+#define RS_RATE_MIN 0.0005  /* the least ever assumed */
 static RdJob g_rj;
 static double g_rs_t0;
-static double g_rs_rate = 0.001; /* ms per byte of rd_weight: about 1 ms per KB measured, then learned */
 static HWND hLoad; /* the overlay over the chat while it loads */
 /* about what building a node costs, in bytes of plain text (progress, slice planning) */
 static size_t rd_weight(const Conv *c, int id)
@@ -1113,7 +1114,9 @@ static int rs_run(double ms, int yield)
     while (g_rj.i < g_rj.n)
     {
         size_t w = rd_weight(g_rj.conv, g_rj.p[g_rj.i]);
-        double est = (wslice ? el / (double)wslice : g_rs_rate) * (double)w;
+        double rate = wslice ? el / (double)wslice : RS_RATE_FIRST;
+        double est = (rate > RS_RATE_MIN ? rate : RS_RATE_MIN) * (double)w; /* plain text is cheaper per byte than a
+                                                                                 diff card: never trust a low rate */
         if ((wslice || !yield) && el + est > ms)
             break; /* a big node would overrun the slice: it starts the next one (the first, before any, goes behind
                       the overlay; a timer slice always builds at least one node) */
@@ -1124,8 +1127,6 @@ static int rs_run(double ms, int yield)
         if (el >= ms || (yield && el >= 4.0 && HIWORD(GetQueueStatus(QS_KEY | QS_MOUSEBUTTON))))
             break;
     }
-    if (wslice > 20000)
-        g_rs_rate = (g_rs_rate + el / (double)wslice) / 2; /* this machine's speed, for the next first slice */
     if (g_rj.i < g_rj.n)
         return 1;
     g_rs_on = 0;

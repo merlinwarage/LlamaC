@@ -1516,7 +1516,10 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             }
             return 0;
         }
-        rs_settle(); /* render.h: a command acts on the shown chat: a switch still loading is finished first */
+        if (id != IDC_NEW && id != IDC_DELC)
+            rs_settle(); /* render.h: a command acts on the shown chat: a switch still loading is finished first (a new
+                            chat drops it in render_switch, deleting it drops it in convs_delete; a cancelled deletion
+                            lets it go on loading) */
         switch (id)
         {
         case IDC_NEW:
@@ -1666,6 +1669,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             sc_tick(); /* the glide kills its own timer when it ends */
         else if (w == RS_TIMER)
             rs_tick(); /* render.h: the next slice of a chat switch */
+        else if (w == LF_TIMER)
+            load_fail_when_idle(); /* conv_ui.h */
         else if (w == 9)
             ev_tick(); /* --run test mode */
         else if (w == SRV_TIMER)

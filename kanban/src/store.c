@@ -15,9 +15,12 @@ Board g_board;
 static CRITICAL_SECTION g_cs;
 static HANDLE g_mutex;   /* named after the file: serialises every process that opens it */
 static wchar_t *g_path, *g_tmp;
-static FILETIME g_seen_time;
-static ULONGLONG g_seen_size;
-static int g_seen_valid, g_depth;
+/* what the file looked like when last read or written: time, size and file id (a MoveFileEx replace gives a new id,
+   so two saves within the mtime resolution of FAT or a network share are still told apart) */
+typedef struct { FILETIME t; ULONGLONG size, idx; DWORD vol; } Stamp;
+static Stamp g_seen;
+static int g_seen_valid;
+static __declspec(thread) int g_depth; /* this thread's transaction nesting */
 
 const wchar_t *store_path(void) { return g_path; }
 
@@ -144,17 +147,27 @@ static void sort_done(Board *b)
 
 /* ---------- file ---------- */
 
-static int file_stamp(FILETIME *ft, ULONGLONG *size)
+static int file_stamp(Stamp *s)
 {
-    WIN32_FILE_ATTRIBUTE_DATA d;
-    if (!GetFileAttributesExW(g_path, GetFileExInfoStandard, &d) || (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-        return 0;
-    *ft = d.ftLastWriteTime;
-    *size = ((ULONGLONG)d.nFileSizeHigh << 32) | d.nFileSizeLow;
+    BY_HANDLE_FILE_INFORMATION fi;
+    HANDLE h = CreateFileW(g_path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    int ok;
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    ok = GetFileInformationByHandle(h, &fi) && !(fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    CloseHandle(h);
+    if (!ok) return 0;
+    s->t = fi.ftLastWriteTime;
+    s->size = ((ULONGLONG)fi.nFileSizeHigh << 32) | fi.nFileSizeLow;
+    s->idx = ((ULONGLONG)fi.nFileIndexHigh << 32) | fi.nFileIndexLow;
+    s->vol = fi.dwVolumeSerialNumber;
     return 1;
 }
-
-static void remember_stamp(void) { g_seen_valid = file_stamp(&g_seen_time, &g_seen_size); }
+static int stamp_eq(const Stamp *a, const Stamp *b)
+{
+    return CompareFileTime(&a->t, &b->t) == 0 && a->size == b->size && a->idx == b->idx && a->vol == b->vol;
+}
+static void remember_stamp(void) { g_seen_valid = file_stamp(&g_seen); }
 
 static char *read_all(const wchar_t *path)
 {
@@ -189,6 +202,8 @@ static int load_file(Board *b)
     board_clear(b);
     b->next_id = (int)jnum(root, "next_id", 1);
     b->next_project_id = (int)jnum(root, "next_project_id", 1);
+    if (b->next_id < 1) b->next_id = 1; /* a hand-edited 0 gave a task id 0, renumbered at the next load */
+    if (b->next_project_id < 1) b->next_project_id = 1;
     b->active_project_id = (int)jnum(root, "active_project_id", 1);
     arr = json_get(root, "projects");
     if (!arr || arr->t != JV_ARR) b->dirty = 1; /* a board from before projects: migrated and saved */
@@ -322,33 +337,35 @@ static int save_file(Board *b)
 
 static void reload_if_changed(void)
 {
-    FILETIME ft;
-    ULONGLONG size;
+    Stamp now;
     int r, tries;
-    if (!file_stamp(&ft, &size)) return; /* deleted: keep what we have, the next save recreates it */
-    if (g_seen_valid && !g_board.load_error && CompareFileTime(&ft, &g_seen_time) == 0 && size == g_seen_size) return;
+    if (!file_stamp(&now)) return; /* deleted: keep what we have, the next save recreates it */
+    if (g_seen_valid && stamp_eq(&now, &g_seen)) return; /* unchanged - also a broken file: not read again until it
+                                                             changes (each read cost 3 tries and 90 ms) */
     for (tries = 0; tries < 3; tries++) { /* an old kanban.exe may still write in place: give it a moment */
         r = load_file(&g_board);
         if (r >= 0) break;
         Sleep(30);
     }
     g_board.load_error = r < 0;
-    if (r > 0) remember_stamp();
+    if (r != 0) remember_stamp();
 }
 
+/* The named mutex first (it also orders this process's threads: a mutex belongs to a thread), then the critical
+   section: waiting for another process never holds g_cs, which the window's paint takes as its read lock. */
 static void lock(void)
 {
-    EnterCriticalSection(&g_cs);
     if (g_depth++ == 0 && g_mutex) {
         DWORD w = WaitForSingleObject(g_mutex, 10000);
         (void)w; /* WAIT_ABANDONED still gives us the mutex; a timeout means a hung peer: carry on */
     }
+    EnterCriticalSection(&g_cs);
 }
 
 static void unlock(void)
 {
-    if (--g_depth == 0 && g_mutex) ReleaseMutex(g_mutex);
     LeaveCriticalSection(&g_cs);
+    if (--g_depth == 0 && g_mutex) ReleaseMutex(g_mutex);
 }
 
 Board *store_begin(void)
@@ -362,7 +379,14 @@ Board *store_begin(void)
 int store_end(void)
 {
     int ok = 1;
-    if (g_depth == 1 && g_board.dirty && !g_board.load_error) ok = save_file(&g_board);
+    if (g_depth == 1 && g_board.dirty && !g_board.load_error) {
+        ok = save_file(&g_board);
+        if (!ok) { /* the change was reported as failed: it must not stay in memory and go out with the next save */
+            g_seen_valid = 0;
+            reload_if_changed();
+            if (!g_board.load_error) g_board.dirty = 0;
+        }
+    }
     unlock();
     return ok;
 }

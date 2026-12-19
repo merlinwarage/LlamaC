@@ -20,7 +20,7 @@ static void loop_open_chat(const char *id)
             select_conv(convs[i]);
             return;
         }
-    set_status("That session of the task was deleted.");
+    set_status(g_chats_loading ? "Still loading the chat list - try again in a moment." : "That session of the task was deleted.");
 }
 /* asks the model in c for handoff notes after node `parent`; stops the loop at the session limit */
 static void loop_handoff(Conv *c, int parent)

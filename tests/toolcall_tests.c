@@ -480,6 +480,26 @@ static void t_mcp_schema_clean(void)
     CHECK(!mcp_name_norm_eq("Search Query X", "search_query", NULL));
     CHECK(mcp_name_norm_eq("webSearchArgs", "web_search", "Args"));
     CHECK(!mcp_name_norm_eq("web_search", "web_search", "Args")); /* with a suffix the suffix must be there */
+    /* non-ASCII: compared exactly, never skipped (all-Cyrillic names once compared as two empty strings) */
+    CHECK(!mcp_name_norm_eq("\xD0\x9D\xD0\xB0\xD0\xB7\xD0\xB2\xD0\xB0\xD0\xBD\xD0\xB8\xD0\xB5", "\xD0\xBF\xD1\x80", NULL));
+    CHECK(mcp_name_norm_eq("\xC3\xA1r", "\xC3\xA1r", NULL));
+    CHECK(!mcp_name_norm_eq("--", "_", NULL)); /* nothing to compare: not the same */
+    sc = json_parse("{\"type\":\"object\",\"properties\":{\"addr\":{\"anyOf\":[{\"$ref\":\"#/$defs/Address\"},{\"type\":\"null\"}],\"title\":\"Addr\"},"
+                    "\"meta\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"object\",\"properties\":{\"k\":{\"title\":\"K\",\"type\":\"string\"}}}}},"
+                    "\"$defs\":{\"Address\":{\"title\":\"Address\",\"type\":\"object\",\"properties\":{\"street_name\":{\"title\":\"Street Name\",\"type\":\"string\"}}},"
+                    "\"Other\":{\"title\":\"A different label\",\"type\":\"string\"}}}");
+    CHECK(sc != NULL);
+    mcp_schema_clean(sc, "save", 1);
+    memset(&o, 0, sizeof o);
+    j_dump(&o, sc);
+    CHECK(!strstr(sbs(&o), "\"Addr\""));
+    CHECK(!strstr(sbs(&o), "\"title\":\"Address\""));
+    CHECK(!strstr(sbs(&o), "Street Name"));
+    CHECK(!strstr(sbs(&o), "\"K\""));
+    CHECK(strstr(sbs(&o), "A different label") != NULL);
+    CHECK(strstr(sbs(&o), "\"$ref\":\"#/$defs/Address\"") != NULL);
+    free(o.p);
+    j_free(sc);
 }
 
 int main(void)

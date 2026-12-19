@@ -38,6 +38,17 @@ static const char *const TOOLS[][3] = {
 };
 #define NTOOLS ((int)(sizeof TOOLS / sizeof TOOLS[0]))
 
+/* "" or "YYYY-MM-DD HH:MM:SS": the done column is ordered by these strings */
+static int date_ok(const char *s)
+{
+    static const char pat[] = "dddd-dd-dd dd:dd:dd";
+    int i;
+    if (!*s) return 1;
+    for (i = 0; pat[i]; i++)
+        if (pat[i] == 'd' ? !(s[i] >= '0' && s[i] <= '9') : s[i] != pat[i]) return 0;
+    return s[i] == 0;
+}
+
 static void tools_list(JB *b)
 {
     int i;
@@ -229,6 +240,9 @@ static char *run_tool(Board *b, const char *name, const JVal *a, int *is_error)
         if (title && !*title) return err("title cannot be empty", is_error);
         if (prio == -2) return err("priority must be none, low, medium or high", is_error);
         if (!pid) return err("no such project", is_error);
+        for (i = 0; i < 4; i++)
+            if (json_get(a, dates[i]) && !date_ok(jstr(a, dates[i], "?")))
+                return err("dates are \"YYYY-MM-DD HH:MM:SS\" (or \"\" to clear one)", is_error);
         if (title || has(a, "description") || has(a, "blockedReason"))
             task_set_text(b, t, title, jstr(a, "description", NULL), jstr(a, "blockedReason", NULL));
         if (prio >= 0) task_set_prio(b, t, prio);
@@ -291,7 +305,12 @@ char *mcp_handle(const char *line)
     if (m->t != JV_OBJ) { json_free(m); return rpc_error(NULL, -32600, "invalid request"); }
     id = json_get(m, "id");
     method = json_get(m, "method");
-    if (!method || method->t != JV_STR) { json_free(m); return NULL; } /* a response to us: we never ask anything */
+    if (!method || method->t != JV_STR) {
+        char *r = id && !json_get(m, "result") && !json_get(m, "error") ? rpc_error(id, -32600, "invalid request: no method")
+                                                                          : NULL; /* a response to us: we never ask */
+        json_free(m);
+        return r;
+    }
     mn = method->s;
     if (!id) { json_free(m); return NULL; } /* notification (notifications/initialized, cancelled, ...) */
 
@@ -299,7 +318,7 @@ char *mcp_handle(const char *line)
     rpc_head(&b, id);
     if (!strcmp(mn, "initialize")) {
         static const char *const known[] = { "2024-11-05", "2025-03-26", "2025-06-18" };
-        const char *want = jstr(json_get(m, "params"), "protocolVersion", ""), *ver = known[0];
+        const char *want = jstr(json_get(m, "params"), "protocolVersion", ""), *ver = known[2]; /* unknown: our latest */
         int i;
         for (i = 0; i < 3; i++)
             if (!strcmp(want, known[i])) ver = known[i];
@@ -340,19 +359,23 @@ char *mcp_handle(const char *line)
 typedef int (*ReadFn)(void *ctx, char *buf, int cap);  /* bytes read, <= 0 at the end */
 typedef void (*WriteFn)(void *ctx, const char *s, int n);
 
-static SRWLOCK g_out_lock = SRWLOCK_INIT; /* one response line at a time on a shared stream */
+#define MAX_LINE (64u * 1024 * 1024) /* a longer message is refused (it would only grow the buffer until abort) */
 
-static void out_lock(int enter)
+static void send_line(WriteFn wr, void *ctx, char *resp)
 {
-    if (enter) AcquireSRWLockExclusive(&g_out_lock);
-    else ReleaseSRWLockExclusive(&g_out_lock);
+    wr(ctx, resp, (int)strlen(resp));
+    wr(ctx, "\n", 1);
+    free(resp);
 }
 
-/* Reads newline-delimited messages of any length and answers each one. */
-static void serve(ReadFn rd, WriteFn wr, void *ctx)
+/* Reads newline-delimited messages of any length up to MAX_LINE and answers each one. Each stream has its own
+   thread, the only one writing to it. strict (TCP): the first line that is not a JSON object closes the connection,
+   so a web page cannot use the port (a browser's request starts with "POST / HTTP/1.1"). */
+static void serve(ReadFn rd, WriteFn wr, void *ctx, int strict)
 {
     size_t cap = 65536, len = 0, scan = 0;
     char *buf = (char *)xrealloc(NULL, cap);
+    int skip = 0; /* inside a line longer than MAX_LINE: dropped up to its newline */
     for (;;) {
         char *nl;
         int n;
@@ -366,23 +389,33 @@ static void serve(ReadFn rd, WriteFn wr, void *ctx)
             *nl = 0;
             if (nl > start && nl[-1] == '\r') nl[-1] = 0;
             while (*start == ' ' || *start == '\t') start++;
-            if (*start && (resp = mcp_handle(start)) != NULL) {
-                out_lock(1);
-                wr(ctx, resp, (int)strlen(resp));
-                wr(ctx, "\n", 1);
-                out_lock(0);
-                free(resp);
+            if (skip) {
+                skip = 0;
+                send_line(wr, ctx, rpc_error(NULL, -32600, "message too large"));
+            } else if (*start) {
+                if (strict && *start != '{') goto done;
+                if ((resp = mcp_handle(start)) != NULL) {
+                    int bad = strict && strstr(resp, "\"code\":-32700") != NULL;
+                    send_line(wr, ctx, resp);
+                    if (bad) goto done;
+                }
             }
             len -= (size_t)(nl + 1 - buf);
             memmove(buf, nl + 1, len + 1);
             scan = 0;
         }
         scan = len;
+        if (len > MAX_LINE) {
+            if (strict) goto done;
+            skip = 1;
+            len = scan = 0;
+        }
     }
-    if (len) { /* a last line without a newline */
+    if (len && !skip) { /* a last line without a newline */
         char *resp = mcp_handle(buf);
-        if (resp) { out_lock(1); wr(ctx, resp, (int)strlen(resp)); wr(ctx, "\n", 1); out_lock(0); free(resp); }
+        if (resp) send_line(wr, ctx, resp);
     }
+done:
     free(buf);
 }
 
@@ -402,7 +435,7 @@ static void stdio_write(void *ctx, const char *s, int n)
     while (n > 0 && WriteFile(h, s, (DWORD)n, &w, NULL) && w > 0) s += w, n -= (int)w;
 }
 
-void mcp_serve_stdio(void) { serve(stdio_read, stdio_write, NULL); }
+void mcp_serve_stdio(void) { serve(stdio_read, stdio_write, NULL, 0); }
 
 static int tcp_read(void *ctx, char *buf, int cap) { return recv(*(SOCKET *)ctx, buf, cap, 0); }
 
@@ -419,7 +452,7 @@ static void tcp_write(void *ctx, const char *s, int n)
 static DWORD WINAPI tcp_client(LPVOID arg)
 {
     SOCKET s = (SOCKET)(UINT_PTR)arg;
-    serve(tcp_read, tcp_write, &s);
+    serve(tcp_read, tcp_write, &s, 1);
     closesocket(s);
     return 0;
 }

@@ -6,6 +6,27 @@
 
 static int g_ltrack; /* WM_MOUSELEAVE requested */
 
+/* the "chats not loaded" box once the background loading has ended: a modal box must not catch keys typed into the
+   composer (Enter would dismiss it unread), so it waits until there was no input for 1.5 s (main timer LF_TIMER) */
+#define LF_TIMER 10
+static void load_fail_when_idle(void)
+{
+    LASTINPUTINFO li;
+    li.cbSize = sizeof li;
+    if (!g_load_nfail)
+    {
+        KillTimer(hMain, LF_TIMER);
+        return;
+    }
+    if (GetLastInputInfo(&li) && GetTickCount() - li.dwTime < 1500)
+    {
+        SetTimer(hMain, LF_TIMER, 500, NULL);
+        return;
+    }
+    KillTimer(hMain, LF_TIMER); /* before the box: its message loop would run the timer again */
+    load_fail_show();
+}
+
 /* WM_APP_CHATS: chats read by the background loader (storage.h); only here are they added to convs */
 static void chats_take(ChatBatch *b)
 {
@@ -14,7 +35,8 @@ static void chats_take(ChatBatch *b)
     {
         Conv *c = b->v[i];
         if (conv_find_id(c->id))
-        { /* cannot happen (one file per id), but two chats with one id would overwrite each other's file */
+        { /* a copied chat file ("x - Copy.json"): two chats with one id would overwrite each other's file */
+            load_fail_note(g_cl_files[b->vf[i]].name, "same chat id as another file (a copy?) - not shown");
             conv_free(c);
             continue;
         }
@@ -37,10 +59,16 @@ static void chats_take(ChatBatch *b)
         free(g_cl_files);
         g_cl_files = NULL;
         g_cl_n = g_cl_next = 0;
-        if (cur && (cur->loop_prev[0] || cur->loop_next[0]))
-            render_all(); /* the session numbers of its linked chats are known now */
+        if (cur && ((cur->loop_prev[0] && loop_part_of(cur->loop_prev, cur->loop_part - 1) != cur->loop_part - 1) ||
+                    (cur->loop_next[0] && loop_part_of(cur->loop_next, (cur->loop_part > 0 ? cur->loop_part : 1) + 1) !=
+                                              (cur->loop_part > 0 ? cur->loop_part : 1) + 1)))
+        { /* a session link was shown with its expected number and the linked chat says otherwise: rebuild (the
+             "Open session" link is in the first node, which an incremental render keeps) */
+            g_rd_conv = NULL;
+            render_switch();
+        }
         if (!g_ev_on)
-            load_fail_show();
+            load_fail_when_idle();
     }
     free(b);
 }
@@ -318,6 +346,29 @@ static char *trim_name(char *t)
         t[--l] = 0;
     return t;
 }
+/* a row by what it shows, not its index: the list is rebuilt while a menu or dialog waits (chats arriving from the
+   loader, the search timer); -1 = gone */
+typedef struct
+{
+    int kind;
+    Conv *c;
+    char gid[40];
+} RowKey;
+static RowKey row_key(int r)
+{
+    RowKey k;
+    k.kind = lrows[r].kind;
+    k.c = convs[lmap[r]];
+    snprintf(k.gid, sizeof k.gid, "%s", lrows[r].gid);
+    return k;
+}
+static int row_find(const RowKey *k)
+{
+    for (int r = 0; r < nmap; r++)
+        if (lrows[r].kind == k->kind && (k->kind == LR_GROUP ? !strcmp(lrows[r].gid, k->gid) : convs[lmap[r]] == k->c))
+            return r;
+    return -1;
+}
 static void conv_menu(int item, int x, int y)
 {
     Conv *c;
@@ -356,8 +407,13 @@ static void conv_menu(int item, int x, int y)
     }
     else
         AppendMenuW(m, MF_STRING, IDM_DEL, L"Delete chat\tDel");
-    cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hMain, NULL);
-    DestroyMenu(m);
+    {
+        RowKey key = row_key(item);
+        cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hMain, NULL);
+        DestroyMenu(m);
+        if (cmd && (item = row_find(&key)) < 0)
+            return;
+    }
     if (cmd == IDM_COPYPROMPT)
         clip_put(conv_orig_prompt(c), "Original prompt copied");
     else if (cmd == IDM_TOGGLE)
@@ -385,9 +441,17 @@ static void conv_menu(int item, int x, int y)
             conv_base_name(c->name, base, sizeof base);
         else
             snprintf(base, sizeof base, "%s", c->name);
-        nm2 = ask_name(base);
-        if (!nm2)
-            return;
+        {
+            RowKey key = row_key(item);
+            nm2 = ask_name(base);
+            if (!nm2)
+                return;
+            if ((item = row_find(&key)) < 0)
+            {
+                free(nm2);
+                return;
+            }
+        }
         tn = trim_name(nm2);
         if (*tn && grp)
         { /* every session: "Name", "Name - part 2", ... (the loop's own naming) */

@@ -225,6 +225,64 @@ static void t_long_line(void)
     free(desc);
 }
 
+/* review fixes 2026-12-19 */
+static void t_review(void)
+{
+    int e;
+    char *r;
+    JVal *v;
+    /* JSON-RPC: a request without a method gets an error, a response to us gets nothing; unknown version -> latest */
+    r = rpc("{\"jsonrpc\":\"2.0\",\"id\":5}");
+    CHECK(has(r, "-32600") && has(r, "\"id\":5"));
+    free(r);
+    CHECK(rpc("{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{}}") == NULL);
+    r = rpc("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2099-01-01\"}}");
+    CHECK(has(r, "\"protocolVersion\":\"2025-06-18\""));
+    free(r);
+    /* invalid UTF-8 becomes U+FFFD (lone byte, overlong, cut sequence); valid text is untouched */
+    v = json_parse("{\"a\":\"x\xFFy\",\"b\":\"\xC0\xAF\",\"c\":\"\xE2\x82\",\"d\":\"\xE2\x82\xAC\"}");
+    CHECK(v != NULL);
+    CHECK(!strcmp(jstr(v, "a", ""), "x\xEF\xBF\xBDy"));
+    CHECK(!strcmp(jstr(v, "b", ""), "\xEF\xBF\xBD\xEF\xBF\xBD"));
+    CHECK(!strcmp(jstr(v, "c", ""), "\xEF\xBF\xBD\xEF\xBF\xBD"));
+    CHECK(!strcmp(jstr(v, "d", ""), "\xE2\x82\xAC"));
+    json_free(v);
+    /* next_id 0 in a hand-edited file: ids still start at 1 */
+    Sleep(20);
+    write_text(g_file, "{\"next_id\":0,\"next_project_id\":0,\"active_project_id\":1,\"projects\":[{\"id\":1,\"name\":\"P\"}],\"tasks\":[]}");
+    r = tool("create_task", "{\"title\":\"first\"}", &e);
+    CHECK(!e && has(r, "\"id\":1"));
+    free(r);
+    /* dates are checked before anything changes */
+    r = tool("create_task", "{\"title\":\"dated\"}", &e);
+    CHECK(!e);
+    free(r);
+    r = tool("update_task", "{\"id\":2,\"title\":\"renamed\",\"doneAt\":\"yesterday\"}", &e);
+    CHECK(e && has(r, "YYYY-MM-DD"));
+    free(r);
+    r = tool("get_board", "{}", &e);
+    CHECK(!e && has(r, "dated") && !has(r, "renamed"));
+    free(r);
+    r = tool("update_task", "{\"id\":2,\"doneAt\":\"2026-03-01 08:00:00\"}", &e);
+    CHECK(!e && has(r, "2026-03-01 08:00:00"));
+    free(r);
+    /* a failed save is reported and dropped: it must not reappear with the next successful save */
+    SetFileAttributesW(g_file, FILE_ATTRIBUTE_READONLY);
+    r = tool("create_task", "{\"title\":\"lost\"}", &e);
+    CHECK(e && has(r, "could not save"));
+    free(r);
+    r = tool("get_board", "{}", &e);
+    CHECK(!e && !has(r, "lost"));
+    free(r);
+    SetFileAttributesW(g_file, FILE_ATTRIBUTE_NORMAL);
+    r = tool("create_task", "{\"title\":\"kept\"}", &e);
+    CHECK(!e);
+    free(r);
+    r = tool("get_board", "{}", &e);
+    CHECK(!e && has(r, "kept") && !has(r, "lost"));
+    free(r);
+}
+
 int main(void)
 {
     wchar_t dir[MAX_PATH];
@@ -238,6 +296,7 @@ int main(void)
     t_order();
     t_external_change();
     t_long_line();
+    t_review();
     store_close();
     DeleteFileW(g_file);
     printf("kanban tests: %d checks, %d failed\n", g_run, g_fail);

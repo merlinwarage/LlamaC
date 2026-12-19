@@ -101,6 +101,7 @@ static HFONT fApp, fTitle, fHead, fCardT, fBody, fSmall, fTiny;
 static HICON g_icon_big, g_icon_sm;
 static HANDLE g_watch = INVALID_HANDLE_VALUE;
 static unsigned g_seen_gen;
+static int g_nproj_seen; /* projects at the last layout (read under the lock there): the sidebar scroll range */
 
 static int S(float v) { return (int)floorf(v * g_dpi / 96.f + .5f); }
 static float SF(float v) { return v * g_dpi / 96.f; }
@@ -114,6 +115,9 @@ static void fonts_make(void)
 {
     HFONT *all[] = { &fApp, &fTitle, &fHead, &fCardT, &fBody, &fSmall, &fTiny };
     int i;
+    /* a font selected into a DC cannot be deleted (DeleteObject fails, the font leaks): select a stock one first */
+    if (g_mdc) SelectObject(g_mdc, GetStockObject(DEFAULT_GUI_FONT));
+    if (g_surf.dc) SelectObject(g_surf.dc, GetStockObject(DEFAULT_GUI_FONT));
     for (i = 0; i < 7; i++)
         if (*all[i]) DeleteObject(*all[i]);
     fApp = mkfont(17, FW_BOLD);
@@ -126,11 +130,18 @@ static void fonts_make(void)
 }
 
 static void icons_make(void)
-{
-    if (g_icon_big) DestroyIcon(g_icon_big);
-    if (g_icon_sm) DestroyIcon(g_icon_sm);
+{ /* the new icons go on the window and its class before the old ones are destroyed */
+    HICON ob = g_icon_big, os = g_icon_sm;
     g_icon_big = make_app_icon(S(32), T.accent);
     g_icon_sm = make_app_icon(S(16), T.accent);
+    if (g_hMain) {
+        SendMessageW(g_hMain, WM_SETICON, ICON_BIG, (LPARAM)g_icon_big);
+        SendMessageW(g_hMain, WM_SETICON, ICON_SMALL, (LPARAM)g_icon_sm);
+        SetClassLongPtrW(g_hMain, GCLP_HICON, (LONG_PTR)g_icon_big);
+        SetClassLongPtrW(g_hMain, GCLP_HICONSM, (LONG_PTR)g_icon_sm);
+    }
+    if (ob) DestroyIcon(ob);
+    if (os) DestroyIcon(os);
 }
 
 static void apply_frame(HWND h)
@@ -411,6 +422,7 @@ static void layout(void)
         memset(g_ty, 0, sizeof g_ty);
     }
     g_lay_proj = b->active_project_id;
+    g_nproj_seen = b->nprojects;
     g_lay_valid = 1;
     g_seen_gen = b->gen;
     anim_kick();
@@ -432,7 +444,7 @@ static void clamp_scroll(void)
         if (g_ty[c] < 0) g_ty[c] = 0;
     }
     {
-        float maxs = (g_board.nprojects * SF(ROW_H)) - (float)(cr.bottom - S(LIST_TOP) - S(96));
+        float maxs = (g_nproj_seen * SF(ROW_H)) - (float)(cr.bottom - S(LIST_TOP) - S(96));
         if (maxs < 0) maxs = 0;
         if (g_side_t > maxs) g_side_t = maxs;
         if (g_side_t < 0) g_side_t = 0;
@@ -466,6 +478,8 @@ static int ease(float *v, float target, float k, float eps)
 }
 
 /* One animation step; stops the timer when everything has arrived. */
+static void drag_update(POINT p);
+
 static void anim_tick(void)
 {
     LARGE_INTEGER now, f;
@@ -483,13 +497,18 @@ static void anim_tick(void)
         POINT p;
         RECT cr = client_rc(), br = body_rect(D.col);
         float sp = SF(900) * dt;
+        float ty0 = g_ty[D.col], tx0 = g_tx;
         GetCursorPos(&p);
         ScreenToClient(g_hMain, &p);
-        if (p.y < br.top + S(36)) g_ty[D.col] -= sp, moving = 1;
-        else if (p.y > br.bottom - S(36)) g_ty[D.col] += sp, moving = 1;
-        if (p.x < S(SIDE_W) + S(36)) g_tx -= sp, moving = 1;
-        else if (p.x > cr.right - S(36)) g_tx += sp, moving = 1;
+        if (p.y < br.top + S(36)) g_ty[D.col] -= sp;
+        else if (p.y > br.bottom - S(36)) g_ty[D.col] += sp;
+        if (p.x < S(SIDE_W) + S(36)) g_tx -= sp;
+        else if (p.x > cr.right - S(36)) g_tx += sp;
         clamp_scroll();
+        if (g_ty[D.col] != ty0 || g_tx != tx0) { /* scrolled (not just held at an edge it cannot pass) */
+            moving = 1;
+            drag_update(p); /* the cursor stands still, the column moves under it: the drop slot follows */
+        }
     }
     for (i = 0; i < g_ncards; i++) {
         Card *cd = &g_cards[i];
@@ -602,11 +621,15 @@ static Hit hit_test(POINT p)
         RECT lc = list_clip();
         r = new_project_btn();
         if (PtInRect(&r, p)) { h.kind = H_NEW_PROJECT; return h; }
-        if (PtInRect(&lc, p))
+        if (PtInRect(&lc, p)) {
+            store_read_lock(); /* a --port client thread may change the list */
             for (i = 0; i < g_board.nprojects; i++) {
                 r = project_row(i);
-                if (PtInRect(&r, p)) { h.kind = H_PROJECT; h.id = g_board.projects[i].id; return h; }
+                if (PtInRect(&r, p)) { h.kind = H_PROJECT; h.id = g_board.projects[i].id; break; }
             }
+            store_read_unlock();
+            if (h.kind == H_PROJECT) return h;
+        }
         h.kind = H_SIDE;
         return h;
     }
@@ -927,16 +950,17 @@ static void delete_project_ask(int id)
     Board *b;
     Project *p;
     wchar_t msg[400], *name;
-    int n;
+    int n, np;
     store_read_lock();
     p = project_find(&g_board, id);
     name = u8to16(p ? p->name : "");
     n = project_task_count(&g_board, id);
+    np = g_board.nprojects;
     store_read_unlock();
     if (n) {
         swprintf(msg, 400, L"\x201C%.200ls\x201D still has %d task%s. Move or delete them first.", name, n, n == 1 ? L"" : L"s");
         MessageBoxW(g_hMain, msg, L"Kanban", MB_OK | MB_ICONINFORMATION);
-    } else if (g_board.nprojects == 1) {
+    } else if (np == 1) {
         MessageBoxW(g_hMain, L"The last project cannot be deleted.", L"Kanban", MB_OK | MB_ICONINFORMATION);
     } else {
         swprintf(msg, 400, L"Delete project \x201C%.200ls\x201D?", name);
@@ -966,6 +990,8 @@ typedef struct Dlg {
     RECT f_title, f_desc, f_reason, seg_prio, seg_col, b_save, b_cancel, b_del;
     Surf s;
     HBRUSH field_br;
+    char *o_title, *o_desc, *o_reason; /* the values the dialog opened with */
+    int o_col, o_prio;
 } Dlg;
 static Dlg G;
 
@@ -1136,17 +1162,20 @@ static void dlg_save(void)
     } else if ((b = edit_begin()) != NULL) {
         if (G.project) {
             Project *p = G.id >= 0 ? project_find(b, G.id) : NULL;
+            const char *nt = strcmp(title, G.o_title) ? title : NULL, *nd = strcmp(desc, G.o_desc) ? desc : NULL;
             if (G.id < 0) project_activate(b, project_add(b, title, desc)->id);
-            else if (p && (strcmp(p->name, title) || strcmp(p->desc, desc))) project_set(b, p, title, desc);
+            else if (p && (nt || nd)) project_set(b, p, nt, nd);
         } else if (G.id < 0) {
             task_add(b, b->active_project_id, G.col, title, desc, G.prio, reason);
         } else {
             Task *t = task_find(b, G.id);
-            if (t) {
-                if (strcmp(t->title, title) || strcmp(t->desc, desc) || strcmp(t->blocked_reason, reason))
-                    task_set_text(b, t, title, desc, reason);
-                if (t->prio != G.prio) task_set_prio(b, t, G.prio);
-                if (t->col != G.col) task_place(b, G.id, G.col, -1);
+            if (t) { /* compared with what the dialog opened with, not with the task now: a change an MCP client
+                        made meanwhile (moved it to done, say) stays unless the user changed that field too */
+                const char *nt = strcmp(title, G.o_title) ? title : NULL, *nd = strcmp(desc, G.o_desc) ? desc : NULL,
+                           *nr = strcmp(reason, G.o_reason) ? reason : NULL;
+                if (nt || nd || nr) task_set_text(b, t, nt, nd, nr);
+                if (G.prio != G.o_prio && t->prio != G.prio) task_set_prio(b, t, G.prio);
+                if (G.col != G.o_col && t->col != G.col) task_place(b, G.id, G.col, -1);
             }
         }
         edit_end();
@@ -1232,6 +1261,9 @@ static LRESULT CALLBACK dlg_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_DESTROY:
         surf_free(&G.s);
         if (G.field_br) DeleteObject(G.field_br);
+        free(G.o_title);
+        free(G.o_desc);
+        free(G.o_reason);
         memset(&G, 0, sizeof G);
         return 0;
     }
@@ -1318,9 +1350,11 @@ static void dialog_open(int project, int id, int col)
     G.title = mk_edit(G.f_title, ES_AUTOHSCROLL, t0, project ? L"Project name" : L"What needs doing?");
     G.desc = mk_edit(G.f_desc, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, d0, NULL);
     if (!project) G.reason = mk_edit(G.f_reason, ES_AUTOHSCROLL, r0, L"Why is it blocked? (shown on blocked cards)");
-    free((void *)t0);
-    free((void *)d0);
-    free((void *)r0);
+    G.o_title = (char *)t0; /* kept: dlg_save writes only what differs from these */
+    G.o_desc = (char *)d0;
+    G.o_reason = (char *)r0;
+    G.o_col = G.col;
+    G.o_prio = G.prio;
     SetLayeredWindowAttributes(G.h, 0, 0, LWA_ALPHA);
     EnableWindow(g_hMain, FALSE);
     ShowWindow(G.h, SW_SHOW);
@@ -1459,7 +1493,7 @@ static void drag_end(int drop)
         Board *b = edit_begin();
         if (b) {
             if (task_find(b, id)) task_place(b, id, col, col == COL_DONE && from != COL_DONE ? 0 : slot);
-            store_end();
+            edit_end(); /* a failed save is reported (and dropped by the store) */
         }
     }
     store_read_lock();
@@ -1492,7 +1526,13 @@ static void set_hot(Hit h)
 static void dpi_changed(int dpi)
 {
     g_dpi = dpi;
+    if (G.s.dc) SelectObject(G.s.dc, GetStockObject(DEFAULT_GUI_FONT)); /* the editor's surface: frees the old font */
     fonts_make();
+    if (G.h) { /* an open editor's fields keep the old (deleted) font otherwise */
+        SendMessageW(G.title, WM_SETFONT, (WPARAM)fBody, TRUE);
+        SendMessageW(G.desc, WM_SETFONT, (WPARAM)fBody, TRUE);
+        if (G.reason) SendMessageW(G.reason, WM_SETFONT, (WPARAM)fBody, TRUE);
+    }
     icons_make();
     apply_frame(g_hMain);
     g_lay_valid = 0;
@@ -1757,7 +1797,10 @@ int gui_run(void)
         MSG msg;
         DWORD r = MsgWaitForMultipleObjects(g_watch != INVALID_HANDLE_VALUE, &g_watch, FALSE, INFINITE, QS_ALLINPUT);
         if (g_watch != INVALID_HANDLE_VALUE && r == WAIT_OBJECT_0) {
-            FindNextChangeNotification(g_watch);
+            if (!FindNextChangeNotification(g_watch)) { /* the folder is gone: T_POLL still notices changes */
+                FindCloseChangeNotification(g_watch);
+                g_watch = INVALID_HANDLE_VALUE;
+            }
             SetTimer(g_hMain, T_SYNC, 60, NULL); /* settle: a save is a write and a rename */
             continue;
         }

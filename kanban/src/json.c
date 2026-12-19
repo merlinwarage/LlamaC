@@ -134,7 +134,26 @@ static int hex4(P *p, unsigned *out)
     return 1;
 }
 
-/* p->p at the opening quote; NULL on a malformed or unterminated string */
+/* length of the valid UTF-8 sequence at s (lead byte >= 0x80), 0 = invalid (overlong, surrogate, > U+10FFFF, cut) */
+static int utf8_seq(const unsigned char *s, const unsigned char *end)
+{
+    unsigned c = s[0], cp;
+    int n, i;
+    if (c >= 0xC2 && c <= 0xDF) n = 2, cp = c & 0x1F;
+    else if (c >= 0xE0 && c <= 0xEF) n = 3, cp = c & 0x0F;
+    else if (c >= 0xF0 && c <= 0xF4) n = 4, cp = c & 0x07;
+    else return 0;
+    if (end - s < n) return 0;
+    for (i = 1; i < n; i++) {
+        if ((s[i] & 0xC0) != 0x80) return 0;
+        cp = (cp << 6) | (s[i] & 0x3F);
+    }
+    if ((n == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (n == 4 && (cp < 0x10000 || cp > 0x10FFFF))) return 0;
+    return n;
+}
+
+/* p->p at the opening quote; NULL on a malformed or unterminated string. Invalid UTF-8 (a board saved as ANSI by an
+   editor) becomes U+FFFD: what we store and send is always valid UTF-8. */
 static char *pstr(P *p)
 {
     size_t cap = 32, len = 0;
@@ -146,6 +165,18 @@ static char *pstr(P *p)
         c = (unsigned char)*p->p++;
         if (c == '"') break;
         if (len + 8 >= cap) { cap *= 2; s = (char *)jrealloc(s, cap); }
+        if (c >= 0x80) {
+            int n = utf8_seq((const unsigned char *)p->p - 1, (const unsigned char *)p->end);
+            if (n) {
+                memcpy(s + len, p->p - 1, (size_t)n);
+                len += (size_t)n;
+                p->p += n - 1;
+            } else {
+                memcpy(s + len, "\xEF\xBF\xBD", 3);
+                len += 3;
+            }
+            continue;
+        }
         if (c != '\\') { s[len++] = (char)c; continue; }
         if (p->p >= p->end) { free(s); return NULL; }
         c = (unsigned char)*p->p++;
@@ -323,8 +354,9 @@ static void jb_nl(JB *b, int indent, int depth)
 {
     int i;
     if (!indent) return;
+    static const char sp[] = "\n                                                                ";
     jb_put(b, "\n");
-    for (i = 0; i < indent * depth; i++) jb_put(b, " ");
+    for (i = indent * depth; i > 0; i -= 64) jb_put(b, sp + 1 + 64 - (i < 64 ? i : 64)); /* up to 64 spaces a call */
 }
 
 static void jb_print_d(JB *b, const JVal *v, int indent, int depth)

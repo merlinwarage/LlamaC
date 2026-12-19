@@ -977,26 +977,31 @@ static int tc_from_text(const char *s, const char *idpfx, char **calls, size_t *
    "$schema" (a URL zod-based servers put on every tool) and "title"s that a generator derived from a name ("query"
    -> "Query", "search" -> "searchArguments"). A title that says more than its name is kept. ~9% of the Playwright
    server's definitions. Deterministic: the same server always gives the same tools array (cached prefix). */
+/* a character that counts in a name: ASCII letters and digits, and every byte of a non-ASCII (UTF-8) character */
+static int mcp_name_sig(unsigned char c) { return isalnum(c) || c >= 0x80; }
 static int mcp_name_norm_eq(const char *title, const char *name, const char *suffix)
-{ /* letters and digits only, any case: "Query Text" == "query_text"; name + suffix ("searchArguments") */
+{ /* letters and digits only, ASCII case ignored: "Query Text" == "query_text"; name + suffix ("searchArguments").
+     Non-ASCII bytes must match exactly, and something must match: "Name" is not the title of "_" */
     const char *n = name;
+    int same = 0;
     for (const char *t = title;; t++)
     {
-        while (*t && !isalnum((unsigned char)*t))
+        while (*t && !mcp_name_sig((unsigned char)*t))
             t++;
-        while (*n && !isalnum((unsigned char)*n))
+        while (*n && !mcp_name_sig((unsigned char)*n))
             n++;
         if (!*n && suffix)
         {
             n = suffix;
             suffix = NULL;
-            while (*n && !isalnum((unsigned char)*n))
+            while (*n && !mcp_name_sig((unsigned char)*n))
                 n++;
         }
         if (!*t || !*n)
-            return !*t && !*n && !suffix;
-        if (tolower((unsigned char)*t) != tolower((unsigned char)*n))
+            return same && !*t && !*n && !suffix;
+        if ((unsigned char)*t >= 0x80 || (unsigned char)*n >= 0x80 ? *t != *n : tolower((unsigned char)*t) != tolower((unsigned char)*n))
             return 0;
+        same++;
         n++;
     }
 }
@@ -1033,6 +1038,16 @@ static void mcp_schema_clean(J *sc, const char *name, int top)
             mcp_schema_clean(p, p->key, 0);
     if ((t = j_get(sc, "items")) != NULL)
         mcp_schema_clean(t, NULL, 0);
+    if ((t = j_get(sc, "additionalProperties")) != NULL)
+        mcp_schema_clean(t, NULL, 0);
+    for (int i = 0; i < 3; i++) /* the variants: a title of their own is kept (nothing to compare it with) */
+        if ((t = j_get(sc, i == 0 ? "anyOf" : i == 1 ? "oneOf" : "allOf")) != NULL && t->t == J_ARR)
+            for (J *e = t->child; e; e = e->next)
+                mcp_schema_clean(e, NULL, 0);
+    for (int i = 0; i < 2; i++) /* definitions are found by key ($ref), never by title: "Address": {"title": "Address"} */
+        if ((t = j_get(sc, i ? "definitions" : "$defs")) != NULL && t->t == J_OBJ)
+            for (J *p = t->child; p; p = p->next)
+                mcp_schema_clean(p, p->key, 0);
 }
 #define MCP_LAZY_SRV_BYTES 8000 /* auto: a server whose definitions are larger is loaded on demand */
 #define MCP_LAZY_MIN_BYTES 2000 /* the context budget never moves a smaller one: the catalog and the extra turn cost
