@@ -209,6 +209,8 @@ static void draw_dock_btn_dc(DRAWITEMSTRUCT *d)
     SetTextColor(dc, fg);
     DrawTextW(dc, t, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 }
+#define KANBAN_ICO 18      /* px: about the cog glyph's size */
+static HICON g_kanban_ico; /* the header's Kanban button: kanban.exe's own icon (main_window.h kanban_check) */
 static void draw_btn(DRAWITEMSTRUCT *d)
 {
     int id = (int)d->CtlID;
@@ -279,9 +281,14 @@ static void draw_btn(DRAWITEMSTRUCT *d)
         DrawTextW(dc, t, -1, &rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         return;
     }
+    if (id == IDC_KANBAN && g_kanban_ico)
+    { /* like the cog, with kanban.exe's icon in place of the glyph */
+        DrawIconEx(dc, (r.left + r.right - KANBAN_ICO) / 2, (r.top + r.bottom - KANBAN_ICO) / 2, g_kanban_ico, KANBAN_ICO, KANBAN_ICO, 0, NULL, DI_NORMAL);
+        return;
+    }
     wchar_t t[64];
     GetWindowTextW(d->hwndItem, t, 64);
-    SelectObject(dc, id == IDC_NEW || id == IDC_SEND ? hFontB : (id == IDC_SET || id == IDC_REFRESH) && hFontIcon ? hFontIcon : id == IDC_SET ? hFontSym : hFont);
+    SelectObject(dc, id == IDC_NEW || id == IDC_SEND ? hFontB : (id == IDC_SET || id == IDC_REFRESH) && hFontIcon ? hFontIcon : id == IDC_SET || id == IDC_KANBAN ? hFontSym : hFont);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, fg);
     DrawTextW(dc, t, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);

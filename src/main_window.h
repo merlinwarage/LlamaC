@@ -96,6 +96,33 @@ static LRESULT CALLBACK InputProc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     return CallWindowProcW(oldInput, h, m, w, l);
 }
+/* the header's Kanban button (like the cog, with kanban.exe's icon): shown when kanban.exe is next to llamac.exe
+   (kanban_check: at start and on each click) */
+static int g_kanban;
+static int kanban_exe(wchar_t *p) /* p: MAX_PATH; 1 when the file exists */
+{
+    DWORD n = GetModuleFileNameW(NULL, p, MAX_PATH);
+    wchar_t *s = n && n < MAX_PATH ? wcsrchr(p, L'\\') : NULL;
+    if (!s || (size_t)(s - p) + 12 >= MAX_PATH)
+        return 0;
+    wcscpy(s + 1, L"kanban.exe");
+    {
+        DWORD a = GetFileAttributesW(p);
+        return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+    }
+}
+static void kanban_check(void) /* sets g_kanban and loads the icon (theme.h g_kanban_ico) once */
+{
+    wchar_t p[MAX_PATH];
+    g_kanban = kanban_exe(p);
+    if (!g_kanban && g_kanban_ico)
+    {
+        DestroyIcon(g_kanban_ico);
+        g_kanban_ico = NULL;
+    }
+    else if (g_kanban && !g_kanban_ico && PrivateExtractIconsW(p, 0, KANBAN_ICO, KANBAN_ICO, &g_kanban_ico, NULL, 1, 0) != 1)
+        g_kanban_ico = NULL; /* no icon in the file: the button shows a board glyph */
+}
 #define CHAT_TOP_GAP 10 /* px between the header line and the chat view: the first message touched the line */
 static void layout(void)
 {
@@ -127,16 +154,18 @@ static void layout(void)
     }
     SetRect(&rcHead, x0, 0, W, 60);
     {
-        /* right to left: the cog (menu: Settings, Export, Import, Template), Copilot, Update, refresh next to the model */
-        const int ids[] = {IDC_SET, IDC_CP_FLOAT, IDC_UPDATE, IDC_REFRESH};
-        const int wd[] = {38, 84, 80, 38};
+        /* right to left: the cog (menu: Settings, Export, Import, Template), Copilot, Update, Kanban, refresh next to
+           the model */
+        const int ids[] = {IDC_SET, IDC_CP_FLOAT, IDC_UPDATE, IDC_KANBAN, IDC_REFRESH};
+        const int wd[] = {38, 84, 80, 38, 38};
         int x = W - 14;
         /* Copilot: back to the floating panel, only in copilot mode; Update: only when a newer release was found */
         ShowWindow(B(IDC_CP_FLOAT), G.copilot ? SW_SHOW : SW_HIDE);
         ShowWindow(B(IDC_UPDATE), g_upd_have ? SW_SHOW : SW_HIDE);
-        for (int i = 0; i < 4; i++)
+        ShowWindow(B(IDC_KANBAN), g_kanban ? SW_SHOW : SW_HIDE);
+        for (int i = 0; i < 5; i++)
         {
-            if ((ids[i] == IDC_CP_FLOAT && !G.copilot) || (ids[i] == IDC_UPDATE && !g_upd_have))
+            if ((ids[i] == IDC_CP_FLOAT && !G.copilot) || (ids[i] == IDC_UPDATE && !g_upd_have) || (ids[i] == IDC_KANBAN && !g_kanban))
                 continue;
             x -= wd[i];
             MoveWindow(B(ids[i]), x, 12, wd[i], 36, TRUE);
@@ -1203,6 +1232,9 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         mkbtn(h, L"Copilot", IDC_CP_FLOAT);
         mkbtn(h, L"Update", IDC_UPDATE);
         ShowWindow(B(IDC_UPDATE), SW_HIDE);
+        kanban_check();
+        mkbtn(h, L"\u25A6", IDC_KANBAN); /* the text shows only when kanban.exe has no icon (theme.h draw_btn) */
+        ShowWindow(B(IDC_KANBAN), g_kanban ? SW_SHOW : SW_HIDE);
         { /* the cog: Segoe Fluent Icons (Windows 11) or MDL2 Assets (Windows 10) "Setting" glyph, else the Unicode gear */
             static const wchar_t *const faces[] = {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"};
             HDC dc = GetDC(h);
@@ -1264,6 +1296,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         main_tip(B(IDC_UPDATE), "A newer LlamaC is available: see what is new and update (replaces llamac.exe and README.md, then restarts)");
         main_tip(B(IDC_SET), "Settings, export or import a chat, prompt template");
         main_tip(B(IDC_REFRESH), "Reconnect: read the model list and the server's properties again");
+        main_tip(B(IDC_KANBAN), "Open the Kanban board (kanban.exe next to llamac.exe)");
         root_btn_update();
         main_tip(B(IDC_ATTACH), "Attach files: images, audio, text, PDF, DOCX, XLSX. You can also drop files here or paste with Ctrl+V. With attachments waiting, a click lists them: remove one or all, or add more.");
         main_tip(B(IDC_SEND), "Send (Enter). Shift+Enter starts a new line. While the model works this is Stop, and Enter queues your message.");
@@ -1553,6 +1586,21 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         case IDC_REFRESH:
             refresh_models();
             break;
+        case IDC_KANBAN:
+        {
+            wchar_t kp[MAX_PATH], dir[MAX_PATH];
+            kanban_check();
+            if (!g_kanban || !kanban_exe(kp))
+            { /* removed since the start: hide the button */
+                layout();
+                break;
+            }
+            wcscpy(dir, kp);
+            *wcsrchr(dir, L'\\') = 0;
+            if ((INT_PTR)ShellExecuteW(hMain, L"open", kp, NULL, dir, SW_SHOWNORMAL) <= 32)
+                MessageBoxW(hMain, L"Could not start kanban.exe.", L"LlamaC", MB_OK | MB_ICONWARNING);
+            break;
+        }
         case IDC_ROOTBTN:
             act_root();
             break;

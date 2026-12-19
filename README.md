@@ -85,6 +85,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 - Dark and light themes, searchable settings, and saved prompts you pick per chat (for example Coding, Code review, Translator).
 - Portable: your chats and settings are stored next to the exe.
 - It tells you when a new version is out and can update itself.
+- If `kanban.exe` is in the same folder as `llamac.exe`, a button with the Kanban icon, next to the refresh button at the top, opens the task board.
 
 ## Quick start
 

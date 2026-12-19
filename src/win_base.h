@@ -109,7 +109,8 @@ enum
     IDC_SETSEARCH, /* 161: Settings, the search box above the section list */
     IDC_PROMPTBTN, /* 162: the Prompt button in the input box (presets.h) */
     IDC_SYSTOOLS,  /* 163: Settings, the tool set of the saved prompt being edited */
-    IDC_ROOTBTN    /* 164: main window header, the file tools root folder (left of the model list) */
+    IDC_ROOTBTN,   /* 164: main window header, the file tools root folder (left of the model list) */
+    IDC_KANBAN     /* 165: main window header, "Kanban": starts kanban.exe (only when it is next to llamac.exe) */
 };
 #define WM_APP_MSG (WM_APP + 1)
 #define WM_APP_INIT (WM_APP + 2)

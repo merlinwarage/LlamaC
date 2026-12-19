@@ -1,0 +1,3 @@
+// kanban.exe's file icon (Explorer, taskbar pin, LlamaC's header button); the window draws its own at runtime
+// (gfx.c make_app_icon, same shape). kanban.ico comes from make_icon.py.
+1 ICON "kanban.ico"

@@ -14,5 +14,7 @@ cl %CFLAGS% %CORE% tests\kanban_tests.c /Fe:obj\kanban_tests.exe /link ws2_32.li
 "%~dp0obj\kanban_tests.exe" || exit /b 1
 
 :app
-cl %CFLAGS% /GL %CORE% src\gfx.c src\gui.c src\main.c /Fe:..\dist\kanban.exe /link /LTCG /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /MANIFEST:EMBED /MANIFESTINPUT:src\kanban.manifest ws2_32.lib user32.lib gdi32.lib shell32.lib dwmapi.lib uxtheme.lib advapi32.lib || exit /b 1
+rem the file icon (res\kanban.ico from res\make_icon.py)
+rc /nologo /fo obj\kanban.res res\kanban.rc || exit /b 1
+cl %CFLAGS% /GL %CORE% src\gfx.c src\gui.c src\main.c obj\kanban.res /Fe:..\dist\kanban.exe /link /LTCG /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /MANIFEST:EMBED /MANIFESTINPUT:src\kanban.manifest ws2_32.lib user32.lib gdi32.lib shell32.lib dwmapi.lib uxtheme.lib advapi32.lib || exit /b 1
 echo Build OK: ..\dist\kanban.exe
