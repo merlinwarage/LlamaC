@@ -248,7 +248,7 @@ Models of 9B-35B lose track in long contexts, pick wrong tools when they have ma
 - **Use the smallest tool set that fits the task:** Coding, Research, Writing, or Chat.
 - **Let the `agent` tool do the long parts:** it researches, reviews a change or runs the tests in its own context and hands back only a short report, so your chat stays small. With llama.cpp it works with one slot: llama-server keeps your chat in its RAM prompt cache while the helper runs (`--cache-ram`, on by default with 8 GB). If the line under the chat says "sub-agent replaced the cache", the chat did not fit in that cache: start llama-server with a larger `--cache-ram`.
 - **Use the Think button** to turn thinking off or choose an effort level. Low effort is often enough and much faster.
-- **Add a Reminder** (Settings): a line such as "Answer in Hungarian. Keep it short." is added to every message you send, so the model doesn't forget it.
+- **Add a reminder** (Settings): a line such as "Answer in Hungarian. Keep it short." is added to every message you send, so the model doesn't forget it. **Global reminder** applies to every chat; a saved prompt can have its own **Reminder**, which replaces the global one in chats that use that prompt.
 - **Use guides** for long rules instead of a long system prompt.
 - **Set the sampling values the model's makers recommend** in Settings (Sampling).
 - **Pick a prompt per chat** with the **P** button: a coding chat and a translation chat can each keep their own prompt and tool set.
@@ -268,7 +268,7 @@ Turn on **Copilot mode** (Settings > Copilot) to keep LlamaC in the tray and ask
 Settings is one scrolling page. The list on the left jumps to a section, and the search box (`Ctrl+F`) filters the page as you type. Hover any setting to see a full explanation of what it does.
 
 - **Sampling fields left empty use the server's own values.** The grey hint in each box shows that value.
-- **Prompts:** Settings is where you write and edit saved prompts: pick one by name (or type a new name), change its text or its tool set, and press **Save** (OK saves too). Which prompt a chat uses is picked with the **P** button in the input box. Each chat remembers its own; new chats start with the one you picked last. Switching the prompt in a chat that already has messages makes a local server read the whole chat again once.
+- **Prompts:** Settings is where you write and edit saved prompts: pick one by name (or type a new name), change its text, its tool set or its reminder, and press **Save** (OK saves too). Which prompt a chat uses is picked with the **P** button in the input box. Each chat remembers its own; new chats start with the one you picked last. Switching the prompt in a chat that already has messages makes a local server read the whole chat again once.
 - **Nothing changes until you press OK.**
 
 ## Updates

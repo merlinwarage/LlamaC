@@ -15,7 +15,8 @@
 
 static const char *const PROF_KEYS[] = {"remind", "toolset", "temp", "top_k", "top_p", "min_p", "rbud", "kwargs", "tooloff", "skillon"};
 #define NPK ((int)(sizeof PROF_KEYS / sizeof PROF_KEYS[0]))
-#define PK_TOOLSET 1 /* indexes in PROF_KEYS */
+#define PK_REMIND 0 /* indexes in PROF_KEYS */
+#define PK_TOOLSET 1
 #define PK_TOOLOFF 8
 #define PK_SKILLON 9
 typedef struct

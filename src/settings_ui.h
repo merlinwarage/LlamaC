@@ -41,16 +41,16 @@ static void strip_cr(char *s)
 }
 
 /* ---------- saved prompts: Settings only edits them; the Prompt button in the input box picks the one each chat uses
-   (presets.h). The editor: name combo, Save, Delete, the text, and the prompt's tool set (hSysTools). The other
-   values a prompt stores (reminder, sampling, thinking budget, kwargs, tools off, skills) stay as they are in
-   prompts.json; picking a prompt here applies nothing. */
-static HWND hSysEdit, hSysCombo, hSysTools;
+   (presets.h). The editor: name combo, Save, Delete, the text, the prompt's tool set (hSysTools) and its reminder
+   (hSysRem; non-empty replaces the Global reminder). The other values a prompt stores (sampling, thinking budget,
+   kwargs, tools off, skills) stay as they are in prompts.json; picking a prompt here applies nothing. */
+static HWND hSysEdit, hSysCombo, hSysTools, hSysRem;
 static Cfg *s_view; /* what the page shows: G with the global values of what a chat's prompt can set (prof_base_put) */
 
-/* combo box text, trimmed (caller frees) */
-static char *sysp_combo_name(void)
+/* a control's text, blanks around it trimmed (caller frees); "" without the control */
+static char *sysp_trimmed(HWND c)
 {
-    char *t = get_text(hSysCombo), *s = t, *e;
+    char *t = c ? get_text(c) : xstrdup(""), *s = t, *e;
     while (*s == ' ' || *s == '\t')
         s++;
     e = s + strlen(s);
@@ -59,6 +59,7 @@ static char *sysp_combo_name(void)
     memmove(t, s, strlen(s) + 1);
     return t;
 }
+static char *sysp_combo_name(void) { return sysp_trimmed(hSysCombo); }
 static void sysp_fill_combo(const char *sel)
 {
     SendMessageW(hSysCombo, CB_RESETCONTENT, 0, 0);
@@ -93,6 +94,7 @@ static void sysp_tools_fill(HWND cb)
     }
 }
 static int sysp_ts(const SysPrompt *p) { return p->vals[PK_TOOLSET] && p->vals[PK_TOOLSET][0] ? atoi(p->vals[PK_TOOLSET]) : -1; }
+static const char *sysp_rem(const SysPrompt *p) { return p->vals[PK_REMIND] ? p->vals[PK_REMIND] : ""; }
 static void sysp_on_select(void)
 {
     int k = (int)SendMessageW(hSysCombo, CB_GETCURSEL, 0, 0);
@@ -104,12 +106,18 @@ static void sysp_on_select(void)
     free(w);
     if (hSysTools)
         ts_combo_set(hSysTools, sysp_ts(&sysP[k]));
+    if (hSysRem)
+    {
+        w = w_from(sysp_rem(&sysP[k]));
+        SetWindowTextW(hSysRem, w);
+        free(w);
+    }
 }
-/* the editor's text and tool set under the name in the box (a new prompt or a changed one). quiet (OK): no message,
-   and an unnamed or empty new prompt is not made. 1 = stored or nothing to store */
+/* the editor's text, tool set and reminder under the name in the box (a new prompt or a changed one). quiet (OK): no
+   message, and an unnamed or empty new prompt is not made. 1 = stored or nothing to store */
 static int sysp_store(HWND h, int quiet)
 {
-    char *nm = sysp_combo_name(), *tx, v[16];
+    char *nm = sysp_combo_name(), *tx, *rem, v[16];
     int k, ts = hSysTools ? ts_combo_get(hSysTools) : -1;
     if (!*nm)
     {
@@ -122,15 +130,19 @@ static int sysp_store(HWND h, int quiet)
     }
     tx = get_text(hSysEdit);
     strip_cr(tx);
+    rem = sysp_trimmed(hSysRem);
     k = sysp_find(nm);
-    if ((k >= 0 && !strcmp(sysP[k].text, tx) && sysp_ts(&sysP[k]) == ts) || (k < 0 && quiet && !*tx))
+    if ((k >= 0 && !strcmp(sysP[k].text, tx) && sysp_ts(&sysP[k]) == ts && !strcmp(sysp_rem(&sysP[k]), rem)) ||
+        (k < 0 && quiet && !*tx && !*rem))
     { /* unchanged, or a name typed without text */
+        free(rem);
         free(tx);
         free(nm);
         return 1;
     }
     if (k < 0 && (k = sysp_add(nm, "")) < 0)
     {
+        free(rem);
         free(tx);
         free(nm);
         return 0;
@@ -141,6 +153,13 @@ static int sysp_store(HWND h, int quiet)
     free(sysP[k].vals[PK_TOOLSET]);
     snprintf(v, sizeof v, "%d", ts);
     sysP[k].vals[PK_TOOLSET] = ts < 0 ? NULL : xstrdup(v);
+    if (*rem || sysP[k].vals[PK_REMIND]) /* emptied: kept as "" (= the global reminder), never added to a prompt without it */
+    {
+        free(sysP[k].vals[PK_REMIND]);
+        sysP[k].vals[PK_REMIND] = rem;
+    }
+    else
+        free(rem);
     sysp_save();
     sysp_fill_combo(sysP[k].name);
     free(nm);
@@ -149,18 +168,20 @@ static int sysp_store(HWND h, int quiet)
 /* OK: edits made in the editor are kept, as Save would; text without a name stops OK. 0 = stay in the dialog */
 static int sysp_commit(HWND h)
 {
-    char *nm, *tx;
+    char *nm, *tx, *rem;
     int empty;
     if (!hSysCombo || !hSysEdit)
         return 1;
     nm = sysp_combo_name();
     tx = get_text(hSysEdit);
-    empty = !*nm && *tx;
+    rem = sysp_trimmed(hSysRem);
+    empty = !*nm && (*tx || *rem);
     free(nm);
     free(tx);
+    free(rem);
     if (empty)
     {
-        MessageBoxW(h, L"The prompt text has no name, so it would be lost. Type a name in the box above it (then OK saves it), or clear the text.",
+        MessageBoxW(h, L"The prompt text or reminder has no name, so it would be lost. Type a name in the box above it (then OK saves it), or clear them.",
                     L"Saved prompts", MB_OK | MB_ICONINFORMATION);
         SetFocus(hSysCombo);
         return 0;
@@ -190,6 +211,8 @@ static void sysp_on_delete(HWND h)
     SetWindowTextW(hSysEdit, L"");
     if (hSysTools)
         ts_combo_set(hSysTools, -1);
+    if (hSysRem)
+        SetWindowTextW(hSysRem, L"");
 }
 
 /* Windows folder dialog; path is the start folder on entry and the choice on return. 1 = chosen. */
@@ -262,10 +285,11 @@ static const SItem SLAY[] = {
      "Model name sent with each request. Normally chosen in the list at the top of the main window; type one here when the server does not list its models (the name from the provider's docs, e.g. gpt-4.1 or claude-opus-5-5)."},
 
     {"#", "Prompts", "Saved prompts. The Prompt button in the input box picks one for each chat; here you write and edit them.", NULL, 0xE8BD},
-    {"sys", "Saved prompts", "Pick a prompt to edit it, or type a new name. Save (or OK) stores the text and its tool set.",
-     "Kept in data\\prompts.json. A chat sends its prompt's text as the system message, with the prompt's tool set. Other values a prompt stores (reminder, sampling, thinking budget, kwargs, tools switched off) are kept as they are; what a prompt does not set comes from the settings on this page."},
-    {"remind", "Reminder", "Added to the end of your message when it is sent and kept with it; not shown.",
-     "A few words added to the end of your message when it is sent, e.g. 'Answer in Hungarian. Keep it short.' Small models follow instructions at the end of the context better than ones at the start. It stays with each message it was sent with (not shown), so the server's prompt cache stays valid; a few tokens per message."},
+    {"sys", "Saved prompts", "Pick a prompt to edit it, or type a new name. Save (or OK) stores the text, its tool set and its reminder.",
+     "Kept in data\\prompts.json. A chat sends its prompt's text as the system message, with the prompt's tool set; the prompt's reminder, when it has one, replaces the Global reminder. Other values a prompt stores (sampling, thinking budget, kwargs, tools switched off) are kept as they are; what a prompt does not set comes from the settings on this page."},
+    {"remind", "Global reminder", "Added to the end of your message when it is sent and kept with it; not shown. A prompt's own reminder replaces it.",
+     "A few words added to the end of your message when it is sent, e.g. 'Answer in Hungarian. Keep it short.' Small models follow instructions at the end of the context better than ones at the start. It stays with each message it was sent with (not shown), so the server's prompt cache stays valid; a few tokens per message. "
+     "Used by chats whose prompt has no reminder of its own: a prompt's reminder (Saved prompts above) replaces this one, it is not added to it."},
 
     {"#", "Sampling", "Empty = the server's value (shown grey in the box).", NULL, 0xE9E9},
     {"temp", "Temperature", "Lower is focused and repeatable, higher is more varied.", "Randomness. Lower = focused and repeatable, higher = more varied. Empty = server value (shown grey in the box)."},
@@ -394,8 +418,9 @@ static const SItem SLAY[] = {
    coordinates (scroll position 0); painting subtracts setScrollY. */
 typedef struct
 {
-    RECT rc, tr, dr;
+    RECT rc, tr, dr, lr;
     wchar_t *title, *desc;
+    const wchar_t *lab; /* a label left of a control inside the card (lr), e.g. "Reminder" in the prompt editor */
     HWND tgl;         /* a click anywhere on the card flips its switch */
     const SItem *it;  /* what the search looks in */
     int sec, hid, dy; /* its section; hidden by the search; dy = move of the last re-layout */
@@ -964,6 +989,12 @@ static void setpage_paint(HDC dc, const RECT *clip)
         SelectObject(dc, hFont);
         SetTextColor(dc, c->off ? cDim : cFg);
         DrawTextW(dc, c->title, -1, &t, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        if (c->lab)
+        {
+            RECT lr = c->lr;
+            OffsetRect(&lr, 0, -sy);
+            DrawTextW(dc, c->lab, -1, &lr, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        }
         if (c->desc || c->off)
         {
             SelectObject(dc, hFontS);
@@ -1340,6 +1371,7 @@ static void setpage_filter(void)
             OffsetRect(&c->rc, 0, c->dy);
             OffsetRect(&c->tr, 0, c->dy);
             OffsetRect(&c->dr, 0, c->dy);
+            OffsetRect(&c->lr, 0, c->dy);
             y += c->rc.bottom - c->rc.top + 6;
         }
     }
@@ -1672,7 +1704,7 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         DestroyWindow(h);
         return 0;
     case WM_DESTROY:
-        hSysEdit = hSysCombo = hSysTools = NULL;
+        hSysEdit = hSysCombo = hSysTools = hSysRem = NULL;
         free(s_view);
         s_view = NULL;
         prompt_sync(1); /* edited prompts or global values: the shown chat follows */
@@ -1960,7 +1992,7 @@ static void show_settings(void)
         {
             rowH = isSys ? 170 : 34;
             rowY = y + 16 + th + 12;
-            ch = 16 + th + 12 + rowH + 16 + (isSys ? 44 : 0); /* the prompt editor: its tool set under the text */
+            ch = 16 + th + 12 + rowH + 16 + (isSys ? 44 + 44 : 0); /* the prompt editor: tool set, reminder under the text */
             ty = y + 16;
         }
         else
@@ -2024,6 +2056,15 @@ static void show_settings(void)
             ts_combo_set(hSysTools, -1);
             ShowWindow(hSysTools, SW_SHOW);
             tip_add(tt, hSysTools, "The tool set of chats that use this prompt. \"The global setting\": the Tool set setting below. Saved with Save or OK.");
+            { /* "Reminder [ box ]" under the tool set */
+                int ry = rowY + rowH + 54, lw = 90;
+                c->lab = L"Reminder";
+                SetRect(&c->lr, cx + 18, ry, cx + 18 + lw, ry + 34);
+                hSysRem = set_field(pg, cx + 18 + lw, ry, fw - lw, 34, L"", 0, 0);
+                SendMessageW(hSysRem, EM_SETLIMITTEXT, (WPARAM)(sizeof G.remind - 1), 0);
+                SendMessageW(hSysRem, EM_SETCUEBANNER, TRUE, (LPARAM)L"Empty: the Global reminder below");
+                tip_add(tt, hSysRem, "Added to the end of your message in chats that use this prompt, instead of the Global reminder below (not added to it). Empty: the Global reminder. Saved with Save or OK.");
+            }
             sysp_on_select();
         }
         else if (!strcmp(f->key, "toolset"))
