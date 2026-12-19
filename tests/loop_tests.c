@@ -448,6 +448,7 @@ static void t_io(void)
     int k = add(c, c->root, ROLE_SYS, "note");
     c->n[k].loop = 1;
     setstr(&c->n[k].xnotes, "- a\n  b\n- c\n"); /* every saved note in full (read_note), never sent */
+    setstr(&c->n[k].orig, "typed\n\npasted"); /* full original prompt of a summary, for the copy only */
     k = add(c, k, ROLE_USER, "go");
     c->n[k].mid = 1; /* a message sent between tool rounds (not a loop flag, but the same file format) */
     c->loop_part = 3;
@@ -463,6 +464,7 @@ static void t_io(void)
     CHECK(d && d->n[1].loop == 1 && d->n[2].loop == 0);
     CHECK(d && d->n[1].xnotes && !strcmp(d->n[1].xnotes, "- a\n  b\n- c\n") && !d->n[2].xnotes);
     CHECK(d && d->n[2].mid == 1 && d->n[1].mid == 0);
+    CHECK(d && d->n[1].orig && !strcmp(d->n[1].orig, "typed\n\npasted") && !d->n[2].orig);
     j_free(o);
     free(s.p);
     conv_free(c);

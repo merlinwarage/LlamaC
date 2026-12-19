@@ -64,6 +64,9 @@ typedef struct
                            the previous user message, the request adds ROOT_CHANGED_FMT to this message (request.h) */
     char *diff;         /* tool result of a file change: what it changed (textops.h tx_udiff, made when the tool ran);
                            shown as the diff card (render.h), saved as "llamacDiff", never sent to the model */
+    char *orig;         /* compression summary node: the original prompt in full, as the user gave it (typed text and long
+                           pastes, node_prompt), for the chat-list "Copy original prompt" only. Saved as
+                           "llamacOrigPrompt", never sent; NULL = same as `reasoning` */
     int diff_open;      /* diff card of a long diff opened by a click (memory only) */
     int fitm;           /* tool result: what request fitting did to it last time (request.h fit_plan): 0 sent, 1 stub,
                            2 clipped to fitcap. Memory only; reused so the cached prefix stays the same */
@@ -179,6 +182,7 @@ static void conv_free(Conv *c)
         free(n->root);
         free(n->xnotes);
         free(n->diff);
+        free(n->orig);
         for (int k = 0; k < n->ntk; k++)
             free(n->tk[k].alts);
         free(n->tk);
@@ -244,6 +248,22 @@ static int conv_path(Conv *c, int **out)
         a[--k] = i;
     *out = a;
     return n;
+}
+
+/* name of the attachment a long paste becomes (main_window.h, Long paste as attachment setting) */
+#define PASTE_ATT_NAME "pasted-text.txt"
+/* a user message as the user wrote it: its text, then every long paste that became an attachment. Files the user
+   attached are not part of it. Used for the original prompt (chat-list copy, compression summary). */
+static void node_prompt(SB *o, const Node *m)
+{
+    sb_puts(o, m->content ? m->content : "");
+    for (int i = 0; i < m->na; i++)
+        if (m->att[i].kind == ATT_TEXT && m->att[i].data && m->att[i].name && !strcmp(m->att[i].name, PASTE_ATT_NAME))
+        {
+            if (o->p && o->p[0])
+                sb_puts(o, "\n\n");
+            sb_puts(o, m->att[i].data);
+        }
 }
 
 #endif /* LLAMAC_CHAT_TREE_H */

@@ -1460,17 +1460,21 @@ static void act_branch_token(int node, int tok, const char *alt)
     start_gen_px(m->parent, 0, sbs(&pre));
     free(pre.p);
 }
-/* the prompt that started the chat: the first user message, or the one stored in a compression summary */
-static const char *conv_orig_prompt(Conv *c)
+/* the prompt that started the chat: the first user message with its long pastes, or the one stored in a compression
+   summary (its full copy `orig` when there is one). Allocated: the caller frees it. */
+static char *conv_orig_prompt(Conv *c)
 {
+    SB s = {0};
     for (int i = c->leaf; i >= 0; i = c->n[i].parent)
         if (c->n[i].parent == c->root || c->n[i].parent < 0)
         {
             if (c->n[i].role == ROLE_SYS)
-                return c->n[i].reasoning;
-            return c->n[i].role == ROLE_USER ? c->n[i].content : "";
+                sb_puts(&s, c->n[i].orig ? c->n[i].orig : c->n[i].reasoning ? c->n[i].reasoning : "");
+            else if (c->n[i].role == ROLE_USER)
+                node_prompt(&s, &c->n[i]);
+            break;
         }
-    return "";
+    return s.p ? s.p : xstrdup("");
 }
 static void clip_put(const char *utf8, const char *okmsg)
 {

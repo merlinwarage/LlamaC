@@ -76,7 +76,7 @@ static LRESULT CALLBACK InputProc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (t && wcslen(t) > 2000)
             {
                 char *u = u_from(t);
-                pend_add(ATT_TEXT, "pasted-text.txt", u, "text/plain");
+                pend_add(ATT_TEXT, PASTE_ATT_NAME, u, "text/plain");
                 free(u);
                 GlobalUnlock(g);
                 CloseClipboard();
@@ -1038,18 +1038,26 @@ static int compact_apply(const char *text)
             Node *kn;
             Node *op;
             setstr(&tc->n[s].content, nl2 + 1);
-            { /* keep the original prompt: the summary node's `reasoning` field holds it (inherited when
-                 an earlier summary is compressed again) */
+            { /* keep the original prompt: the summary node's `reasoning` field holds it for the model, its
+                 `orig` field the full one (with long pastes) for the copy only; both inherited when an earlier
+                 summary is compressed again */
                 int t = keep;
                 while (tc->n[t].parent >= 0 && tc->n[t].parent != tc->root)
                     t = tc->n[t].parent;
                 const char *orig = tc->n[t].role == ROLE_SYS    ? tc->n[t].reasoning
                                    : tc->n[t].role == ROLE_USER ? tc->n[t].content
                                                                 : "";
-                SB o = {0};
+                SB o = {0}, u = {0};
                 compact_clip(&o, orig, 20000);
                 setstr(&tc->n[s].reasoning, o.p ? o.p : "");
+                if (tc->n[t].role == ROLE_SYS && tc->n[t].orig)
+                    sb_puts(&u, tc->n[t].orig);
+                else if (tc->n[t].role == ROLE_USER)
+                    node_prompt(&u, &tc->n[t]);
+                if (u.p && strcmp(u.p, sbs(&o))) /* kept only when it differs: a paste, or clipped */
+                    setstr(&tc->n[s].orig, u.p);
                 free(o.p);
+                free(u.p);
             }
             kn = &tc->n[keep];
             op = &tc->n[kn->parent];

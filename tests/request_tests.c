@@ -1526,9 +1526,29 @@ static void t_effort_levels(void)
     CHECK(effort_levels_from_error("Invalid reasoning_effort 'x'. Supported values are: 'low', 'medium' or 'high'", o, sizeof o) &&
           !strcmp(o, "|low|medium|high|"));
 }
+static void t_node_prompt(void)
+{ /* the original prompt: the typed text and every long paste, never a file the user attached */
+    Conv *c = conv_new();
+    int u = add(c, c->root, ROLE_USER, "Fix this:");
+    SB s = {0};
+    att_add(&c->n[u], ATT_TEXT, PASTE_ATT_NAME, "long pasted text", "text/plain");
+    att_add(&c->n[u], ATT_TEXT, "spec.txt", "a file", "text/plain");
+    att_add(&c->n[u], ATT_TEXT, PASTE_ATT_NAME, "second paste", "text/plain");
+    node_prompt(&s, &c->n[u]);
+    CHECK(!strcmp(sbs(&s), "Fix this:\n\nlong pasted text\n\nsecond paste"));
+    free(s.p);
+    s.p = NULL;
+    s.n = s.cap = 0;
+    setstr(&c->n[u].content, "");
+    node_prompt(&s, &c->n[u]); /* only a paste: no blank lines before it */
+    CHECK(!strcmp(sbs(&s), "long pasted text\n\nsecond paste"));
+    free(s.p);
+    conv_free(c);
+}
 int main(int argc, char **argv)
 {
     t_effort_levels();
+    t_node_prompt();
     Cfg g;
     cfg_defaults(&g);
     g_out = argc > 1 ? argv[1] : NULL;

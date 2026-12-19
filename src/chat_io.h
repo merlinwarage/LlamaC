@@ -128,6 +128,11 @@ static void conv_json(SB *s, Conv *c)
             sb_puts(s, ",\"llamacLoopNotes\":");
             sb_json(s, m->xnotes);
         }
+        if (m->orig && *m->orig)
+        {
+            sb_puts(s, ",\"llamacOrigPrompt\":");
+            sb_json(s, m->orig);
+        }
         if (m->diff && *m->diff)
         {
             sb_puts(s, ",\"llamacDiff\":");
@@ -280,6 +285,8 @@ static Conv *conv_from_json(J *o, int newid)
             setstr(&nd->root, s);
         if ((s = j_str(j_get(e, "llamacLoopNotes"))) != NULL && *s)
             setstr(&nd->xnotes, s);
+        if ((s = j_str(j_get(e, "llamacOrigPrompt"))) != NULL && *s)
+            setstr(&nd->orig, s);
         if ((s = j_str(j_get(e, "llamacDiff"))) != NULL && *s)
             setstr(&nd->diff, s);
         nd->ts = (long long)j_num(j_get(e, "timestamp"), (double)nd->ts);

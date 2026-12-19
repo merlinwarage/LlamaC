@@ -389,7 +389,9 @@ static void conv_menu(int item, int x, int y)
     else
     {
         AppendMenuW(m, MF_STRING, IDM_RENAME, L"Rename...");
-        AppendMenuW(m, MF_STRING | (conv_orig_prompt(c)[0] ? 0 : MF_GRAYED), IDM_COPYPROMPT, L"Copy original prompt");
+        char *op = conv_orig_prompt(c);
+        AppendMenuW(m, MF_STRING | (op[0] ? 0 : MF_GRAYED), IDM_COPYPROMPT, L"Copy original prompt");
+        free(op);
     }
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, IDM_MARK, mk == 1 ? L"Unselect\tCtrl+click" : L"Select\tCtrl+click");
@@ -415,7 +417,11 @@ static void conv_menu(int item, int x, int y)
             return;
     }
     if (cmd == IDM_COPYPROMPT)
-        clip_put(conv_orig_prompt(c), "Original prompt copied");
+    {
+        char *op = conv_orig_prompt(c);
+        clip_put(op, "Original prompt copied");
+        free(op);
+    }
     else if (cmd == IDM_TOGGLE)
         group_toggle(item);
     else if (cmd == IDM_MARK)
