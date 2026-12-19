@@ -187,7 +187,10 @@ static int mcp_handshake(McpSrv *s, int idx, char *err, size_t es, int *ntools)
             mcp_sanitize_name(tn, sizeof tn, nm);
             snprintf(full, sizeof full, "%.20s__%.40s", sn, tn);
             if (sc && sc->t == J_OBJ)
+            {
+                mcp_schema_clean(sc, nm, 1); /* tools_core.h: "$schema", generated titles */
                 j_dump(&sj, sc);
+            }
             sb_puts(&dsc, "[");
             sb_puts(&dsc, s->name);
             sb_puts(&dsc, "] ");

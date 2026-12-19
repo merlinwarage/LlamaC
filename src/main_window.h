@@ -1302,6 +1302,9 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_APP_UPDATE:
         upd_msg(w, l);
         return 0;
+    case WM_APP_CHATS:
+        chats_take((ChatBatch *)l);
+        return 0;
     case WM_APP_MODELS:
         if (models_done((ModelsJob *)l) && g_srv_wait)
             srv_wait_end(); /* a send waited for this server check */
@@ -1320,6 +1323,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             convs_add(conv_new());
         qsort(convs, (size_t)nconv, sizeof(Conv *), cmp_mod);
         select_conv(convs[0]);
+        chats_load_start(h); /* the other chats, on a thread: the window is already usable */
         if (!g_ev_on)
             refresh_models();
         kb_scan_async(); /* knowledge folder: index in the background */
@@ -1328,8 +1332,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         cp_apply(); /* copilot mode: tray icon and hotkey */
         if (G.copilot)
             cp_show(); /* the main window stays hidden (WinMain did not show it) */
-        if (!g_ev_on)
-            load_fail_show(); /* chat files that are not in the list (too large, damaged) */
+        if (!g_ev_on && !g_chats_loading)
+            load_fail_show(); /* chat files that are not in the list (too large, damaged); else when loading ends */
         ev_start(); /* --run test mode: send the prompt */
         return 0;
     case WM_SIZE:

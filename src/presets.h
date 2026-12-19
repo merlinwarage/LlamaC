@@ -385,6 +385,7 @@ static void prompt_sync(int force)
 }
 /* at start, after load_all: the saved prompts, the move from one global prompt to prompts per chat, the global
    values; chats from before have their prompt pinned to the one in use, so nothing changes for them */
+static char g_pin_sys[sizeof G.sysname]; /* the prompt chats without one get pinned to (conv_ui.h chats_take) */
 static void prompts_init(void)
 {
     int save = 0;
@@ -427,6 +428,7 @@ static void prompts_init(void)
         sysp_bad_msg(NULL);
 #endif
     prof_base_take(&G);
+    snprintf(g_pin_sys, sizeof g_pin_sys, "%s", G.sysname); /* the same pin for chats the loader adds later */
     for (int i = 0; i < nconv; i++)
         if (!convs[i]->prompt)
         { /* saved now: a pin kept only in memory would follow the next pick after a restart */

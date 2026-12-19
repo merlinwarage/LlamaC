@@ -294,6 +294,107 @@ static void load_conv_json(const char *text)
         convs_add(c);
     j_free(r);
 }
+/* ---------- chat loading: start-up reads only the newest chat file; the rest are read and parsed on a thread and
+   handed to the UI thread in batches (WM_APP_CHATS -> conv_ui.h chats_take), which alone adds them to convs. A cold
+   start once took ~10 s with every chat read before the window showed. ---------- */
+typedef struct ChatFile
+{
+    wchar_t name[MAX_PATH];
+    unsigned long long t; /* last write time: newest first */
+} ChatFile;
+#define CHAT_BATCH 32
+typedef struct ChatBatch
+{
+    int n, nf, done;
+    Conv *v[CHAT_BATCH];
+    struct
+    {
+        wchar_t name[MAX_PATH];
+        const char *why;
+    } f[8];
+} ChatBatch;
+static ChatFile *g_cl_files;
+static int g_cl_n, g_cl_next, g_cl_found;
+static volatile LONG g_chats_loading; /* 1 while the loader runs: the chat list is not complete yet */
+static int chatfile_newer(const void *a, const void *b)
+{
+    unsigned long long x = ((const ChatFile *)a)->t, y = ((const ChatFile *)b)->t;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+/* reads and parses one chat file (any thread: no shared state); *out NULL -> the reason */
+static const char *chat_file_load(const wchar_t *name, Conv **out)
+{
+    wchar_t fp[MAX_PATH];
+    size_t len = 0;
+    unsigned char *b;
+    *out = NULL;
+    _snwprintf(fp, MAX_PATH, L"%ls\\chats\\%ls", dataDir, name);
+    fp[MAX_PATH - 1] = 0;
+    if ((b = read_file_max(fp, &len, CHAT_MAX_BYTES)) == NULL)
+        return len > CHAT_MAX_BYTES ? "larger than 1 GB" : "cannot be read or not enough memory";
+    {
+        J *r = json_parse((char *)b);
+        *out = r ? conv_from_json(r, 0) : NULL;
+        j_free(r);
+    }
+    free(b);
+    return *out ? NULL : len ? "not a valid chat file - damaged?" : "empty file";
+}
+static DWORD WINAPI chats_loader(LPVOID arg)
+{
+    HWND to = (HWND)arg;
+    ChatBatch *b = (ChatBatch *)calloc(1, sizeof *b);
+    DWORD t0 = GetTickCount();
+    for (int i = g_cl_next; i < g_cl_n; i++)
+    {
+        Conv *c;
+        const char *why = chat_file_load(g_cl_files[i].name, &c);
+        if (c)
+            b->v[b->n++] = c;
+        else
+        {
+            wcscpy(b->f[b->nf].name, g_cl_files[i].name);
+            b->f[b->nf++].why = why;
+        }
+        if (b->n == CHAT_BATCH || b->nf == 8 || GetTickCount() - t0 > 150)
+        { /* hand over what is ready: the list fills while the rest loads */
+            PostMessageW(to, WM_APP_CHATS, 0, (LPARAM)b);
+            b = (ChatBatch *)calloc(1, sizeof *b);
+            t0 = GetTickCount();
+        }
+    }
+    b->done = 1;
+    PostMessageW(to, WM_APP_CHATS, 0, (LPARAM)b);
+    return 0;
+}
+/* WM_APP_INIT: the other chat files, in the background */
+static void chats_load_start(HWND to)
+{
+    HANDLE th;
+    if (g_cl_next >= g_cl_n)
+        return;
+    g_chats_loading = 1;
+    th = CreateThread(NULL, 0, chats_loader, to, 0, NULL);
+    if (th)
+        CloseHandle(th);
+    else
+    { /* no thread: load them here, as before */
+        g_chats_loading = 0;
+        for (int i = g_cl_next; i < g_cl_n; i++)
+        {
+            Conv *c;
+            const char *why = chat_file_load(g_cl_files[i].name, &c);
+            if (c)
+            {
+                convs_add(c);
+                c->dirty = 0;
+            }
+            else
+                load_fail_note(g_cl_files[i].name, why);
+        }
+        g_cl_next = g_cl_n;
+    }
+}
 static void load_all(void)
 {
     wchar_t p[MAX_PATH], pat[MAX_PATH];
@@ -353,33 +454,46 @@ static void load_all(void)
     {
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW(pat, &fd);
+        int cap = 0, nf = 0, i;
         if (h != INVALID_HANDLE_VALUE)
         {
             do
             {
-                wchar_t fp[MAX_PATH];
                 if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
                     continue;
-                _snwprintf(fp, MAX_PATH, L"%ls\\chats\\%ls", dataDir, fd.cFileName);
-                fp[MAX_PATH - 1] = 0;
-                if ((b = read_file_max(fp, &len, CHAT_MAX_BYTES)) != NULL)
+                if (nf == cap)
                 {
-                    int before = nconv;
-                    load_conv_json((char *)b);
-                    if (nconv > before)
-                        convs[nconv - 1]->dirty = 0;
-                    else
-                        load_fail_note(fd.cFileName, len ? "not a valid chat file - damaged?" : "empty file");
-                    free(b);
+                    cap = cap ? cap * 2 : 64;
+                    g_cl_files = (ChatFile *)realloc(g_cl_files, (size_t)cap * sizeof *g_cl_files);
                 }
-                else
-                    load_fail_note(fd.cFileName, len > CHAT_MAX_BYTES ? "larger than 1 GB" : "cannot be read or not enough memory");
+                wcsncpy(g_cl_files[nf].name, fd.cFileName, MAX_PATH - 1);
+                g_cl_files[nf].name[MAX_PATH - 1] = 0;
+                g_cl_files[nf].t = ((unsigned long long)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+                nf++;
             } while (FindNextFileW(h, &fd));
             FindClose(h);
         }
+        g_cl_found = nf;
+        if (nf)
+            qsort(g_cl_files, (size_t)nf, sizeof *g_cl_files, chatfile_newer);
+        /* the newest file now (the chat shown first); the rest by chats_load_start once the window is up */
+        for (i = 0; i < nf && !nconv; i++)
+        {
+            Conv *c;
+            const char *why = chat_file_load(g_cl_files[i].name, &c);
+            if (c)
+            {
+                convs_add(c);
+                c->dirty = 0;
+            }
+            else
+                load_fail_note(g_cl_files[i].name, why);
+        }
+        g_cl_next = i;
+        g_cl_n = nf;
     }
     data_path(L"chats.json", p);
-    if (!nconv && (b = read_file_max(p, &len, CHAT_MAX_BYTES)) != NULL)
+    if (!nconv && !g_cl_found && (b = read_file_max(p, &len, CHAT_MAX_BYTES)) != NULL)
     { /* first start after updating from the single-file format */
         J *r = json_parse((char *)b);
         if (r && r->t == J_ARR)

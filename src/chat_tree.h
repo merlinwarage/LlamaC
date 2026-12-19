@@ -104,7 +104,8 @@ static void gid_touch(void) { g_gid_gen++; }
 
 static Conv *g_rd_conv;  /* render.h: conversation currently shown in the chat view */
 static unsigned g_ctr;
-static void mkid(char *out) { snprintf(out, 40, "%llx-%x", (unsigned long long)time(NULL), ++g_ctr); }
+/* atomic: the background chat loader (storage.h) makes nodes while the UI thread does */
+static void mkid(char *out) { snprintf(out, 40, "%llx-%lx", (unsigned long long)time(NULL), (unsigned long)_InterlockedIncrement((volatile long *)&g_ctr)); }
 static void kid_add(Conv *c, int parent, int i)
 {
     Node *p = &c->n[parent];

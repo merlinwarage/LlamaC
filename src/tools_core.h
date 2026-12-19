@@ -973,6 +973,67 @@ static int tc_from_text(const char *s, const char *idpfx, char **calls, size_t *
    A large server's tool definitions are not sent with every request; the model gets a short catalog (server and
    tool names) and two tools: mcp_tools (the definitions it needs) and mcp_call (runs one). That saves context and,
    with many tools, wrong tool choices; it costs one extra model turn when the server is first used in a chat. */
+/* ---------- imported MCP schemas: drop what only costs tokens ----------
+   "$schema" (a URL zod-based servers put on every tool) and "title"s that a generator derived from a name ("query"
+   -> "Query", "search" -> "searchArguments"). A title that says more than its name is kept. ~9% of the Playwright
+   server's definitions. Deterministic: the same server always gives the same tools array (cached prefix). */
+static int mcp_name_norm_eq(const char *title, const char *name, const char *suffix)
+{ /* letters and digits only, any case: "Query Text" == "query_text"; name + suffix ("searchArguments") */
+    const char *n = name;
+    for (const char *t = title;; t++)
+    {
+        while (*t && !isalnum((unsigned char)*t))
+            t++;
+        while (*n && !isalnum((unsigned char)*n))
+            n++;
+        if (!*n && suffix)
+        {
+            n = suffix;
+            suffix = NULL;
+            while (*n && !isalnum((unsigned char)*n))
+                n++;
+        }
+        if (!*t || !*n)
+            return !*t && !*n && !suffix;
+        if (tolower((unsigned char)*t) != tolower((unsigned char)*n))
+            return 0;
+        n++;
+    }
+}
+static void mcp_j_del(J *o, J *victim)
+{
+    for (J **pp = &o->child; *pp; pp = &(*pp)->next)
+        if (*pp == victim)
+        {
+            *pp = victim->next;
+            victim->next = NULL;
+            j_free(victim);
+            return;
+        }
+}
+/* sc: a schema object; name: the tool (top level) or the property it describes */
+static void mcp_schema_clean(J *sc, const char *name, int top)
+{
+    static const char *const sfx[] = {"Arguments", "Args", "Input", "Params", "Parameters", "Request"};
+    J *t, *props;
+    if (!sc || sc->t != J_OBJ)
+        return;
+    if (top && (t = j_get(sc, "$schema")) != NULL)
+        mcp_j_del(sc, t);
+    if (name && (t = j_get(sc, "title")) != NULL && t->t == J_STR)
+    {
+        int auto_title = mcp_name_norm_eq(t->str, name, NULL);
+        for (int i = 0; top && !auto_title && i < (int)(sizeof sfx / sizeof *sfx); i++)
+            auto_title = mcp_name_norm_eq(t->str, name, sfx[i]);
+        if (auto_title)
+            mcp_j_del(sc, t);
+    }
+    if ((props = j_get(sc, "properties")) != NULL && props->t == J_OBJ)
+        for (J *p = props->child; p; p = p->next)
+            mcp_schema_clean(p, p->key, 0);
+    if ((t = j_get(sc, "items")) != NULL)
+        mcp_schema_clean(t, NULL, 0);
+}
 #define MCP_LAZY_SRV_BYTES 8000 /* auto: a server whose definitions are larger is loaded on demand */
 #define MCP_LAZY_MIN_BYTES 2000 /* the context budget never moves a smaller one: the catalog and the extra turn cost
                                    about what it saves */

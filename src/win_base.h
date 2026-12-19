@@ -117,6 +117,7 @@ enum
 #define WM_APP_TRAY (WM_APP + 4) /* tray icon callback (copilot mode) */
 #define WM_APP_MODELS (WM_APP + 6) /* model list / props fetched: lParam = ModelsJob (malloc'd), http.h */
 #define WM_APP_KB (WM_APP + 5)   /* knowledge folder scan: lParam = status text (malloc'd), kb_ui.h */
+#define WM_APP_CHATS (WM_APP + 8) /* storage.h chat loader: lParam = ChatBatch (malloc'd), conv_ui.h chats_take */
 #define WM_APP_UPDATE (WM_APP + 7) /* update.h: wParam 0 = check done (UpdJob), 1 = download done (UpdDl); malloc'd */
 
 /* WM_APP_MSG: worker and tool threads post a Msg (worker.h post_msg), main_window.h app_msg handles it on the UI

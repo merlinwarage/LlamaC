@@ -13,3 +13,5 @@ CLAUDE.md
 data/chats.json
 *.res
 .claude/notes/
+kanban/obj/
+!kanban/src/kanban.manifest

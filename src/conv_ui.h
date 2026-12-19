@@ -6,6 +6,45 @@
 
 static int g_ltrack; /* WM_MOUSELEAVE requested */
 
+/* WM_APP_CHATS: chats read by the background loader (storage.h); only here are they added to convs */
+static void chats_take(ChatBatch *b)
+{
+    int added = 0;
+    for (int i = 0; i < b->n; i++)
+    {
+        Conv *c = b->v[i];
+        if (conv_find_id(c->id))
+        { /* cannot happen (one file per id), but two chats with one id would overwrite each other's file */
+            conv_free(c);
+            continue;
+        }
+        convs_add(c);
+        c->dirty = 0;
+        if (!c->prompt)
+        { /* what prompts_init does for the chats loaded before it */
+            c->prompt = xstrdup(g_pin_sys);
+            c->dirty = 1;
+        }
+        added++;
+    }
+    for (int i = 0; i < b->nf; i++)
+        load_fail_note(b->f[i].name, b->f[i].why);
+    if (added)
+        refresh_list();
+    if (b->done)
+    {
+        g_chats_loading = 0;
+        free(g_cl_files);
+        g_cl_files = NULL;
+        g_cl_n = g_cl_next = 0;
+        if (cur && (cur->loop_prev[0] || cur->loop_next[0]))
+            render_all(); /* the session numbers of its linked chats are known now */
+        if (!g_ev_on)
+            load_fail_show();
+    }
+    free(b);
+}
+
 /* a chat that may not go now: the reply, the loop or the compression working on it */
 static int conv_in_use(const Conv *c)
 {
@@ -170,6 +209,11 @@ static void convs_delete(Conv **v, int n, int group)
     int keep = 0, del = 0, had_cur = 0;
     wchar_t q[300];
     char st[200];
+    if (g_chats_loading)
+    { /* a LlamaC Loop session's neighbours are relinked on delete: they may not be loaded yet */
+        set_status("Still loading the chat list - try again in a moment.");
+        return;
+    }
     for (int i = 0; i < n; i++)
         keep += conv_in_use(v[i]);
     if (n - keep <= 0)

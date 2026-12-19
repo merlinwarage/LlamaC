@@ -454,8 +454,37 @@ static void t_agent_cmd(void)
     free(o.p);
 }
 
+/* imported MCP schemas lose "$schema" and generated titles, keep titles that say more (tools_core.h) */
+static void t_mcp_schema_clean(void)
+{
+    J *sc = json_parse("{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"title\":\"browser_clickArguments\",\"type\":\"object\","
+                       "\"properties\":{\"query_text\":{\"title\":\"Query Text\",\"type\":\"string\"},"
+                       "\"ref\":{\"title\":\"Element reference from the snapshot\",\"type\":\"string\"},"
+                       "\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"title\":\"Name\",\"type\":\"string\"}}}}},"
+                       "\"required\":[\"ref\"],\"additionalProperties\":false}");
+    SB o = {0};
+    CHECK(sc != NULL);
+    mcp_schema_clean(sc, "browser_click", 1);
+    j_dump(&o, sc);
+    CHECK(!strstr(sbs(&o), "$schema"));
+    CHECK(!strstr(sbs(&o), "browser_clickArguments"));
+    CHECK(!strstr(sbs(&o), "Query Text"));
+    CHECK(!strstr(sbs(&o), "\"Name\""));
+    CHECK(strstr(sbs(&o), "Element reference from the snapshot") != NULL); /* says more than "ref": kept */
+    CHECK(strstr(sbs(&o), "\"additionalProperties\":false") != NULL);
+    CHECK(strstr(sbs(&o), "\"required\":[\"ref\"]") != NULL);
+    free(o.p);
+    j_free(sc);
+    CHECK(mcp_name_norm_eq("Search Query", "search_query", NULL));
+    CHECK(!mcp_name_norm_eq("Search", "search_query", NULL));
+    CHECK(!mcp_name_norm_eq("Search Query X", "search_query", NULL));
+    CHECK(mcp_name_norm_eq("webSearchArgs", "web_search", "Args"));
+    CHECK(!mcp_name_norm_eq("web_search", "web_search", "Args")); /* with a suffix the suffix must be there */
+}
+
 int main(void)
 {
+    t_mcp_schema_clean();
     t_agent_cmd();
     t_alias_agent();
     t_cmd_multiline();
