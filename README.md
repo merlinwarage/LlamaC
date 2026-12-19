@@ -9,7 +9,8 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen)
 
 <p align="center">
-  <img src="docs/main.png" alt="LlamaC chat window" width="49%"> <img src="docs/settings.png" alt="LlamaC settings" width="49%"> <img src="docs/tools.png" alt="LlamaC tools list" width="49%"> <img src="docs/skills.png" alt="LlamaC skills list" width="49%">
+  <img src="docs/kanban.png" alt="LlamaC chat window" width="98%"> 
+  <img src="docs/settings.png" alt="LlamaC settings" width="49%"> <img src="docs/tools.png" alt="LlamaC tools list" width="49%"> <img src="docs/bar.png" alt="LlamaC skills list" width="49%"> <img src="docs/line.png" alt="LlamaC skills list" width="49%">
 </p>
 <p align="center">
   <img src="docs/comparison.png" alt="Comparsion" width="100%">
