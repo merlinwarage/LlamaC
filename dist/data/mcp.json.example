@@ -8,7 +8,7 @@
         "https://mcp.exa.ai/mcp"
       ]
     },
-	"kanban": {
+    "kanban": {
       "command": ".\\kanban.exe",
       "args": [ "--no-ui" ]
     }
