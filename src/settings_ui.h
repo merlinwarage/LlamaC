@@ -1591,6 +1591,9 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         else if (LOWORD(w) == IDC_RESET)
         {
+            if (MessageBoxW(h, L"Clear every sampling override, so all values come from the server again?\n\nNothing is saved until OK: Cancel keeps the current values.",
+                            L"Reset sampling", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+                return 0;
             for (int i = 0; i < NFIELDS; i++)
                 if (FIELDS[i].kind == 1 && setCtl[i])
                     SetWindowTextW(setCtl[i], L"");
@@ -1608,7 +1611,8 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (!n)
                 break;
             *n = G;
-            for (int i = 0; i < NFIELDS; i++)
+            int bad = -1; /* an integer field whose text is not a whole number: OK refuses, the field gets the focus */
+            for (int i = 0; i < NFIELDS && bad < 0; i++)
             {
                 const Field *f = &FIELDS[i];
                 if (!f->label || !setCtl[i] || !strcmp(f->key, "sys")) /* not in the layout: keep the stored value; the
@@ -1631,10 +1635,56 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     if (f->kind <= 1) /* the edit box holds the real text; \\ and \n escaping is only for the file. Cut
                                          at a character boundary: 4095 accented or CJK characters exceed the bytes */
                         snprintf((char *)n + f->off, f->size, "%.*s", (int)tx_cut(t, strlen(t), f->size - 1), t);
+                    else if (f->kind == 2 && !cfg_int_ok(t))
+                        bad = i;
                     else
                         field_set(n, f, t);
                     free(t);
                 }
+            }
+            if (bad >= 0)
+            {
+                wchar_t *lab = w_from(FIELDS[bad].label), m[400];
+                _snwprintf(m, 400, L"%ls: type a whole number (for example 0).", lab ? lab : L"This field");
+                m[399] = 0;
+                free(lab);
+                SecureZeroMemory(n, sizeof *n);
+                free(n);
+                MessageBoxW(h, m, L"Settings", MB_OK | MB_ICONINFORMATION);
+                SetFocus(setCtl[bad]);
+                setpage_show(setCtl[bad]);
+                break;
+            }
+            {   /* values out of range are set to the nearest allowed one (as when the file is loaded), and said */
+                int was[NFIELDS];
+                SB adj = {0};
+                for (int i = 0; i < NFIELDS; i++)
+                    was[i] = FIELDS[i].kind == 2 ? *(int *)((char *)n + FIELDS[i].off) : 0;
+                cfg_clamp(n);
+                for (int i = 0; i < NFIELDS; i++)
+                {
+                    int now = FIELDS[i].kind == 2 ? *(int *)((char *)n + FIELDS[i].off) : 0;
+                    if (now != was[i] && FIELDS[i].label && setCtl[i])
+                    {
+                        wchar_t wv[16];
+                        sb_printf(&adj, "\n%s: %d -> %d", FIELDS[i].label, was[i], now);
+                        _snwprintf(wv, 16, L"%d", now);
+                        wv[15] = 0;
+                        SetWindowTextW(setCtl[i], wv); /* the box shows it too, if OK stops later (http-key question) */
+                    }
+                }
+                if (adj.n)
+                {
+                    SB m8 = {0};
+                    sb_puts(&m8, "These values were outside the allowed range and were changed:");
+                    sb_puts(&m8, adj.p);
+                    wchar_t *m = w_from(sbs(&m8));
+                    if (m)
+                        MessageBoxW(h, m, L"Settings", MB_OK | MB_ICONINFORMATION);
+                    free(m);
+                    free(m8.p);
+                }
+                free(adj.p);
             }
             path_clean(n->kvdir);
             path_clean(n->kbdir);
@@ -1643,6 +1693,29 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             int keycut = key_clean(n->key); /* invisible characters copied with a key made every request fail */
             if (n->provider == PROV_OLLAMA)
                 ollama_url_clean(n->url); /* ".../v1" from Ollama's OpenAI docs: the paths add it */
+            if (n->key[0] && (strcmp(n->url, G.url) || strcmp(n->key, G.key)) && url_key_exposed(n->url))
+            { /* any provider: a key sent over http:// to a public host can be read on the way (asked when the URL
+                 or the key changes; this PC and private networks are not asked) */
+                wchar_t *wu = w_from(n->url), m[1400];
+                int yes;
+                _snwprintf(m, 1400, L"The API key would be sent unencrypted to\n\n%.300ls\n\nThis address does not start with https://, so anyone on the network path can read the key. "
+                                    L"Use https:// if the server offers it.\n\nSave with this address anyway?", wu ? wu : L"");
+                m[1399] = 0;
+                free(wu);
+                yes = MessageBoxW(h, m, L"Settings", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+                if (!yes)
+                {
+                    HWND ue = n->provider == PROV_OPENAI ? hUrlCombo : hUrlEdit;
+                    SecureZeroMemory(n, sizeof *n);
+                    free(n);
+                    if (ue)
+                    {
+                        SetFocus(ue);
+                        setpage_show(ue);
+                    }
+                    break;
+                }
+            }
             if (n->provider == PROV_OPENAI)
                 url_list_add(n->urls, sizeof n->urls, n->url); /* offered first next time */
             if (hUrlEdit)

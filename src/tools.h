@@ -13,7 +13,7 @@ typedef struct
 static Tool *g_tools;
 static int g_ntools, g_captools;
 static CRITICAL_SECTION g_tl;
-static int g_tl_init;
+static INIT_ONCE g_tl_init = INIT_ONCE_STATIC_INIT;
 #define TOOL_MAX_RESULT 60000
 
 static char *fs_call(const char *tool, J *args);                 /* tools_fs.h */
@@ -52,11 +52,7 @@ static int g_mcp_started;
 
 static void tl_enter(void)
 {
-    if (!g_tl_init)
-    {
-        InitializeCriticalSection(&g_tl);
-        g_tl_init = 1;
-    }
+    cs_once(&g_tl_init, &g_tl);
     EnterCriticalSection(&g_tl);
 }
 static void tl_leave(void) { LeaveCriticalSection(&g_tl); }
@@ -887,6 +883,21 @@ static DWORD WINAPI tool_runner(LPVOID arg)
     res = (char **)calloc((size_t)n + 1, sizeof(char *));
     dif = (char **)calloc((size_t)n + 1, sizeof(char *));
     cn = (char(*)[128])calloc((size_t)n + 1, 128);
+    if (!ids || !nms || !ars || !res || !dif || !cn)
+    { /* out of memory: no call runs (as when the thread cannot start, tool_run_start) */
+        free((void *)ids);
+        free((void *)nms);
+        free((void *)ars);
+        free(res);
+        free(dif);
+        free(cn);
+        j_free(arr);
+        free(r->calls);
+        free(r);
+        post_msg(MSG_STATUS, "Out of memory: the tool calls were not run");
+        post_msg(MSG_TOOLSDONE, "");
+        return 0;
+    }
     {
         int i = 0;
         for (J *c = arr ? arr->child : NULL; c; c = c->next, i++)
@@ -1044,7 +1055,13 @@ static DWORD WINAPI tool_runner(LPVOID arg)
 static void tool_run_start(const char *calls, size_t cap, const char *conv_id)
 {
     TRun *r = (TRun *)calloc(1, sizeof *r);
-    r->calls = xstrdup(calls);
+    if (!r || !(r->calls = xstrdup(calls)))
+    {
+        free(r);
+        post_msg(MSG_STATUS, "Out of memory: the tool calls were not run");
+        post_msg(MSG_TOOLSDONE, "");
+        return;
+    }
     r->cap = cap > TOOL_MAX_RESULT ? TOOL_MAX_RESULT : cap < 4000 ? 4000 : cap;
     snprintf(r->conv, sizeof r->conv, "%s", conv_id ? conv_id : "");
     HANDLE h = CreateThread(NULL, 0, tool_runner, r, 0, NULL);

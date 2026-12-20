@@ -140,7 +140,8 @@ static int rs_stream(const char *body, RsOut *o, const char *what, char *err, si
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &sz, NULL);
     for (;;)
     {
-        char *start, *nl;
+        char *start, *nl, *look;
+        size_t seen;
         if (!WinHttpReadData(req, tmp, sizeof tmp, &got))
         { /* a lost connection is not the end of the stream: never run tool calls with cut-off arguments */
             if (!g_stop && !err[0])
@@ -149,15 +150,22 @@ static int rs_stream(const char *body, RsOut *o, const char *what, char *err, si
         }
         if (!got)
             break;
-        sb_add(&buf, tmp, got);
         if (status != 200)
+        {
+            if (buf.n + got > HTTP_MAX_ERR)
+                break; /* the error message is near the start */
+            sb_add(&buf, tmp, got);
             continue;
+        }
+        seen = buf.n; /* the kept rest of the last read has no line break: search only the new bytes (a long line was rescanned per 8 KB) */
+        sb_add(&buf, tmp, got);
         start = buf.p;
-        while ((nl = (char *)memchr(start, '\n', (size_t)(buf.p + buf.n - start))) != NULL)
+        look = buf.p + seen;
+        while ((nl = (char *)memchr(look, '\n', (size_t)(buf.p + buf.n - look))) != NULL)
         {
             char *ln = start;
             *nl = 0;
-            start = nl + 1;
+            start = look = nl + 1;
             while (*ln == ' ')
                 ln++;
             if (strncmp(ln, "data:", 5))
@@ -204,6 +212,12 @@ static int rs_stream(const char *body, RsOut *o, const char *what, char *err, si
             memmove(buf.p, start, rest);
             buf.n = rest;
             buf.p[rest] = 0;
+            if (rest > HTTP_MAX_LINE)
+            { /* a line that never ends: never run tool calls with cut-off arguments */
+                if (!err[0])
+                    snprintf(err, es, "the server sent a line over 64 MB without a line break");
+                goto done;
+            }
         }
         if (GetTickCount() - last > 1500)
         {

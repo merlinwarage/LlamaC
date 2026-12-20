@@ -78,9 +78,11 @@ static int conv_in_use(const Conv *c)
 {
     return busy && (c == genConv || c == g_loop_conv || (g_wait_gen && c == g_wait_conv) || (g_compacting && c == g_clast_conv));
 }
-/* deletes one chat: its file, checkpoints, KV file and every pointer to it (no question, no list refresh) */
-static void conv_delete(Conv *c)
+/* deletes one chat: its file, checkpoints, KV file and every pointer to it (no question, no list refresh).
+   0 = its file could not be deleted (the chat is gone from the list, but comes back at the next start) */
+static int conv_delete(Conv *c)
 {
+    int ok;
     for (int i = 0; i < nconv; i++)
         if (convs[i] == c)
         {
@@ -102,7 +104,7 @@ static void conv_delete(Conv *c)
             o->dirty = 1;
         }
     }
-    conv_file_delete(c);
+    ok = conv_file_delete(c);
     cp_delete_conv(c->id);
     {
         wchar_t kf[MAX_PATH];
@@ -140,6 +142,7 @@ static void conv_delete(Conv *c)
             g_ts[i].c = NULL; /* toolview.h: a new chat at the same address would show this chat's call times */
     gid_touch(); /* the chat and its loop links are gone: task keys change */
     conv_free(c);
+    return ok;
 }
 static void list_inval(int row)
 {
@@ -239,7 +242,7 @@ static void mark_row(int row, int on)
 /* deletes the chats v[0..n) after asking (group: the sessions of one task); chats in use are kept */
 static void convs_delete(Conv **v, int n, int group)
 {
-    int keep = 0, del = 0, had_cur = 0;
+    int keep = 0, del = 0, had_cur = 0, dfail = 0;
     wchar_t q[300];
     char st[200];
     if (g_chats_loading)
@@ -267,7 +270,7 @@ static void convs_delete(Conv **v, int n, int group)
         if (!conv_in_use(v[i]))
         {
             had_cur |= v[i] == cur;
-            conv_delete(v[i]);
+            dfail += !conv_delete(v[i]);
             del++;
         }
     marks_clear();
@@ -287,6 +290,12 @@ static void convs_delete(Conv **v, int n, int group)
     if (del > 1 || keep)
     {
         snprintf(st, sizeof st, "Deleted %d chat%s%s", del, del == 1 ? "" : "s", keep ? "; the one in use was kept" : "");
+        set_status(st);
+    }
+    if (dfail)
+    {
+        snprintf(st, sizeof st, "%d chat file%s could not be deleted (in use or write-protected): %s back at the next start. "
+                 "Delete %s again then.", dfail, dfail == 1 ? "" : "s", dfail == 1 ? "it comes" : "they come", dfail == 1 ? "it" : "them");
         set_status(st);
     }
 }

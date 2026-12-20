@@ -234,7 +234,37 @@ static void upd_fail(const char *why)
     }
     free(w);
 }
-/* llamac.exe swapped, README.md rewritten. 1 = done; else err says why and llamac.exe is as it was. */
+static int g_upd_closing; /* upd_restart posted WM_CLOSE: it does not ask about a failed save (main_window.h) */
+static int g_upd_broken;  /* an install failed half way (upd_install -1): no further update in this session, which
+                             would write over the .new file the user needs */
+/* the swap failed half way (upd_install -1): LlamaC keeps running, but the next start needs a renamed file. The names
+   are the real ones (the exe may have been renamed). */
+static void upd_broken(const char *why)
+{
+    wchar_t exe[MAX_PATH], nw[MAX_PATH + 8], old[MAX_PATH + 8];
+    char m[1400], st[600], *fe, *fn, *fo;
+    wchar_t *w;
+    upd_exe_path(exe, nw, old);
+    fe = u_from(wcsrchr(exe, L'\\') ? wcsrchr(exe, L'\\') + 1 : exe);
+    fn = u_from(wcsrchr(nw, L'\\') ? wcsrchr(nw, L'\\') + 1 : nw);
+    fo = u_from(wcsrchr(old, L'\\') ? wcsrchr(old, L'\\') + 1 : old);
+    g_upd_broken = 1;
+    snprintf(m, sizeof m, "The update did not work: %s.\n\nThe program folder now has no %s. It holds %s (the version running now) and %s "
+                          "(the new version). Before you start LlamaC again, rename one of them to %s (for example after closing your "
+                          "antivirus scan of the folder).", why, fe ? fe : "llamac.exe", fo ? fo : "llamac.exe.old", fn ? fn : "llamac.exe.new",
+             fe ? fe : "llamac.exe");
+    snprintf(st, sizeof st, "Update failed - rename %s or %s to %s before the next start", fo ? fo : "llamac.exe.old", fn ? fn : "llamac.exe.new",
+             fe ? fe : "llamac.exe");
+    free(fe);
+    free(fn);
+    free(fo);
+    w = w_from(m);
+    set_status(st);
+    MessageBoxW(upd_owner(), w, L"LlamaC update", MB_OK | MB_ICONERROR);
+    free(w);
+}
+/* llamac.exe swapped, README.md rewritten. 1 = done; 0 = err says why and llamac.exe is as it was; -1 = the swap failed
+   half way: no llamac.exe, the folder holds llamac.exe.old (this version) and llamac.exe.new (upd_broken says so). */
 static int upd_install(UpdDl *j, int *readme_ok, char *err, size_t es)
 {
     wchar_t exe[MAX_PATH], nw[MAX_PATH + 8], old[MAX_PATH + 8], rd[MAX_PATH + 16], *sl;
@@ -260,7 +290,12 @@ static int upd_install(UpdDl *j, int *readme_ok, char *err, size_t es)
     if (!upd_move(nw, exe))
     {
         e = GetLastError();
-        upd_move(old, exe); /* put the old one back */
+        if (!upd_move(old, exe)) /* put the old one back */
+        { /* neither is llamac.exe now: keep both files and say so (-1), never "nothing was changed" */
+            snprintf(err, es, "cannot put the new llamac.exe in place (Windows error %lu), and the previous one could not be put back "
+                              "(Windows error %lu)", (unsigned long)e, (unsigned long)GetLastError());
+            return -1;
+        }
         DeleteFileW(nw);
         snprintf(err, es, "cannot put the new llamac.exe in place (Windows error %lu)", (unsigned long)e);
         return 0;
@@ -292,6 +327,7 @@ static void upd_restart(void)
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         g_cp_exit = 1;                        /* copilot mode: really close, not to the tray */
+        g_upd_closing = 1;
         PostMessageW(hMain, WM_CLOSE, 0, 0); /* saves the chats and settings; the new process waits for that */
     }
     else
@@ -303,6 +339,12 @@ static void upd_download_start(void)
     HANDLE f, t;
     UpdDl *j;
     char st[200];
+    if (g_upd_broken)
+    {
+        MessageBoxW(upd_owner(), L"An earlier update in this session stopped half way. Restart LlamaC as described then, and update after that.",
+                    L"LlamaC update", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
     if (busy || g_compacting)
     {
         MessageBoxW(upd_owner(), L"LlamaC is working on a reply. Wait until it has finished (or press Stop), then update.", L"LlamaC update",
@@ -470,15 +512,15 @@ static void upd_check_done(UpdJob *j)
 static void upd_dl_done(UpdDl *j)
 {
     char err[400];
-    int rdok = 0;
+    int rdok = 0, ir;
     g_upd_run = 0;
     if (!j->ok)
         upd_fail(j->err);
     else if (busy && MessageBoxW(upd_owner(), L"The update is ready, but a reply is being written. Stop it and restart LlamaC now?",
                                  L"LlamaC update", MB_YESNO | MB_ICONQUESTION) != IDYES)
         set_status("Update downloaded but not installed - click Update again when the reply is done");
-    else if (!upd_install(j, &rdok, err, sizeof err))
-        upd_fail(err);
+    else if ((ir = upd_install(j, &rdok, err, sizeof err)) <= 0)
+        ir < 0 ? upd_broken(err) : upd_fail(err);
     else
     {
         set_status(rdok || !j->readme ? "Updated - restarting LlamaC ..." : "Updated (README.md could not be written) - restarting LlamaC ...");

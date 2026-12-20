@@ -450,6 +450,131 @@ static void tooloff_migrate(char *list)
         }
     }
 }
+/* Integer settings back in their allowed range: after loading the file and after Settings OK (which tells the user
+   what changed). Keep the ranges in step with the field tips in settings_ui.h. */
+static void cfg_clamp(Cfg *g)
+{
+    /* older versions stored ctxlimit as clipped text (e.g. "200" for 20000): no real context is that small */
+    if (g->ctx_limit < 1024)
+        g->ctx_limit = 0;
+    if (g->compact_pct < 0)
+        g->compact_pct = 0;
+    if (g->compact_pct > 0 && g->compact_pct < 30)
+        g->compact_pct = 30; /* the range ctx_trigger (actions.h) uses */
+    if (g->compact_pct > 95)
+        g->compact_pct = 95;
+    if (g->toolset < 0 || g->toolset > 6)
+        g->toolset = 0;
+    if (g->provider < 0 || g->provider >= PROV_COUNT)
+        g->provider = PROV_LLAMA;
+    if (g->kbtop < 0)
+        g->kbtop = 0;
+    if (g->kbtop > 12)
+        g->kbtop = 12; /* KB_MAXHITS (kb_ui.h) */
+    if (g->keepthink < 0)
+        g->keepthink = 0;
+    if (g->keepthink > 2)
+        g->keepthink = 2;
+    if (g->sumbud < 0)
+        g->sumbud = 0;
+    if (g->kvmax < 0)
+        g->kvmax = 0;
+    if (g->loop_pct <= 0)
+        g->loop_pct = 70;
+    if (g->loop_pct < 30)
+        g->loop_pct = 30;
+    if (g->loop_pct > 90)
+        g->loop_pct = 90;
+    if (g->loop_max <= 0)
+        g->loop_max = 20;
+}
+/* Settings OK: the text of an integer field is a whole number (blanks around it allowed; empty = 0) */
+static int cfg_int_ok(const char *s)
+{
+    int nd = 0, sign = 0;
+    while (*s == ' ' || *s == '\t')
+        s++;
+    if (*s == '-' || *s == '+')
+        s++, sign = 1;
+    while (*s >= '0' && *s <= '9')
+        s++, nd++;
+    while (*s == ' ' || *s == '\t')
+        s++;
+    return !*s && nd <= 9 && (nd > 0 || !sign);
+}
+/* Would an API key sent to this server URL cross the internet unencrypted? 1 = the scheme is not https (no scheme
+   is http, as url_parse reads it) and the host is not this PC or a private network: loopback, 10/8, 172.16/12,
+   192.168/16, 169.254/16, 100.64/10 (carrier / VPN), 0.0.0.0, IPv6 ::1, fe80::/10, fc00::/7, a name without a dot
+   (a LAN machine), localhost, .local, .lan, .internal, .home.arpa. */
+static int url_key_exposed(const char *url)
+{
+    static const char *const LOCAL[] = {".localhost", ".local", ".lan", ".internal", ".home.arpa", NULL};
+    char host[256];
+    const char *p, *e, *at;
+    size_t n;
+    unsigned a, b, c, d;
+    char x;
+    while (*url == ' ')
+        url++;
+    for (n = 0; n < 8 && tolower((unsigned char)url[n]) == "https://"[n]; n++)
+        ;
+    if (n == 8)
+        return 0;
+    p = strstr(url, "://");
+    p = p ? p + 3 : url;
+    e = p + strcspn(p, "/?#");
+    for (at = p; at < e; at++)
+        if (*at == '@')
+            p = at + 1; /* user:password@host */
+    if (*p == '[')
+    { /* [IPv6]:port */
+        const char *rb = (const char *)memchr(p, ']', (size_t)(e - p));
+        if (!rb)
+            return 0;
+        p++;
+        e = rb;
+    }
+    else
+    {
+        const char *colon = (const char *)memchr(p, ':', (size_t)(e - p));
+        if (colon)
+            e = colon;
+    }
+    n = (size_t)(e - p);
+    if (!n || n >= sizeof host)
+        return 0; /* no host: not a URL a request can use */
+    for (size_t i = 0; i < n; i++)
+        host[i] = (char)tolower((unsigned char)p[i]);
+    host[n] = 0;
+    if (host[n - 1] == '.')
+        host[--n] = 0; /* "example.com." */
+    if (!n)
+        return 0;
+    if (strchr(host, ':'))
+    { /* IPv6: ::1; fc00::/7 and fe80::/10 only with a full first group ("fd::1" is 00fd::1, public) */
+        int g4 = isxdigit((unsigned char)host[0]) && isxdigit((unsigned char)host[1]) && isxdigit((unsigned char)host[2]) &&
+                 isxdigit((unsigned char)host[3]) && host[4] == ':';
+        if (!strcmp(host, "::1") || (g4 && host[0] == 'f' && (host[1] == 'c' || host[1] == 'd')))
+            return 0;
+        if (g4 && host[0] == 'f' && host[1] == 'e' && host[2] >= '8' && host[2] <= 'b')
+            return 0;
+        if (strncmp(host, "::ffff:", 7) || !strchr(host + 7, '.'))
+            return 1;
+        memmove(host, host + 7, strlen(host + 7) + 1); /* IPv4-mapped (::ffff:10.0.0.1): judged as the IPv4 address */
+    }
+    if (sscanf(host, "%u.%u.%u.%u%c", &a, &b, &c, &d, &x) == 4 && a < 256 && b < 256 && c < 256 && d < 256)
+        return !(a == 127 || a == 10 || a == 0 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) ||
+                 (a == 169 && b == 254) || (a == 100 && b >= 64 && b <= 127));
+    if (!strchr(host, '.') || !strcmp(host, "localhost"))
+        return 0;
+    for (int i = 0; LOCAL[i]; i++)
+    {
+        size_t l = strlen(LOCAL[i]);
+        if (n > l && !strcmp(host + n - l, LOCAL[i]))
+            return 0;
+    }
+    return 1;
+}
 static void cfg_parse(Cfg *g, char *txt)
 {
     for (char *ln = strtok(txt, "\n"); ln; ln = strtok(NULL, "\n"))
@@ -465,27 +590,7 @@ static void cfg_parse(Cfg *g, char *txt)
             if (!strcmp(FIELDS[i].key, ln))
                 field_set(g, &FIELDS[i], eq + 1);
     }
-    /* older versions stored ctxlimit as clipped text (e.g. "200" for 20000): no real context is that small */
-    if (g->ctx_limit < 1024)
-        g->ctx_limit = 0;
-    if (g->compact_pct < 0)
-        g->compact_pct = 0;
-    if (g->toolset < 0 || g->toolset > 6)
-        g->toolset = 0;
-    if (g->provider < 0 || g->provider >= PROV_COUNT)
-        g->provider = PROV_LLAMA;
-    if (g->sumbud < 0)
-        g->sumbud = 0;
-    if (g->kvmax < 0)
-        g->kvmax = 0;
-    if (g->loop_pct <= 0)
-        g->loop_pct = 70;
-    if (g->loop_pct < 30)
-        g->loop_pct = 30;
-    if (g->loop_pct > 90)
-        g->loop_pct = 90;
-    if (g->loop_max <= 0)
-        g->loop_max = 20;
+    cfg_clamp(g);
     path_clean(g->fsroot);
     path_clean(g->kvdir);
     tooloff_migrate(g->tooloff);

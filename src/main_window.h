@@ -1898,9 +1898,26 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (busy)
             stop_gen();
         compact_cancel();
+        g_save_err[0] = 0;
         save_all();
         cfg_save();
         ms_save();
+        if (g_save_err[0] && !g_upd_closing && !EV_RUNNING)
+        { /* said while the user can still act (free space, a locked file): No keeps LlamaC open. Not when an update
+             restarts LlamaC (the new process waits only 20 s for this one) or in an eval run (never a dialog). */
+            char m[700];
+            wchar_t *wm;
+            int close;
+            snprintf(m, sizeof m, "%s\n\nClose LlamaC anyway? What was not saved is lost.", g_save_err);
+            wm = w_from(m);
+            close = MessageBoxW(owner_wnd(), wm ? wm : L"Some data could not be saved. Close LlamaC anyway?", L"LlamaC", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+            free(wm);
+            if (!close)
+            {
+                g_cp_exit = 0; /* copilot mode: the next close goes to the tray again */
+                return 0;
+            }
+        }
         DestroyWindow(h);
         return 0;
     case WM_ENDSESSION:

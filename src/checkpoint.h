@@ -9,14 +9,10 @@
 /* set by the tool runner for the call being executed (write tools run one at a time) */
 static char g_cp_conv[40], g_cp_tcid[96];
 static CRITICAL_SECTION g_cp_cs;
-static int g_cp_init;
+static INIT_ONCE g_cp_init = INIT_ONCE_STATIC_INIT;
 static void cp_lock(void)
 {
-    if (!g_cp_init)
-    {
-        InitializeCriticalSection(&g_cp_cs);
-        g_cp_init = 1;
-    }
+    cs_once(&g_cp_init, &g_cp_cs);
     EnterCriticalSection(&g_cp_cs);
 }
 static void cp_dir(const char *conv_id, wchar_t *out)
@@ -217,6 +213,8 @@ static int cp_restore(const char *conv_id, char **ids, int nids, int *done)
                     CreateDirectoryW(par, NULL);
                 }
             }
+            /* in place, as the tool wrote it: a temp + rename would replace a symlink by a plain file and change hard
+               links / the file's ACL; an interrupted restore keeps its backup and entry (below) and can be run again */
             if (d && write_file(wp, (const char *)d, len))
                 ok[i] = 1;
             else

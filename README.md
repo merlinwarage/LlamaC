@@ -117,7 +117,7 @@ In **Settings > Connection**, set **Provider** to **OpenAI-compatible API**. The
 | vLLM, LM Studio and other servers | the server's address ending in `/v1`                      |
 
 - **Your llama.cpp and Ollama addresses are kept.** Switch **Provider** back to return to them.
-- **API keys are saved per address**, encrypted for your Windows account. A key is only ever sent to the address you entered it for.
+- **API keys are saved per address**, encrypted for your Windows account. A key is only ever sent to the address you entered it for. If the address starts with `http://` (or has no `http`/`https` at all) and isn't on this PC or your local network, Settings warns you before saving, because the key would travel unencrypted. Use `https://`.
 - **Pick the model** in the list at the top of the window. LlamaC never switches a paid API to another model by itself.
 - **Long chats are compressed at about 400k tokens.** Cloud APIs don't report their context size, so LlamaC assumes a large one. If a model's limit is smaller, the first message that doesn't fit is compressed and sent again by itself, and LlamaC remembers that model's size. To compress earlier, or to save costs, set **Context limit** (Settings > Context & compression).
 - **If the server silently leaves out older messages** (some do, instead of reporting an error), LlamaC notices, says so in the status line, remembers a smaller size for that model and compresses the chat from then on.
@@ -272,7 +272,7 @@ Settings is one scrolling page. The list on the left jumps to a section, and the
 
 - **Sampling fields left empty use the server's own values.** The grey hint in each box shows that value.
 - **Prompts:** Settings is where you write and edit saved prompts: pick one by name (or type a new name), change its text, its tool set or its reminder, and press **Save** (OK saves too). Which prompt a chat uses is picked with the **P** button in the input box. Each chat remembers its own; new chats start with the one you picked last. Switching the prompt in a chat that already has messages makes a local server read the whole chat again once.
-- **Nothing changes until you press OK.**
+- **Nothing changes until you press OK.** Number fields must hold a whole number; a value outside the allowed range is set to the nearest allowed one, and Settings tells you which.
 
 ## Updates
 
@@ -313,6 +313,8 @@ LlamaC checks GitHub for a new release when it starts (you can turn this off in 
 - **The model never uses tools:** start llama-server with `--jinja`, and use a model that supports tool calling.
 - **A cloud API says the prompt is too long:** LlamaC compresses the chat and sends it once more by itself. If the error comes back, set a lower **Context limit** in Settings > Context & compression.
 - **A cloud API rejects a parameter:** clear that sampling field in Settings.
+- **LlamaC says your chats are kept in the temporary folder:** it could not write next to `llamac.exe` or in `%APPDATA%`. Windows may clean the temporary folder, so move `llamac.exe` to a folder you can write to.
+- **An update stopped half way and there is no `llamac.exe`:** LlamaC tells you when this happens. Rename `llamac.exe.old` (the previous version) or `llamac.exe.new` (the new one) to `llamac.exe`.
 - **File tools fail with "Win32 error 5"** and the message shows `integrity=0x1000`: the folder has a "Low" security label, which some sandboxing tools leave behind. From an administrator prompt, run `icacls "<folder>" /setintegritylevel "(OI)(CI)M" /T /C`.
 
 ## Limitations

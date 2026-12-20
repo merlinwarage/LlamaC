@@ -16,17 +16,13 @@ static Kb *g_kb;                    /* the index in use; NULL = none */
 static wchar_t g_kb_root[MAX_PATH]; /* the folder g_kb was built from */
 static wchar_t g_kb_want[MAX_PATH]; /* the folder the next scan reads */
 static CRITICAL_SECTION g_kb_cs;    /* guards g_kb, g_kb_root, g_kb_want */
-static int g_kb_init;
+static INIT_ONCE g_kb_init = INIT_ONCE_STATIC_INIT;
 static volatile LONG g_kb_running, g_kb_again;
 static volatile DWORD g_kb_done; /* tick of the last finished scan, 0 = none yet */
 
 static void kb_lock_init(void)
 {
-    if (!g_kb_init)
-    {
-        InitializeCriticalSection(&g_kb_cs);
-        g_kb_init = 1;
-    }
+    cs_once(&g_kb_init, &g_kb_cs);
 }
 /* status text from the scan thread: shown by the UI thread (WM_APP_KB) */
 static void kb_post(const char *fmt, ...)

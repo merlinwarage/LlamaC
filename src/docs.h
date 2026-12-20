@@ -231,7 +231,8 @@ static int xl_col(const char *ref) /* "BC12" -> 54 (0-based) */
 {
     int c = 0;
     for (; *ref >= 'A' && *ref <= 'Z'; ref++)
-        c = c * 26 + (*ref - 'A' + 1);
+        if ((c = c * 26 + (*ref - 'A' + 1)) > 16384)
+            c = 16384; /* untrusted file: past XFD (Excel's last column) would overflow the int */
     return c - 1;
 }
 static void xl_colname(int c, char *out)

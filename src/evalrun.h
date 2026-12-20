@@ -13,6 +13,7 @@
 #ifdef LLAMAC_TOOLTEST
 #define EV_TIMER 9
 static wchar_t g_ev_out[MAX_PATH];
+#define EV_RUNNING (g_ev_out[0] != 0) /* an --run eval: WM_CLOSE never asks */
 static char *g_ev_prompt;
 static int g_ev_tmo = 600, g_ev_state, g_ev_idle, g_ev_errs, g_ev_gens;
 static long long g_ev_ptok, g_ev_ctok, g_ev_gtok;
@@ -252,6 +253,7 @@ static void ev_tick(void)
         ev_finish("timeout");
 }
 #else
+#define EV_RUNNING 0
 static void ev_note_gen(int prompt_n, int cache_n, int pred_n)
 {
     (void)prompt_n;

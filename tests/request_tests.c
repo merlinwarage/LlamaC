@@ -1545,6 +1545,58 @@ static void t_node_prompt(void)
     free(s.p);
     conv_free(c);
 }
+/* Settings values: range checks (load and Settings OK), whole-number check, key over plain http */
+static void t_settings_checks(void)
+{
+    Cfg d;
+    cfg_defaults(&d);
+    d.ctx_limit = 500;
+    d.compact_pct = 10;
+    d.kbtop = 99;
+    d.keepthink = 7;
+    d.loop_pct = 95;
+    d.loop_max = -3;
+    d.kvmax = -1;
+    cfg_clamp(&d);
+    CHECK(d.ctx_limit == 0 && d.compact_pct == 30 && d.kbtop == 12 && d.keepthink == 2);
+    CHECK(d.loop_pct == 90 && d.loop_max == 20 && d.kvmax == 0);
+    d.compact_pct = 0;
+    d.ctx_limit = 65536;
+    d.kbtop = -2;
+    d.keepthink = -1;
+    cfg_clamp(&d);
+    CHECK(d.compact_pct == 0 && d.ctx_limit == 65536 && d.kbtop == 0 && d.keepthink == 0);
+    CHECK(cfg_int_ok("") && cfg_int_ok("  ") && cfg_int_ok("0") && cfg_int_ok(" 65536 ") && cfg_int_ok("-5") && cfg_int_ok("+7"));
+    CHECK(!cfg_int_ok("abc") && !cfg_int_ok("12a") && !cfg_int_ok("1 2") && !cfg_int_ok("-") && !cfg_int_ok("1.5"));
+    CHECK(!cfg_int_ok("1234567890")); /* would overflow int */
+    /* exposed: not https and a public host */
+    CHECK(url_key_exposed("http://api.openai.com/v1"));
+    CHECK(url_key_exposed("api.openai.com/v1")); /* no scheme = http */
+    CHECK(url_key_exposed("http://8.8.8.8:8080"));
+    CHECK(url_key_exposed("http://[2001:db8::1]:8080/v1"));
+    CHECK(url_key_exposed("http://user:pw@example.com/v1"));
+    CHECK(url_key_exposed("http://172.32.0.1"));
+    CHECK(!url_key_exposed("https://api.openai.com/v1"));
+    CHECK(!url_key_exposed("HTTPS://openrouter.ai/api/v1"));
+    CHECK(!url_key_exposed("http://127.0.0.1:8080"));
+    CHECK(!url_key_exposed("http://localhost:11434"));
+    CHECK(!url_key_exposed("192.168.0.26:11434"));
+    CHECK(!url_key_exposed("http://10.1.2.3"));
+    CHECK(!url_key_exposed("http://172.20.0.5:8080"));
+    CHECK(!url_key_exposed("http://100.101.1.2:8080")); /* carrier / VPN range */
+    CHECK(!url_key_exposed("http://[::1]:8080"));
+    CHECK(!url_key_exposed("http://[fe80::1]:8080"));
+    CHECK(!url_key_exposed("http://[fd00::5]/v1"));
+    CHECK(!url_key_exposed("http://gpu-box:8080")); /* a LAN name without a dot */
+    CHECK(!url_key_exposed("http://gpu.local:8080"));
+    CHECK(!url_key_exposed("http://srv.home.arpa"));
+    CHECK(!url_key_exposed(""));
+    CHECK(url_key_exposed("http://[fd::1]:8080"));      /* 00fd::1: not a private (ULA) address */
+    CHECK(url_key_exposed("http://[fe8::1]/v1"));       /* 0fe8::1: not link-local */
+    CHECK(!url_key_exposed("http://[FD12:3456::1]/v1")); /* case ignored */
+    CHECK(!url_key_exposed("http://[::ffff:10.0.0.1]:8080"));
+    CHECK(url_key_exposed("http://[::ffff:8.8.8.8]:8080"));
+}
 int main(int argc, char **argv)
 {
     t_effort_levels();
@@ -1584,6 +1636,7 @@ int main(int argc, char **argv)
     t_summary_keep(&g);
     t_elide_dry();
     t_urls();
+    t_settings_checks();
     t_keymap();
     t_ptc(&g);
     t_overflow();

@@ -406,28 +406,41 @@ static DWORD WINAPI worker(LPVOID arg)
         }
         if (!got)
             break;
-        sb_add(&buf, tmp, got);
         if (status != 200)
+        {
+            if (buf.n + got > HTTP_MAX_ERR)
+                break; /* the error message is near the start; the rest is not shown */
+            sb_add(&buf, tmp, got);
             continue;
-        char *start = buf.p, *nl;
-        while ((nl = (char *)memchr(start, '\n', (size_t)(buf.p + buf.n - start))) != NULL)
+        }
+        size_t seen = buf.n; /* the kept rest of the last read has no line break: search only the new bytes (a long line was rescanned per 8 KB) */
+        sb_add(&buf, tmp, got);
+        char *start = buf.p, *look = buf.p + seen, *nl;
+        while ((nl = (char *)memchr(look, '\n', (size_t)(buf.p + buf.n - look))) != NULL)
         {
             *nl = 0;
             handle_line(start);
-            start = nl + 1;
+            start = look = nl + 1;
         }
         size_t rest = (size_t)(buf.p + buf.n - start);
         memmove(buf.p, start, rest);
         buf.n = rest;
         buf.p[rest] = 0;
+        if (rest > HTTP_MAX_LINE)
+        { /* a line that never ends: an error like a lost connection (no tool calls run) */
+            lost = 2;
+            break;
+        }
     }
     if (status == 200)
     {
-        if (buf.n)
+        if (buf.n && lost != 2)
             handle_line(buf.p);
         if (j->compat && !g_w_usage)
             est_post(1); /* the API sent no usage chunk: the final figure is the estimate */
-        if (lost)
+        if (lost == 2)
+            post_msg(MSG_ERROR, "The server sent a reply line over 64 MB without a line break - the reply is incomplete");
+        else if (lost)
             post_msg(MSG_ERROR, "Connection to the server was lost - the reply is incomplete");
     }
     else if (!g_stop)

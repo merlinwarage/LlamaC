@@ -4,9 +4,11 @@ rem First compiles and runs the portable tests (tests\*_tests.c, in %TEMP%\llama
 rem not compile stops the build. "build.bat notests" skips them.
 rem /MANIFEST:EMBED puts the manifest (Common Controls v6 from the #pragma in win_base.h, asInvoker) inside the exe,
 rem so tooltips, cue banners and themed controls work wherever the exe is copied - no llamac.exe.manifest needed.
+rem /WX: a compiler or linker warning fails the build (baseline: no warnings).
 setlocal
 if /i "%~1"=="notests" goto build
 set "TD=%TEMP%\llamac-tests"
+set "SKIPPED="
 if not exist "%TD%" mkdir "%TD%"
 echo Running tests...
 for %%T in (textops toolcall request skills kb loop update chart) do (
@@ -16,15 +18,16 @@ rem docs_tests reads fixture files that tests\make_doc_fixtures.py writes: skipp
 python tests\make_doc_fixtures.py "%TD%\docfix" >nul 2>nul
 if errorlevel 1 (
     echo   docs_tests: skipped ^(python tests\make_doc_fixtures.py did not run^)
+    set "SKIPPED= - docs_tests SKIPPED (no Python)"
 ) else (
     call :test docs "%TD%\docfix" || exit /b 1
 )
-echo All tests passed.
+echo All tests passed%SKIPPED%.
 
 :build
 rc /nologo /fo res\llamac.res res\llamac.rc
 if errorlevel 1 exit /b 1
-cl /nologo /O2 /GL /Gy /GF /GS /W3 /utf-8 llamac.c res\llamac.res /link /LTCG /OPT:REF /OPT:ICF /MANIFEST:EMBED "/MANIFESTUAC:level='asInvoker' uiAccess='false'" /out:dist\llamac.exe
+cl /nologo /O2 /GL /Gy /GF /GS /W3 /WX /utf-8 llamac.c res\llamac.res /link /WX /LTCG /OPT:REF /OPT:ICF /MANIFEST:EMBED "/MANIFESTUAC:level='asInvoker' uiAccess='false'" /out:dist\llamac.exe
 if errorlevel 1 exit /b 1
 echo Built dist\llamac.exe
 exit /b 0
@@ -33,13 +36,12 @@ rem :test <name> [arg] - builds tests\<name>_tests.c (the old exe is deleted fir
 rem cannot report old results), runs it and prints its last line; exit code 1 on a compile error or a failed check
 :test
 del "%TD%\%1_tests.exe" "%TD%\%1_tests.obj" 2>nul
-cl /nologo /W3 /utf-8 "/Fe%TD%\%1_tests.exe" "/Fo%TD%\%1_tests.obj" tests\%1_tests.c >"%TD%\%1_build.log" 2>&1
+cl /nologo /W3 /WX /utf-8 "/Fe%TD%\%1_tests.exe" "/Fo%TD%\%1_tests.obj" tests\%1_tests.c >"%TD%\%1_build.log" 2>&1
 if errorlevel 1 (
     type "%TD%\%1_build.log"
-    echo FAILED: tests\%1_tests.c does not compile
+    echo FAILED: tests\%1_tests.c does not compile ^(warnings count as errors: /WX^)
     exit /b 1
 )
-findstr /i /c:"warning" "%TD%\%1_build.log" >nul && type "%TD%\%1_build.log"
 "%TD%\%1_tests.exe" %2 >"%TD%\%1_run.log" 2>&1
 if errorlevel 1 (
     type "%TD%\%1_run.log"

@@ -91,6 +91,15 @@ static void t_entities(void)
     CHECK(o.n == strlen(sbs(&o)) && !strcmp(sbs(&o), "abcAB&d"));
     free(o.p);
 }
+/* xlsx cell references from an untrusted file: the column stops at XFD (16384), no int overflow */
+static void t_xlcol(void)
+{
+    CHECK(xl_col("A1") == 0);
+    CHECK(xl_col("BC12") == 54);
+    CHECK(xl_col("XFD1") == 16383);
+    CHECK(xl_col("ZZZZZZZZZZZZ1") == 16383);
+    CHECK(xl_col("1") == -1);
+}
 int main(int argc, char **argv)
 {
     char *t;
@@ -102,6 +111,7 @@ int main(int argc, char **argv)
     g_dir = argv[1];
     verbose = argc > 2;
     t_entities();
+    t_xlcol();
     t_zlib("text9");
     t_zlib("text1");
     t_zlib("stored");

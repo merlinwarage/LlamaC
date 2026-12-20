@@ -93,12 +93,11 @@ static const char *fs_resolve(const char *rel, wchar_t *out)
     if (!fs_root(rfull, rfinal))
         return "the configured root folder does not exist";
     wchar_t *wp = w_from(rel && *rel ? rel : ".");
-    if (PathIsRelativeW(wp))
-        _snwprintf(joined, MAX_PATH * 2, L"%ls\\%ls", rfull, wp);
-    else
-        _snwprintf(joined, MAX_PATH * 2, L"%ls", wp);
+    int jn = PathIsRelativeW(wp) ? _snwprintf(joined, MAX_PATH * 2, L"%ls\\%ls", rfull, wp) : _snwprintf(joined, MAX_PATH * 2, L"%ls", wp);
     joined[MAX_PATH * 2 - 1] = 0;
     free(wp);
+    if (jn < 0 || jn >= MAX_PATH * 2)
+        return "invalid or too long path"; /* cut, it could name another (shorter) path after ".." are resolved */
     DWORD n = GetFullPathNameW(joined, MAX_PATH, full, NULL);
     if (!n || n >= MAX_PATH)
         return "invalid or too long path";

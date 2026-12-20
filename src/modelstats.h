@@ -28,14 +28,10 @@ enum
 static MStat *g_ms;
 static int g_nms, g_capms, g_ms_loaded, g_ms_dirty;
 static CRITICAL_SECTION g_ms_cs;
-static int g_ms_init;
+static INIT_ONCE g_ms_init = INIT_ONCE_STATIC_INIT;
 static void ms_lock(void)
 {
-    if (!g_ms_init)
-    {
-        InitializeCriticalSection(&g_ms_cs);
-        g_ms_init = 1;
-    }
+    cs_once(&g_ms_init, &g_ms_cs);
     EnterCriticalSection(&g_ms_cs);
 }
 static void ms_unlock(void) { LeaveCriticalSection(&g_ms_cs); }
@@ -130,7 +126,12 @@ static void ms_save(void)
     g_ms_dirty = 0;
     ms_unlock();
     data_path(L"model_stats.json", p);
-    write_atomic(p, o.p, o.n);
+    if (!write_atomic(p, o.p, o.n))
+    { /* tried again at the next save */
+        ms_lock();
+        g_ms_dirty = 1;
+        ms_unlock();
+    }
     free(o.p);
 }
 /* characters per token for the current model (3.0 until calibrated) */

@@ -51,6 +51,23 @@ static void init_data_dir(void)
     p[MAX_PATH - 1] = 0;
     CreateDirectoryW(p, NULL);
     wcscpy(dataDir, p);
+#ifndef LLAMAC_TOOLTEST /* --tool / --run (eval) never show a dialog */
+    { /* the last resort: Windows' cleanup may empty it, so say so at every start that lands here */
+        wchar_t m[MAX_PATH + 400];
+        _snwprintf(m, MAX_PATH + 400, L"LlamaC cannot write in the data folder next to llamac.exe or in %%APPDATA%%, so your chats and settings "
+                                     L"are kept in the temporary folder:\n\n%ls\n\nWindows may clean that folder. Move llamac.exe to a folder you can "
+                                     L"write to (and copy what is in this folder into its data folder).", p);
+        m[MAX_PATH + 399] = 0;
+        MessageBoxW(NULL, m, L"LlamaC", MB_OK | MB_ICONWARNING);
+    }
+#endif
+}
+/* the last save failure, for the exit check (WM_CLOSE asks before closing: the status line is gone a moment later) */
+static char g_save_err[500];
+static void save_note(const char *m)
+{
+    snprintf(g_save_err, sizeof g_save_err, "%s", m);
+    set_status(m);
 }
 static void save_fail(const char *what)
 {
@@ -59,14 +76,15 @@ static void save_fail(const char *what)
     char *d = u_from(dataDir);
     snprintf(b, sizeof b, "Could not save %s (Windows error %lu) in %s", what, e, d);
     free(d);
-    set_status(b);
+    save_note(b);
 }
 /* write <path>.tmp, then replace <path>: a crash or full disk never leaves a half-written file */
 static int write_atomic(const wchar_t *path, const char *d, size_t n)
 {
     wchar_t tmp[MAX_PATH + 8];
-    _snwprintf(tmp, MAX_PATH + 8, L"%ls.tmp", path);
-    tmp[MAX_PATH + 7] = 0;
+    int tn = _snwprintf(tmp, MAX_PATH + 8, L"%ls.tmp", path);
+    if (tn < 0 || tn >= MAX_PATH + 8)
+        return 0; /* a cut name would be another file */
     if (!write_file(tmp, d, n))
     {
         DeleteFileW(tmp);
@@ -150,7 +168,7 @@ static void cfg_save(void)
             free(e);
         }
         else
-            set_status("Could not encrypt the API key with Windows DPAPI - it was NOT saved");
+            save_note("Could not encrypt the API key with Windows DPAPI - it was NOT saved");
     }
     if (G.keys[0])
     { /* the keys of every server URL, one encrypted blob */
@@ -163,7 +181,7 @@ static void cfg_save(void)
             free(e);
         }
         else
-            set_status("Could not encrypt the API keys with Windows DPAPI - they were NOT saved");
+            save_note("Could not encrypt the API keys with Windows DPAPI - they were NOT saved");
     }
     if (!write_atomic(p, sbs(&o), o.n))
         save_fail("settings");
@@ -248,11 +266,12 @@ static int save_one(Conv *c)
         c->dirty = 0;
     return ok;
 }
-static void conv_file_delete(const Conv *c)
+/* 1 = the chat's file is gone (or was never written); 0 = it is still there and the chat comes back at the next start */
+static int conv_file_delete(const Conv *c)
 {
     wchar_t p[MAX_PATH];
     conv_file(c, p);
-    DeleteFileW(p);
+    return DeleteFileW(p) || GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND;
 }
 /* The chat being viewed and the chat being generated are the only ones that can have changed. */
 static void save_all(void)

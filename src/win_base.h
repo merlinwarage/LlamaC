@@ -200,5 +200,15 @@ static HWND hPanel; /* copilot panel (copilot.h); NULL until first shown */
 static HICON g_icon, g_icon_sm; /* app icon (resource 1, res/llamac.rc), big and small */
 static int g_cp_on; /* the composer and the chat view are hosted by the copilot panel, not the main window */
 #define PT 10
+/* A lock set up on first use, safe when two threads come first at the same time (a plain "if (!init)" flag let
+   both initialize it, e.g. parallel read-only tools on the first memory_search) */
+static BOOL CALLBACK cs_once_cb(PINIT_ONCE o, PVOID cs, PVOID *ctx)
+{
+    (void)o;
+    (void)ctx;
+    InitializeCriticalSection((CRITICAL_SECTION *)cs);
+    return TRUE;
+}
+static void cs_once(INIT_ONCE *once, CRITICAL_SECTION *cs) { InitOnceExecuteOnce(once, cs_once_cb, cs, NULL); }
 
 #endif /* LLAMAC_WIN_BASE_H */

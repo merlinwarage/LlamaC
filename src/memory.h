@@ -21,15 +21,11 @@ static int g_mem_bad;
 #define MEM_BAD_MSG "Error: memory.json could not be read (invalid JSON, maybe edited by hand); nothing was changed. " \
                     "Tell the user to fix or delete data\\memory.json."
 static CRITICAL_SECTION g_mcs;
-static int g_mcs_init;
+static INIT_ONCE g_mcs_init = INIT_ONCE_STATIC_INIT;
 
 static void mem_lock(void)
 {
-    if (!g_mcs_init)
-    {
-        InitializeCriticalSection(&g_mcs);
-        g_mcs_init = 1;
-    }
+    cs_once(&g_mcs_init, &g_mcs);
     EnterCriticalSection(&g_mcs);
 }
 static void mem_unlock(void) { LeaveCriticalSection(&g_mcs); }

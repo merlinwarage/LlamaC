@@ -18,6 +18,17 @@ static char *mcp_http_headers(J *cfg)
             }
     return o.p ? o.p : xstrdup("");
 }
+/* a header whose name is empty or holds ':' / a line break, or whose value holds a line break (it would start another
+   header): its name, and the server is not connected (mcp_http_open says why); NULL = all fine */
+static const char *mcp_http_hdr_bad(J *cfg)
+{
+    J *h = j_get(cfg, "headers");
+    if (h && h->t == J_OBJ)
+        for (J *e = h->child; e; e = e->next)
+            if (e->key && e->t == J_STR && e->str && (!*e->key || strpbrk(e->key, "\r\n:") || strpbrk(e->str, "\r\n")))
+                return e->key;
+    return NULL;
+}
 
 static int mcp_http_open(McpSrv *s, J *cfg, char *err, size_t es)
 {
@@ -31,6 +42,14 @@ static int mcp_http_open(McpSrv *s, J *cfg, char *err, size_t es)
     {
         snprintf(err, es, "invalid url");
         return 0;
+    }
+    {
+        const char *bad = mcp_http_hdr_bad(cfg);
+        if (bad)
+        {
+            snprintf(err, es, "header \"%.60s\" in mcp.json has a line break or an invalid name", bad);
+            return 0;
+        }
     }
     s->hses = WinHttpOpen(L"llamac-mcp/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0);
     if (!s->hses)

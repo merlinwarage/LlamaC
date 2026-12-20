@@ -3,6 +3,11 @@
 #define LLAMAC_HTTP_H
 
 /* ---------- HTTP ---------- */
+/* Reply size limits: a server that never ends a line (or a body) must not grow the heap until llamac dies.
+   HTTP_MAX_LINE: one unfinished SSE line, or a whole non-streamed answer (/models, /props). HTTP_MAX_ERR: the body
+   of a non-200 answer (only its message is shown). */
+#define HTTP_MAX_LINE ((size_t)64 << 20)
+#define HTTP_MAX_ERR ((size_t)1 << 20)
 typedef struct
 {
     wchar_t host[256], path[1024];
@@ -34,7 +39,8 @@ static int url_parse(const char *base, const char *ep, Url *u)
     size_t bl = strlen(base);
     while (bl && base[bl - 1] == '/')
         bl--;
-    snprintf(full, sizeof full, "%s%.*s%s", strstr(base, "://") ? "" : "http://", (int)bl, base, ep);
+    if (snprintf(full, sizeof full, "%s%.*s%s", strstr(base, "://") ? "" : "http://", (int)bl, base, ep) >= (int)sizeof full)
+        return 0; /* cut: it would name another path (callers say "invalid server URL") */
     return url_crack(full, u);
 }
 /* a URL used exactly as written (MCP over HTTP): "/mcp" and "/mcp/" can be different routes, and the path holds
@@ -123,10 +129,20 @@ static char *http_req_cfg(const char *url, const char *key, int compat, const wc
         char tmp[4096];
         WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &st, &sz, NULL);
         BOOL rd;
+        int big = 0;
         while ((rd = WinHttpReadData(req, tmp, sizeof tmp, &got)) != FALSE && got)
+        {
+            if (out.n + got > (st == 200 ? HTTP_MAX_LINE : HTTP_MAX_ERR))
+            {
+                big = 1;
+                break;
+            }
             sb_add(&out, tmp, got);
-        ok = (st == 200 && rd);
-        if (st == 200 && !rd && err)
+        }
+        ok = (st == 200 && rd && !big);
+        if (st == 200 && big && err)
+            snprintf(err, es, "the answer is larger than %u MB", (unsigned)(HTTP_MAX_LINE >> 20));
+        else if (st == 200 && !rd && err)
         { /* the connection broke inside the body: a cut /models or /props must not read as an empty answer */
             DWORD e = GetLastError();
             snprintf(err, es, "the connection was lost while reading the answer: %s (error %lu)", *winhttp_err(e) ? winhttp_err(e) : "network error", (unsigned long)e);
