@@ -1225,6 +1225,38 @@ static void tcsc_types(SB *o, J *ty)
             sb_puts(o, x->next ? " or " : "");
         }
 }
+/* built-in tools (tools.h tool_execute_x): "5" for a number / integer and "true" / "false" for a boolean converted in
+   place, top-level parameters only, where the schema asks for exactly that. The tools read these with j_num / ->num,
+   which give the default for text: {"append":"true"} overwrote the file, {"offset":"401"} read lines 1-400 again,
+   {"timeout_seconds":"300"} stopped a build at 60 s. Nothing else is changed. Returns the number converted. */
+static int tc_coerce_scalars(J *schema, J *args)
+{
+    J *props = j_get(schema, "properties");
+    int n = 0;
+    if (!args || args->t != J_OBJ || !props || props->t != J_OBJ)
+        return 0;
+    for (J *a = args->child; a; a = a->next)
+    {
+        J *ty = a->key && a->t == J_STR ? j_get(j_get(props, a->key), "type") : NULL;
+        const char *t1 = NULL;
+        if (j_str(ty))
+            t1 = ty->str;
+        else if (ty && ty->t == J_ARR)
+            for (J *x = ty->child; x; x = x->next)
+            {
+                if (j_str(x) && !strcmp(x->str, "string"))
+                {
+                    t1 = NULL; /* text is allowed as it is */
+                    break;
+                }
+                if (j_str(x) && (!strcmp(x->str, "number") || !strcmp(x->str, "integer") || !strcmp(x->str, "boolean")) && !t1)
+                    t1 = x->str;
+            }
+        if (t1 && (!strcmp(t1, "number") || !strcmp(t1, "integer") || !strcmp(t1, "boolean")) && tcsc_coerce1(a, t1))
+            n++;
+    }
+    return n;
+}
 /* problems found (0 = the arguments fit), one "- ..." line each in err; *fixed counts conversions */
 static int tc_schema_check(J *schema, J *args, SB *err, int *fixed)
 {
@@ -1316,6 +1348,45 @@ static int tc_word_at(const char *s, const char *w)
    of those tools on PATH on some machines, so a run could half work. Eval 2026-12-14: 6-12 of ~65 calls per session
    were bash commands, although the tool description and the work rules both say cmd.exe. bash / sh / wsl calls are
    refused too (Linux commands). 1 with the error text in buf; 0 for a cmd.exe or PowerShell command. */
+/* read_file cut to fit: the cut also took its "[showing lines a-b of T ...]" footer, so the model did not know where
+   to go on. Cut at a line end and say which lines it got and the offset that continues (0 = not handled: tools.h
+   tool_cap makes the plain cut) */
+static int tool_cap_read(SB *o, const char *res, size_t n, size_t cap)
+{
+    const char *f = NULL, *q;
+    int a = 0, b = 0, tot = 0, k = 0;
+    size_t keep;
+    for (q = res; (q = strstr(q, "\n[")) != NULL; q++)
+        if (!strncmp(q, "\n[showing lines ", sizeof "\n[showing lines " - 1) || !strncmp(q, "\n[read lines ", sizeof "\n[read lines " - 1) ||
+            !strncmp(q, "\n[lines ", sizeof "\n[lines " - 1))
+            f = q;
+    if (f && n - (size_t)(f - res) > 600)
+        f = NULL; /* that text was in the file, not llamac's footer */
+    if (!f)
+    { /* no footer: read_file gave the whole file from line 1 (offset or limit always add one; the 100000-character
+         cut adds its own note: left to the plain cut) */
+        if (strstr(res, "\n[truncated at 100000 characters"))
+            return 0;
+        a = 1;
+        for (size_t i = 0; i < n; i++)
+            tot += res[i] == '\n';
+        tot += n && res[n - 1] != '\n';
+    }
+    else if (sscanf(strchr(f, 'l') + 6, "%d-%d of %d", &a, &b, &tot) != 3 || a < 1)
+        return 0;
+    keep = tx_cut(res, n, cap);
+    while (keep && res[keep - 1] != '\n')
+        keep--;
+    if (keep < cap / 2)
+        return 0; /* one very long line: the plain cut below */
+    for (size_t i = 0; i < keep; i++)
+        k += res[i] == '\n';
+    sb_add(o, res, keep);
+    sb_printf(o, "[output cut to fit the free context: lines %d-%d of %d shown; continue with offset=%d and a smaller limit]",
+              a, a + k - 1, tot, a + k);
+    (void)b;
+    return 1;
+}
 static int tc_cmd_bash(const char *cmd, char *buf, size_t cap)
 {
     static const char *const U[] = {"rm", "sed", "head", "tail", "cat", "ls", "touch", "diff", "printf", "export", "which",
@@ -1369,8 +1440,9 @@ static int tc_cmd_bash(const char *cmd, char *buf, size_t cap)
         }
         if (*s == '"' || *s == '\'')
             q = *s;
-        else if (*s == ';')
-            semi = seg = 1;
+        else if (*s == ';' && (!s[1] || s[1] == ' ' || s[1] == '\t' || (s > cmd && (s[-1] == ' ' || s[-1] == '\t'))))
+            semi = seg = 1; /* "a; b" / "a ;b": a bash separator. "set PATH=C:\a;C:\b" or "echo a;b" (no blank) is a
+                               list inside one argument, valid in cmd.exe, and must not refuse the command */
         else if (*s == '|' || (*s == '&' && s > cmd && s[-1] != '>' && s[-1] != '<'))
         {
             if (s[1] == *s)
@@ -1500,6 +1572,195 @@ static void agent_cmd_calls(SB *o, const char *id, const char *kind, const char 
     sb_json(o, a.p);
     sb_puts(o, "}}]");
     free(a.p);
+}
+
+/* ---------- self-check (setting critique, main_window.h crit_attach) ----------
+   llamac adds one agent call of kind critique to a final answer (the draft); the tool runner runs it by its id, so
+   the model's own calls can never use that kind. Then the model answers once more: a revision, or CRIT_NOCHANGE. */
+#define CRIT_ID_PFX "call_crit_"
+static int crit_id(const char *id) { return id && !strncmp(id, CRIT_ID_PFX, sizeof CRIT_ID_PFX - 1); }
+/* an assistant's tool_calls (JSON text) hold the self-check call */
+static int crit_call_in(const char *tcalls) { return tcalls && strstr(tcalls, "\"" CRIT_ID_PFX) != NULL; }
+/* the answer part of a reply: after the last </think> (reasoning_format none keeps thinking in the content); ""
+   while a <think> block is still open */
+static const char *crit_answer(const char *s)
+{
+    const char *p, *e = NULL;
+    if (!s)
+        return "";
+    for (p = s; (p = strstr(p, "</think>")) != NULL; p += 8)
+        e = p + 8;
+    if (e)
+        s = e;
+    else if (strstr(s, "<think>"))
+        return "";
+    while (*s == ' ' || *s == '\n' || *s == '\r' || *s == '\t')
+        s++;
+    return s;
+}
+/* the reply after a self-check kept the draft: it starts with CRIT_NOCHANGE (case, emphasis, final period aside) */
+static int crit_nochange(const char *s)
+{
+    const char *m = CRIT_NOCHANGE;
+    s = crit_answer(s);
+    while (*s == '*' || *s == '_' || *s == '"' || *s == '`')
+        s++;
+    for (size_t i = 0; m[i] && m[i] != '.'; i++)
+        if (tolower((unsigned char)s[i]) != tolower((unsigned char)m[i]))
+            return 0;
+    return 1;
+}
+/* the first non-empty line after the LAST `head` line in s, with markdown marks and blanks in front skipped; NULL
+   = no such heading */
+static const char *crit_after(const char *s, const char *head)
+{
+    const char *p = NULL, *q;
+    for (q = s; q && (q = strstr(q, head)) != NULL; q += strlen(head))
+        p = q + strlen(head);
+    if (!p)
+        return NULL;
+    while (*p && strchr(" \t\r\n*_-#>`:", *p))
+        p++;
+    return p;
+}
+/* the critic's report says the answer is right: "## Verdict" OK and "## Problems" none (or no such section). Then
+   llamac ends the turn itself (no revision request) and the report gets no CQ_TAIL: the model was asked nothing. */
+static int crit_verdict_ok(const char *report)
+{
+    const char *v, *pr;
+    if (!report || (v = crit_after(report, "## Verdict")) == NULL)
+        return 0;
+    if (_strnicmp(v, "ok", 2) || isalnum((unsigned char)v[2]))
+        return 0; /* PROBLEMS, or a word that only starts with "ok" */
+    pr = crit_after(report, "## Problems");
+    return !pr || !*pr || !_strnicmp(pr, "none", 4) || !_strnicmp(pr, "no ", 3) || !_strnicmp(pr, "nothing", 7);
+}
+/* a message the user typed to start a turn: not one sent mid-task, not one the LlamaC Loop wrote (its "continue"
+   nudges and handoff requests belong to the turn they continue) */
+static int crit_turn_start(const Node *m) { return m->role == ROLE_USER && !m->mid && !m->loop; }
+/* the user message that started node a's turn; in a Loop session that starts with Loop messages only, the nearest
+   user message of any kind; -1 = none */
+static int crit_turn_user(const Conv *c, int a)
+{
+    int any = -1;
+    for (int i = a; i >= 0 && i < c->cnt && i != c->root; i = c->n[i].parent)
+    {
+        if (crit_turn_start(&c->n[i]))
+            return i;
+        if (c->n[i].role == ROLE_USER && any < 0)
+            any = i;
+    }
+    return any;
+}
+/* node a's turn already had its self-check (one per user message: the revision is never checked again) */
+static int crit_in_turn(const Conv *c, int a)
+{
+    for (int i = a; i >= 0 && i < c->cnt && i != c->root; i = c->n[i].parent)
+    {
+        if (crit_turn_start(&c->n[i]))
+            return 0;
+        if (c->n[i].role == ROLE_ASSIST && crit_call_in(c->n[i].tcalls))
+            return 1;
+    }
+    return 0;
+}
+/* a self-check result over the tool result cap (tools.h runner): the report is cut and its CQ_TAIL kept (tool_cap
+   keeps only the beginning, so the instruction at the end was lost in a nearly full context). Takes res, returns the
+   result (res itself when it fits). At most cap bytes while cap leaves 1000 for the report. */
+static char *crit_cap(char *res, size_t cap)
+{
+    static const char tail[] = "\n\n---\n" CQ_TAIL;
+    size_t n = strlen(res), tl = 0, keep;
+    const char *t = strstr(res, tail);
+    SB o = {0};
+    if (n <= cap)
+        return res;
+    if (t)
+        tl = n - (size_t)(t - res);
+    keep = cap > tl + sizeof CQ_CUT_NOTE + 1000 ? cap - tl - (sizeof CQ_CUT_NOTE - 1) : 1000;
+    sb_add(&o, res, tx_cut(res, n - tl, keep));
+    sb_puts(&o, CQ_CUT_NOTE);
+    if (t)
+        sb_puts(&o, t);
+    free(res);
+    return o.p;
+}
+/* s, cut to at most cap bytes (UTF-8 safe) with a note on what was cut */
+static void crit_put(SB *o, const char *s, size_t cap)
+{
+    size_t n = strlen(s), k = tx_cut(s, n, cap);
+    sb_add(o, s, k);
+    if (k < n)
+        sb_printf(o, "\n[... %llu more characters cut]", (unsigned long long)(n - k));
+}
+/* the tools the assistant called between user message u and its answer a: "read_file(a.c), run_command(make)" */
+static void crit_steps(SB *o, const Conv *c, int u, int a)
+{
+    int *ids = NULL, n = 0, cap = 0;
+    for (int i = a; i >= 0 && i < c->cnt && i != u; i = c->n[i].parent)
+        if (c->n[i].role == ROLE_ASSIST && c->n[i].tcalls && *c->n[i].tcalls)
+        {
+            if (n == cap)
+            {
+                cap = cap ? cap * 2 : 16;
+                ids = (int *)realloc(ids, (size_t)cap * sizeof(int));
+            }
+            ids[n++] = i;
+        }
+    for (int k = n - 1; k >= 0 && o->n < 1500; k--)
+    {
+        J *arr = json_parse(c->n[ids[k]].tcalls);
+        for (J *call = arr ? arr->child : NULL; call; call = call->next)
+        {
+            J *f = j_get(call, "function"), *args;
+            const char *nm = j_str(j_get(f, "name")), *v = NULL, *as = j_str(j_get(f, "arguments"));
+            args = as ? json_parse(as) : NULL; /* missing, or an object (an imported chat): no argument shown */
+            for (J *x = args ? args->child : NULL; x && !v; x = x->next)
+                if (x->t == J_STR && x->str && *x->str)
+                    v = x->str;
+            sb_puts(o, o->n ? ", " : "");
+            sb_puts(o, nm ? nm : "?");
+            if (v)
+            {
+                size_t L = tx_cut(v, strlen(v), 60);
+                sb_putc(o, '(');
+                sb_add(o, v, L);
+                sb_puts(o, L < strlen(v) ? "...)" : ")");
+            }
+            j_free(args);
+        }
+        j_free(arr);
+    }
+    free(ids);
+}
+/* the critic's task for answer a: the user's message (text attachments included), the tools used, the answer; about
+   cap bytes in all (the answer gets what the message and steps leave) */
+static void crit_task(SB *o, const Conv *c, int a, size_t cap)
+{
+    int u = crit_turn_user(c, a);
+    SB q = {0}, st = {0};
+    if (u >= 0)
+    {
+        const Node *un = &c->n[u];
+        sb_puts(&q, un->content ? un->content : "");
+        for (int k = 0; k < un->na; k++)
+            if (un->att[k].kind == ATT_TEXT && un->att[k].data)
+                sb_printf(&q, "\n\n[attached file: %s]\n%s", un->att[k].name ? un->att[k].name : "?", un->att[k].data);
+            else
+                sb_printf(&q, "\n\n[attached: %s (not shown here)]", un->att[k].name ? un->att[k].name : "?");
+    }
+    sb_puts(o, CQ_TASK_USER);
+    crit_put(o, q.n ? q.p : "(not available)", cap / 3);
+    crit_steps(&st, c, u, a);
+    if (st.n)
+    {
+        sb_puts(o, CQ_TASK_STEPS);
+        sb_puts(o, st.p);
+    }
+    sb_puts(o, CQ_TASK_ANSWER);
+    crit_put(o, crit_answer(c->n[a].content), cap > o->n + 2000 ? cap - o->n : 2000);
+    free(q.p);
+    free(st.p);
 }
 
 #endif /* LLAMAC_TOOLS_CORE_H */

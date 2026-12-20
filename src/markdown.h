@@ -154,6 +154,13 @@ static void md_inline(const char *s, size_t n, COLORREF col, DWORD base)
                 continue;
             }
         }
+        else if (c == '\\' && i + 1 < n && s[i + 1] == '|')
+        { /* "\|": a pipe inside a table cell (md_table does not split there); shown without the backslash */
+            FLUSH();
+            st = ++i;
+            i++;
+            continue;
+        }
         else if (c == '[')
         {
             size_t j = i + 1;
@@ -327,7 +334,7 @@ typedef struct
     const char *s;
     size_t l;
 } Cell;
-#define MAXC 12
+#define MAXC 32 /* columns kept per table row; more join the last one */
 static void md_table(const char **ln, size_t *ll, int n)
 {
     Cell(*cells)[MAXC] = (Cell(*)[MAXC])calloc((size_t)n, sizeof *cells);
@@ -350,8 +357,8 @@ static void md_table(const char **ln, size_t *ll, int n)
         while (p < e && nc[r] < MAXC)
         {
             const char *q = p;
-            while (q < e && *q != '|')
-                q++;
+            while (q < e && (*q != '|' || (q > p && q[-1] == '\\')))
+                q++; /* "\|" is a pipe in the cell, not a column break */
             const char *a = p, *b = q;
             while (a < b && (*a == ' ' || *a == '\t'))
                 a++;
@@ -370,6 +377,14 @@ static void md_table(const char **ln, size_t *ll, int n)
                     allsep = 0;
             }
             p = q < e ? q + 1 : e;
+        }
+        if (nc[r] == MAXC && p < e)
+        { /* more columns than kept: the rest joins the last cell instead of vanishing */
+            const char *b = e;
+            while (b > p && (b[-1] == ' ' || b[-1] == '\t' || b[-1] == '\r' || b[-1] == '|'))
+                b--;
+            if (b > cells[r][MAXC - 1].s)
+                cells[r][MAXC - 1].l = (size_t)(b - cells[r][MAXC - 1].s);
         }
         isep[r] = (char)(allsep && anydash && nc[r] > 0);
         if (isep[r] && hdr_sep < 0)

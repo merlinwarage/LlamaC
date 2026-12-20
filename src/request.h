@@ -774,19 +774,27 @@ static void fit_plan(Conv *c, const int *p, int n, int i0, long long over, long 
         }
     }
     if (over > 0)
-    { /* leave out early turns: always up to a user message, never the current turn */
+    { /* leave out early turns: always up to a user message, never the current turn. A node counts as what it would
+         have sent, as the caller's total counted it: a tool result already stubbed by elision (m->elided) as its
+         stub, not its full text (counted in full, the cut looked large and too few turns were left out) */
         int k = i0;
         long long cut = 0;
+#define FIT_SENT(k_)                                                                                                 \
+    ((long long)(mode[k_] == 1                                                                  ? tool_stub_est(&c->n[p[k_]]) \
+                 : mode[k_] == 2                                                                ? cap[k_]                     \
+                 : c->n[p[k_]].role == ROLE_TOOL && c->n[p[k_]].elided ? tool_stub_est(&c->n[p[k_]])                       \
+                                                                                                : node_chars(&c->n[p[k_]])))
         while (k < lastu && cut < over)
         {
-            cut += (long long)(mode[k] == 1 ? tool_stub_est(&c->n[p[k]]) : mode[k] == 2 ? cap[k] : node_chars(&c->n[p[k]]));
+            cut += FIT_SENT(k);
             k++;
             while (k < lastu && c->n[p[k]].role != ROLE_USER)
             {
-                cut += (long long)(mode[k] == 1 ? tool_stub_est(&c->n[p[k]]) : mode[k] == 2 ? cap[k] : node_chars(&c->n[p[k]]));
+                cut += FIT_SENT(k);
                 k++;
             }
         }
+#undef FIT_SENT
         for (int i = i0; i < k; i++)
             mode[i] = 3;
         g_req_fit_dropped = k - i0;

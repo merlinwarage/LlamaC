@@ -236,7 +236,9 @@ static void think_btn_update(void)
         wcscpy(t, L"\x273B\ton");
     t[23] = 0;
     SetWindowTextW(b, t);
-    if (G.nothink)
+    if (G.nothink && cfg_compat(&G)) /* never claim a switch that is not sent (request.h: chat_template_kwargs is llama-server only) */
+        snprintf(tip, sizeof tip, "Thinking OFF is not sent to this provider: its OpenAI-style API has no standard off switch, so the model thinks as it is set up. Choose On or a low effort level. Click to choose.");
+    else if (G.nothink)
         snprintf(tip, sizeof tip, "Thinking is OFF: requests send enable_thinking = false%s. Click to choose.", g_effort_off ? " and reasoning_effort = off" : "");
     else if (em == 1 || em == 3)
         snprintf(tip, sizeof tip, "Reasoning effort: %s (sent as reasoning_effort). Click to choose.", G.effort);
@@ -266,7 +268,8 @@ static void act_think(void)
         snprintf(lv[n++], sizeof lv[0], "%.*s", (int)(e - p), p);
         p = e + 1;
     }
-    AppendMenuW(m, MF_STRING | (G.nothink ? MF_CHECKED : 0), 1, L"Off - no thinking");
+    AppendMenuW(m, MF_STRING | (G.nothink ? MF_CHECKED : 0) | (compat ? MF_GRAYED : 0), 1,
+                compat ? L"Off - not available for this provider (no standard switch)" : L"Off - no thinking");
     AppendMenuW(m, MF_STRING | (!G.nothink && em <= 0 ? MF_CHECKED : 0), 2, L"On - the model's default effort");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     for (int i = 0; i < n; i++)
@@ -795,6 +798,8 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     genPhase = 0;
     g_gen_live = 1;
     g_req_t0 = GetTickCount64();
+    use_touch();     /* the sidebar's stats: genConv may be another chat now (conv_list.h row_use_cached) */
+    lx_sec_start();  /* and its work time counts each second */
     g_think_t0 = 0;
     g_stop = 0;
     gl[1] = 0;
@@ -1521,9 +1526,15 @@ static void act_export(void)
     sb_putc(&s, '[');
     conv_json(&s, cur);
     sb_putc(&s, ']');
-    write_file(f, sbs(&s), s.n);
+    if (write_atomic(f, sbs(&s), s.n)) /* atomic: a failed write never destroys an earlier export at that name */
+        set_status("Exported (WebUI-compatible JSON)");
+    else
+    {
+        char st[200];
+        snprintf(st, sizeof st, "Could not write the export file (Windows error %lu): nothing was exported.", GetLastError());
+        set_status(st);
+    }
     free(s.p);
-    set_status("Exported (WebUI-compatible JSON)");
 }
 static void act_import(void)
 {

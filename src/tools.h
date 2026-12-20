@@ -37,6 +37,7 @@ static void extra_register(void);
 static char *mcp_call_tool(int srv, const char *rname, J *args); /* mcp.h */
 static char *mem_call(const char *tool, J *args);
 static char *agent_call(J *args); /* research.h: the agent tool (sub-agents) */
+static __declspec(thread) int t_ag_crit; /* the runner runs llamac's own self-check call: kind critique allowed */
 static void agent_register(void);
 static char *date_call(void);      /* below */
 static void mem_register(void);    /* memory.h */
@@ -642,6 +643,13 @@ static char *tool_execute_x(const char *name, const char *args, int sub)
         j_free(a);
         a = NULL;
     }
+    if (a && t.kind == 0 && t.schema)
+    { /* "true" / "401" for a boolean / number parameter: what the model meant (tools_core.h tc_coerce_scalars) */
+        J *sch = json_parse(t.schema);
+        if (tc_coerce_scalars(sch, a))
+            fixed = 1; /* the approval card shows the converted arguments */
+        j_free(sch);
+    }
     if (a && fixed)
         ms_note(MS_ARGFIX);
     if (!a && args && *args && strcmp(args, "{}"))
@@ -853,6 +861,8 @@ static char *tool_cap(char *res, size_t cap, const char *name)
         return res;
     if (!strcmp(name, "run_command"))
         tx_clip_cmd(&o, res, cap);
+    else if (!strcmp(name, "read_file") && tool_cap_read(&o, res, n, cap))
+        ;
     else
     {
         sb_add(&o, res, tx_cut(res, n, cap));
@@ -932,7 +942,17 @@ static DWORD WINAPI tool_runner(LPVOID arg)
             snprintf(g_cp_tcid, sizeof g_cp_tcid, "%s", ids[i] ? ids[i] : "");
             tool_state_post(ids[i], 0, NULL);
             t_tool_id = ids[i];
-            res[i] = tool_execute(nms[i], ars[i]);
+            if (crit_id(ids[i]) && !strcmp(cn[i], "agent"))
+            { /* the self-check llamac added (setting critique): its own switch, so the Tools list, the tool set
+                 and approvals do not apply */
+                J *ca = json_parse(ars[i]);
+                t_ag_crit = 1;
+                res[i] = agent_call(ca);
+                t_ag_crit = 0;
+                j_free(ca);
+            }
+            else
+                res[i] = tool_execute(nms[i], ars[i]);
             t_tool_id = NULL;
             dif[i] = t_tool_diff;
             t_tool_diff = NULL;
@@ -982,8 +1002,8 @@ static DWORD WINAPI tool_runner(LPVOID arg)
             free(res[i]);
             res[i] = tx;
         }
-        if (i != vdone)
-            res[i] = tool_cap(res[i], r->cap, cn[i]);
+        if (i != vdone) /* the self-check's report keeps its closing instruction (tools_core.h crit_cap) */
+            res[i] = crit_id(ids[i]) && !strcmp(cn[i], "agent") ? crit_cap(res[i], r->cap) : tool_cap(res[i], r->cap, cn[i]);
         utf8_sanitize(res[i]);
         sb_puts(&m, ids[i] ? ids[i] : "");
         sb_putc(&m, '\n');

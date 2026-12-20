@@ -263,7 +263,10 @@ static void lx_set(const char *key)
     ULONGLONG now = GetTickCount64();
     int h0, hk;
     if (!strcmp(key, g_lx[0].key))
+    { /* the same row; after a rebuild its height must still match (a measure that missed it would stay) */
+        lx_apply();
         return;
+    }
     h0 = lx_h(&g_lx[0], now);
     hk = !strcmp(key, g_lx[1].key) ? lx_h(&g_lx[1], now) : 0; /* back to the row that is still shrinking */
     g_lx[1] = g_lx[0];
@@ -282,7 +285,11 @@ static void lx_set(const char *key)
     lx_apply();
     if ((g_lx[0].t0 || g_lx[1].t0) && !g_lx_timer)
         g_lx_timer = (int)SetTimer(hList, LX_TIMER, 15, NULL);
-    if (!g_lx_sec)
+}
+/* the stats line's clock: from a request's start (actions.h start_gen_px) until no request runs (lx_sec_tick) */
+static void lx_sec_start(void)
+{
+    if (!g_lx_sec && hList)
         g_lx_sec = (int)SetTimer(hList, LX_SEC, 1000, NULL);
 }
 /* the current chat's row grows: its task's header when it is a session of one. After every rebuild and when a click
@@ -296,33 +303,68 @@ static void lx_follow(void)
             lx_key(i, k, sizeof k);
     lx_set(k);
 }
-/* what a row's chats used; the running request counts while it runs */
-static void row_use(int row, ConvUse *u, int *nchats)
+/* what a row's chats used, without the running request; *hasgen = genConv is one of them */
+static void row_use_base(int row, ConvUse *u, int *nchats, int *hasgen)
 {
     Conv **v;
     int n = row_convs(row, &v);
     memset(u, 0, sizeof *u);
+    *hasgen = 0;
     for (int i = 0; i < n; i++)
     {
         conv_use_add(v[i], u);
-        if (v[i] == genConv && g_gen_live && g_req_t0)
-            u->ms += (long long)(GetTickCount64() - g_req_t0);
+        if (v[i] == genConv)
+            *hasgen = 1;
     }
     if (nchats)
         *nchats = n;
     free(v);
 }
+static int req_running(void) { return g_gen_live && g_req_t0; } /* a chat request runs: its work time counts */
+/* what a row's chats used; the running request counts while it runs (the tooltip) */
+static void row_use(int row, ConvUse *u, int *nchats)
+{
+    int hg;
+    row_use_base(row, u, nchats, &hg);
+    if (hg && req_running())
+        u->ms += (long long)(GetTickCount64() - g_req_t0);
+}
+/* The stats line repaints on every animation frame (15 ms) and every second while a request runs; a big LlamaC Loop
+   task is thousands of nodes. Its sums are kept per row key until g_use_gen changes: refresh_list (every rebuild),
+   done_measure (counts added to a reply) and start_gen_px (another working chat). */
+static unsigned g_use_gen = 1;
+static struct
+{
+    char key[48];
+    unsigned gen;
+    int hasgen;
+    ConvUse u; /* model left NULL: it points into a chat */
+} g_use_c;
+static void use_touch(void) { g_use_gen++; }
+/* row_use for the stats line; 1 = the row's work time is counting now */
+static int row_use_cached(int row, ConvUse *u)
+{
+    char k[48];
+    lx_key(row, k, sizeof k);
+    if (!k[0] || g_use_c.gen != g_use_gen || strcmp(k, g_use_c.key))
+    {
+        row_use_base(row, &g_use_c.u, NULL, &g_use_c.hasgen);
+        g_use_c.u.model = NULL;
+        snprintf(g_use_c.key, sizeof g_use_c.key, "%s", k);
+        g_use_c.gen = g_use_gen;
+    }
+    *u = g_use_c.u;
+    if (g_use_c.hasgen && req_running())
+    {
+        u->ms += (long long)(GetTickCount64() - g_req_t0);
+        return 1;
+    }
+    return 0;
+}
 static int row_live(int row) /* the row's work time is counting */
 {
-    Conv **v;
-    int n, live = 0;
-    if (!g_gen_live || !g_req_t0 || !genConv)
-        return 0;
-    n = row_convs(row, &v);
-    for (int i = 0; i < n && !live; i++)
-        live = v[i] == genConv;
-    free(v);
-    return live;
+    ConvUse u;
+    return req_running() && genConv && row_use_cached(row, &u);
 }
 /* Rebuilds the rows. The list stays where the user scrolled while the current chat is the same (it is rebuilt after
    every reply and tool round: it used to jump back to the current chat each time, so the list could not be browsed
@@ -352,6 +394,7 @@ static void refresh_list(void)
         same = 0; /* another search: from the first hit */
     g_list_qh = qh;
     lt_hide(); /* its row number may mean another chat now */
+    use_touch(); /* chats added, deleted, or a reply finished: the stats line sums again */
     SendMessageW(hList, WM_SETREDRAW, FALSE, 0);
     SendMessageW(hList, LB_RESETCONTENT, 0, 0);
     free(lmap);
@@ -410,10 +453,10 @@ static void refresh_list(void)
         }
         {
             int h = nmap, open = q[0] || lexp_has(gid[i]);
-            LADD(LR_GROUP, newest);
-            lrows[h].n = nm;
+            lrows[h].n = nm; /* before LADD: WM_MEASUREITEM keys the row by its gid (row_h) */
             lrows[h].open = open;
             snprintf(lrows[h].gid, sizeof lrows[h].gid, "%s", gid[i]);
+            LADD(LR_GROUP, newest);
             for (int k = 0; k < nm; k++)
                 if (mem[k] == cur)
                     selh = h;
@@ -560,7 +603,7 @@ static void draw_row_stats(HDC dc, int row, const LGeo *g, COLORREF bg)
     int sv;
     if (g->xh < 4)
         return;
-    row_use(row, &u, NULL);
+    row_use_cached(row, &u);
     if (!u.ms && !u.tin && !u.tout)
         snprintf(t, sizeof t, "No usage recorded yet");
     else

@@ -111,8 +111,9 @@ static void conv_json(SB *s, Conv *c)
             sb_puts(s, ",\"model\":");
             sb_json(s, m->model);
         }
-        if (m->tin > 0 || m->tout > 0) /* the WebUI's own field (prompt_n = processed, without the cached part) */
-            sb_printf(s, ",\"timings\":{\"prompt_n\":%d,\"cache_n\":%d,\"predicted_n\":%d}", m->tin - m->tcache, m->tcache, m->tout);
+        if (m->tin > 0 || m->tout > 0) /* llamac's own key: the WebUI's "timings" without its times (prompt_ms,
+                                          predicted_ms, which llamac does not keep) could show a broken speed there */
+            sb_printf(s, ",\"llamacTokens\":{\"in\":%d,\"cache\":%d,\"out\":%d}", m->tin, m->tcache, m->tout);
         if (m->tms > 0)
             sb_printf(s, ",\"llamacWorkMs\":%lld", m->tms);
         sb_puts(s, ",\"children\":[");
@@ -273,8 +274,8 @@ static Conv *conv_from_json(J *o, int newid)
         }
         if ((s = j_str(j_get(e, "content"))) != NULL)
             setstr(&nd->content, s);
-        if ((s = j_str(j_get(e, "reasoningContent"))) != NULL)
-            setstr(&nd->reasoning, s);
+        if ((s = j_str(j_get(e, "reasoningContent"))) != NULL || (s = j_str(j_get(e, "thinking"))) != NULL)
+            setstr(&nd->reasoning, s); /* "thinking": the newer WebUI's name for it (import only; export unchanged) */
         if ((s = j_str(j_get(e, "toolCalls"))) != NULL && *s)
             setstr(&nd->tcalls, s);
         if ((s = j_str(j_get(e, "toolCallId"))) != NULL)
@@ -294,23 +295,32 @@ static Conv *conv_from_json(J *o, int newid)
         if ((s = j_str(j_get(e, "llamacDiff"))) != NULL && *s)
             setstr(&nd->diff, s);
         nd->ts = (long long)j_num(j_get(e, "timestamp"), (double)nd->ts);
-        {
-            J *tm = j_get(e, "timings");
-            if (tm && tm->t == J_OBJ)
+        { /* token counts: llamac's "llamacTokens", else the WebUI's "timings" (prompt_n = processed, without the
+             cached part; llamac itself saved them so for a day, 2026-12-20) */
+            J *lt = j_get(e, "llamacTokens"), *tm = j_get(e, "timings");
+            double pn = -1, cn = 0, gn = 0, ms;
+            if (lt && lt->t == J_OBJ)
             {
-                double pn = j_num(j_get(tm, "prompt_n"), 0), cn = j_num(j_get(tm, "cache_n"), 0), gn = j_num(j_get(tm, "predicted_n"), 0);
-                if (pn >= 0 && cn >= 0 && gn >= 0 && pn + cn < 1e9 && gn < 1e9) /* nonsense stays 0 */
-                {
-                    nd->tin = (int)(pn + cn);
-                    nd->tcache = (int)cn;
-                    nd->tout = (int)gn;
-                }
+                cn = j_num(j_get(lt, "cache"), 0);
+                pn = j_num(j_get(lt, "in"), 0) - cn;
+                gn = j_num(j_get(lt, "out"), 0);
             }
-            nd->tms = (long long)j_num(j_get(e, "llamacWorkMs"), 0);
-            if (nd->tms <= 0 && tm && tm->t == J_OBJ) /* a WebUI reply: its prompt and generation times */
-                nd->tms = (long long)(j_num(j_get(tm, "prompt_ms"), 0) + j_num(j_get(tm, "predicted_ms"), 0));
-            if (nd->tms < 0 || nd->tms > 100000000000LL)
-                nd->tms = 0;
+            else if (tm && tm->t == J_OBJ)
+            {
+                pn = j_num(j_get(tm, "prompt_n"), 0);
+                cn = j_num(j_get(tm, "cache_n"), 0);
+                gn = j_num(j_get(tm, "predicted_n"), 0);
+            }
+            if (pn >= 0 && cn >= 0 && gn >= 0 && pn + cn < 1e9 && gn < 1e9) /* nonsense stays 0 */
+            {
+                nd->tin = (int)(pn + cn);
+                nd->tcache = (int)cn;
+                nd->tout = (int)gn;
+            }
+            ms = j_num(j_get(e, "llamacWorkMs"), 0);
+            if (ms <= 0 && tm && tm->t == J_OBJ) /* a WebUI reply: its prompt and generation times */
+                ms = j_num(j_get(tm, "prompt_ms"), 0) + j_num(j_get(tm, "predicted_ms"), 0);
+            nd->tms = ms > 0 && ms < 1e11 ? (long long)ms : 0; /* range checked before the cast (out of range is UB) */
         }
         nd->elided = (int)j_num(j_get(e, "llamacElided"), 0) == 2 ? 2 : j_num(j_get(e, "llamacElided"), 0) != 0;
         nd->loop = j_num(j_get(e, "llamacLoop"), 0) != 0;

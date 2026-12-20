@@ -838,6 +838,28 @@ static void mcp_srv_reset(McpSrv *s)
     s->info[0] = 0;
     InterlockedExchange(&s->lazy, 0);
 }
+/* the entry's "timeout" and "autoApprove", read at every start: switching a server on again reads its edited entry,
+   and a tool taken out of autoApprove must ask again (they were read only at Reload) */
+static void mcp_entry_opts(McpSrv *s, J *e)
+{
+    J *aa = j_get(e, "autoApprove"), *to = j_get(e, "timeout");
+    s->timeout_ms = (to && to->t == J_NUM && to->num >= 1) ? (int)(to->num * 1000) : 60000;
+    s->auto_all = aa && aa->t == J_BOOL && aa->num != 0;
+    free(s->auto_list);
+    s->auto_list = NULL;
+    if (aa && aa->t == J_ARR)
+    {
+        SB l = {0};
+        sb_putc(&l, '\n');
+        for (J *x = aa->child; x; x = x->next)
+            if (j_str(x))
+            {
+                sb_puts(&l, j_str(x));
+                sb_putc(&l, '\n');
+            }
+        s->auto_list = l.p;
+    }
+}
 /* opens server slot idx from its mcp.json entry and loads its tools; the result is kept in s->ok / ntools / err */
 static int mcp_open_one(McpSrv *s, int idx, J *e)
 {
@@ -846,6 +868,7 @@ static int mcp_open_one(McpSrv *s, int idx, J *e)
     J *od = j_get(e, "onDemand");
     s->force = (od && od->t == J_BOOL) ? (od->num != 0) : -1;
     s->defbytes = 0;
+    mcp_entry_opts(s, e);
     if (j_str(j_get(e, "url")))
     {
         s->kind = 1;
@@ -899,7 +922,7 @@ static char *mcp_connect_all(void)
     {
         McpSrv *s;
         int idx;
-        J *dis = j_get(e, "disabled"), *aa = j_get(e, "autoApprove"), *to = j_get(e, "timeout");
+        J *dis = j_get(e, "disabled");
         if (!e->key || e->t != J_OBJ || (dis && dis->num != 0))
             continue;
         s = (McpSrv *)calloc(1, sizeof *s);
@@ -907,21 +930,7 @@ static char *mcp_connect_all(void)
         InitializeCriticalSection(&s->wlock);
         strncpy(s->name, e->key, sizeof s->name - 1);
         s->force = -1;
-        s->timeout_ms = (to && to->t == J_NUM && to->num >= 1) ? (int)(to->num * 1000) : 60000;
-        if (aa && aa->t == J_BOOL)
-            s->auto_all = aa->num != 0;
-        else if (aa && aa->t == J_ARR)
-        {
-            SB l = {0};
-            sb_putc(&l, '\n');
-            for (J *x = aa->child; x; x = x->next)
-                if (j_str(x))
-                {
-                    sb_puts(&l, j_str(x));
-                    sb_putc(&l, '\n');
-                }
-            s->auto_list = l.p;
-        }
+        mcp_entry_opts(s, e); /* also before it is started: a server switched off keeps its timeout for the menu */
         idx = g_nsrv;
         g_srv[g_nsrv++] = s;
 

@@ -73,6 +73,8 @@ typedef struct
     long long tms;         /* assistant: how long its request ran, ms (saved "llamacWorkMs"; a WebUI chat without it:
                               prompt_ms + predicted_ms). The sidebar's work time and token counts add these up */
     int diff_open;      /* diff card of a long diff opened by a click (memory only) */
+    int draft_open;     /* assistant draft before a self-check (render.h render_draft): 0 = automatic (folded once a
+                           revision follows), 1 opened, 2 closed by a click (memory only) */
     int fitm;           /* tool result: what request fitting did to it last time (request.h fit_plan): 0 sent, 1 stub,
                            2 clipped to fitcap. Memory only; reused so the cached prefix stays the same */
     size_t fitcap;

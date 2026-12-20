@@ -161,6 +161,8 @@ static void loop_tool_result(Conv *c, int t)
     size_t b;
     if (!loop_owns(c) || lim <= 0 || g_loop_phase || t < 0 || t >= c->cnt)
         return;
+    if (c->n[t].content && !strncmp(c->n[t].content, "Not run: LlamaC Loop", 20))
+        return; /* the read gate's own refusal (LOOP_GATE_FMT) says "save first" already: kept in every later request */
     b = loop_unsaved_bytes(c);
     if (b > (size_t)loop_lines(lim) * 50)
     {

@@ -514,7 +514,7 @@ static void fs_walk(FsSearch *S, const wchar_t *dir, int depth)
             continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
             continue;
-        if (_snwprintf(full, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName) < 0)
+        if ((unsigned)_snwprintf(full, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName) >= MAX_PATH) /* -1, or no room for the NUL */
             continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         {
@@ -711,7 +711,7 @@ static char *fs_write(J *a)
     const char *path = j_str(j_get(a, "path")), *content = j_str(j_get(a, "content"));
     wchar_t p[MAX_PATH], d[MAX_PATH];
     const char *e;
-    int app = j_get(a, "append") && j_get(a, "append")->num != 0, ok, eol = -1;
+    int app = j_get(a, "append") && j_get(a, "append")->num != 0, ok, eol = -1, joined = 0;
     char *conv = NULL;
     if (!path || !content)
         return fs_err("'path' and 'content' are required");
@@ -737,6 +737,26 @@ static char *fs_write(J *a)
     cp_record(p);
     if (app && (eol = fs_eol_style(p)) >= 0 && (conv = fs_eol_to(content, eol)) != NULL)
         content = conv; /* appended lines take the file's line breaks: a mixed file confuses edits and diffs (eval 2026-12-14) */
+    if (app && *content != '\n' && *content != '\r')
+    { /* the file's last byte: appended text that does not start with a line break joins its last line. Not changed
+         (a file written in parts may be cut mid-line on purpose), only said, so a glued line is not a surprise */
+        HANDLE f = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        LARGE_INTEGER sz;
+        char last = '\n';
+        DWORD r = 0;
+        if (f != INVALID_HANDLE_VALUE)
+        {
+            if (GetFileSizeEx(f, &sz) && sz.QuadPart > 0)
+            {
+                LARGE_INTEGER at;
+                at.QuadPart = sz.QuadPart - 1;
+                if (!SetFilePointerEx(f, at, NULL, FILE_BEGIN) || !ReadFile(f, &last, 1, &r, NULL) || r != 1)
+                    last = '\n';
+            }
+            CloseHandle(f);
+        }
+        joined = last != '\n';
+    }
     if (app)
     {
         HANDLE f = CreateFileW(p, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -768,8 +788,9 @@ static char *fs_write(J *a)
     }
     {
         char *rel = fs_rel(p), msg[400];
-        snprintf(msg, sizeof msg, "%s %llu bytes to %.250s%s", app ? "Appended" : "Wrote", (unsigned long long)strlen(content), rel,
-                 conv ? (eol ? " (line breaks written as CRLF, like the rest of the file)" : " (line breaks written as LF, like the rest of the file)") : "");
+        snprintf(msg, sizeof msg, "%s %llu bytes to %.250s%s%s", app ? "Appended" : "Wrote", (unsigned long long)strlen(content), rel,
+                 conv ? (eol ? " (line breaks written as CRLF, like the rest of the file)" : " (line breaks written as LF, like the rest of the file)") : "",
+                 joined ? ". The file did not end with a line break: the text continues its last line" : "");
         free(rel);
         free(conv);
         return xstrdup(msg);
@@ -959,7 +980,7 @@ static int fs_each(const wchar_t *dir, int depth, FsFileCb cb, void *ctx, int *b
             continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
             continue;
-        if (_snwprintf(full, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName) < 0)
+        if ((unsigned)_snwprintf(full, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName) >= MAX_PATH) /* -1, or no room for the NUL */
             continue;
         full[MAX_PATH - 1] = 0;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
@@ -993,11 +1014,44 @@ typedef struct
     SB out;
     Rx rx;
     wchar_t *inc;
-    int ctx, maxm, matches, nfiles;
+    int ctx, maxm, matches, nfiles, big; /* big: files over 2 MB not searched */
     int one;   /* path named one file: no size limit beyond read_file's, no include filter */
     int rstate; /* scope patterns R: 0 not compiled yet, 1 ready, -1 failed */
     TxOutRx R;
 } FsGrep;
+/* a grep / find_symbol / outline "include": a file-name pattern ("*.py") is matched against the file name as before;
+   one with a folder in it (a "src/" prefix, a "**" folder wildcard) against the file's path from the root folder, with
+   any folders in front allowed (so it also works relative to the searched folder). The bare file name never matched such a pattern:
+   the search said "No matches." and the model concluded the code was not there */
+static int fs_inc_ok(const wchar_t *full, const WIN32_FIND_DATAW *fd, const wchar_t *inc)
+{
+    char *pu, *ru;
+    const char *pp;
+    int ok;
+    SB any = {0};
+    if (!wcschr(inc, L'/') && !wcschr(inc, L'\\'))
+        return PathMatchSpecW(fd->cFileName, inc);
+    pu = u_from(inc);
+    ru = fs_rel(full);
+    for (char *q = pu; *q; q++)
+        if (*q == '\\')
+            *q = '/';
+    for (char *q = ru; *q; q++)
+        if (*q == '\\')
+            *q = '/';
+    pp = pu;
+    while (pp[0] == '.' && pp[1] == '/')
+        pp += 2;
+    while (*pp == '/')
+        pp++;
+    sb_puts(&any, "**/");
+    sb_puts(&any, pp);
+    ok = glob_match(any.p, ru);
+    free(any.p);
+    free(pu);
+    free(ru);
+    return ok;
+}
 static int fs_grep_cb(const wchar_t *full, const WIN32_FIND_DATAW *fd, void *c)
 {
     FsGrep *S = (FsGrep *)c;
@@ -1005,10 +1059,13 @@ static int fs_grep_cb(const wchar_t *full, const WIN32_FIND_DATAW *fd, void *c)
     unsigned char *b;
     if (g_stop)
         return 0;
-    if (!S->one && S->inc && !PathMatchSpecW(fd->cFileName, S->inc))
+    if (!S->one && S->inc && !fs_inc_ok(full, fd, S->inc))
         return 1;
     if (!S->one && (fd->nFileSizeHigh || fd->nFileSizeLow > 2u * 1024 * 1024))
+    {
+        S->big++;
         return 1;
+    }
     b = read_file(full, &len);
     if (!b)
         return 1;
@@ -1114,6 +1171,19 @@ static char *fs_grep(J *a)
         SB h = {0};
         sb_printf(&h, "%d matching line(s) in %d file(s)\n", S.matches, S.nfiles);
         sb_puts(&h, sbs(&S.out));
+        res = h.p;
+    }
+    if (S.big || budget < 0)
+    { /* said, not skipped silently: "No matches." read as "not in the code" */
+        SB h = {0};
+        sb_puts(&h, res);
+        if (res[strlen(res) - 1] != '\n')
+            sb_putc(&h, '\n');
+        if (S.big)
+            sb_printf(&h, "[%d file(s) over 2 MB were not searched; give one of them as path to search it]\n", S.big);
+        if (budget < 0)
+            sb_puts(&h, "[stopped after 50000 files; give a narrower path]\n");
+        free(res);
         res = h.p;
     }
     free(S.out.p);
@@ -1615,7 +1685,7 @@ static int fs_sym_cb(const wchar_t *full, const WIN32_FIND_DATAW *fd, void *c)
     unsigned char *b;
     if (g_stop)
         return 0;
-    if (!S->one && S->inc && !PathMatchSpecW(fd->cFileName, S->inc))
+    if (!S->one && S->inc && !fs_inc_ok(full, fd, S->inc))
         return 1;
     if (!S->one && (fd->nFileSizeHigh || fd->nFileSizeLow > 2u * 1024 * 1024))
         return 1;
@@ -1682,7 +1752,7 @@ static int fs_out_cb(const wchar_t *full, const WIN32_FIND_DATAW *fd, void *c)
     int py, code = fs_code_ext(fd->cFileName, &py);
     if (g_stop)
         return 0;
-    if (!S->one && ((S->inc ? !PathMatchSpecW(fd->cFileName, S->inc) : !code) || fd->nFileSizeHigh || fd->nFileSizeLow > 2u * 1024 * 1024))
+    if (!S->one && ((S->inc ? !fs_inc_ok(full, fd, S->inc) : !code) || fd->nFileSizeHigh || fd->nFileSizeLow > 2u * 1024 * 1024))
         return 1; /* a folder: source files only (unless include says otherwise), as find_symbol skips big files */
     b = read_file(full, &len);
     if (!b)

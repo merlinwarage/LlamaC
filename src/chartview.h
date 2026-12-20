@@ -518,7 +518,7 @@ static void chart_block(const char *code, size_t n)
 }
 
 /* Save image: the chart drawn again at twice the size */
-static void chart_save(int b)
+static int chart_save(int b)
 {
     wchar_t f[MAX_PATH] = L"chart.png";
     OPENFILENAMEW o;
@@ -526,7 +526,10 @@ static void chart_save(int b)
     ChSpec c;
     char err[160];
     if (b < 0 || b >= nblk)
-        return;
+        return 1;
+    if (!ch_parse(blks[b].text, strlen(blks[b].text), &c, err, sizeof err))
+        return 0;
+    ch_free(&c);
     txt = xstrdup(blks[b].text); /* the dialog pumps messages: a render_all meanwhile frees or shifts blks */
     memset(&o, 0, sizeof o);
     o.lStructSize = sizeof o;
@@ -557,6 +560,7 @@ static void chart_save(int b)
         ch_free(&c);
     }
     free(txt);
+    return 1;
 }
 
 #endif /* LLAMAC_CHARTVIEW_H */

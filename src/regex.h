@@ -520,6 +520,11 @@ static int rx_search(Rx *r, const char *s, size_t n)
 {
     int *cl = r->cl, *nl = r->nl, ncl = 0, nnl;
     r->hit = 0;
+    if (r->gen > 0x7FFFFFFF - 2 || (size_t)(0x7FFFFFFF - 2 - r->gen) <= n)
+    { /* one compiled pattern over gigabytes (grep over a big tree): gen would overflow and an old mark could match */
+        memset(r->mark, 0, (size_t)r->n * sizeof(int));
+        r->gen = 0;
+    }
     r->gen++;
     rx_add(r, cl, &ncl, 0, s, n, 0);
     for (size_t pos = 0; pos < n && !r->hit; pos++)

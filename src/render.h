@@ -752,6 +752,60 @@ static void render_tool_result(Node *m)
     render_fold(h, m->content, n, 1, n < full ? "\n... (shortened in this view; the model received the full result)" : NULL);
 }
 static void render_tool_calls(const char *json, int live) { tv_calls(json, live); } /* toolview.h */
+/* ---------- self-check (setting critique) ----------
+   The answer that was checked (the draft) is folded once a revision follows it on the shown path: draft -> its
+   self-check result -> the model's next reply, when that reply is not CRIT_NOCHANGE (then the draft IS the answer). */
+static int draft_revised(const int *p, int i, int n)
+{
+    if (i + 2 >= n || cur->n[p[i + 1]].role != ROLE_TOOL || !crit_id(cur->n[p[i + 1]].tcid))
+        return 0;
+    for (int k = i + 2; k < n; k++)
+    { /* the turn's answer after the self-check: the revision may check the critique with tools first */
+        const Node *r = &cur->n[p[k]];
+        if (crit_turn_start(r))
+            return 0;
+        if (r->role != ROLE_ASSIST)
+            continue;
+        if (busy && cur == genConv && p[k] == genNode)
+            return 0; /* still being written: the draft stays open until it is done */
+        if (*crit_answer(r->content) && !(r->tcalls && *r->tcalls))
+            return !crit_nochange(r->content);
+    }
+    return 0;
+}
+/* the draft as a collapsible block (Think kind 2, state in Node.draft_open), its body rendered as markdown */
+static void render_draft(const char *content)
+{
+    int open = g_rnode >= 0 && cur && g_rnode < cur->cnt && cur->n[g_rnode].draft_open == 1, id;
+    char hdr[160];
+    Think *t;
+    LONG a;
+    snprintf(hdr, sizeof hdr, "%s Draft answer, before the self-check (%u chars)", open ? "\xE2\x96\xBE" : "\xE2\x96\xB8", (unsigned)strlen(content));
+    if (nthink == capthink)
+    {
+        capthink = capthink ? capthink * 2 : 8;
+        thinks = (Think *)realloc(thinks, (size_t)capthink * sizeof(Think));
+    }
+    id = nthink++;
+    re_track = 1;
+    re_add(hdr, strlen(hdr), cDim, CFE_BOLD, FACE);
+    re_track = 0;
+    t = &thinks[id];
+    t->node = g_rnode;
+    t->kind = 2;
+    t->collapsed = !open;
+    t->hs = re_s;
+    link_new(re_s, re_e, id, 2);
+    re_nl();
+    a = re_len();
+    md_render(content, cFg);
+    t = &thinks[id]; /* md_render may add folds of its own (charts, code): the array may have moved */
+    t->a = a;
+    t->b = re_len();
+    re_nl();
+    if (t->collapsed)
+        set_hidden(t->a, t->b + 1, 1);
+}
 /* ---------- incremental chat view ----------
    Only the last rendered message can change while a chat is open (it streams, then gets Markdown-rendered), so
    render_all() keeps the offset of every rendered message and re-renders from the first message that differs. */
@@ -776,6 +830,16 @@ static void blocks_trunc(int nb, int nl, int nt)
         nlinks = nl;
     if (nt < nthink)
         nthink = nt;
+}
+/* the next render_all re-renders from node `id` on (the draft folds once its revision is done) */
+static void rd_from_node(int id)
+{
+    for (int k = 0; k < g_rdn; k++)
+        if (g_rd[k].id == id)
+        {
+            g_rdn = k + 1;
+            return;
+        }
 }
 /* tool results are reasoning-like detail: hidden together with the thinking blocks (Show reasoning blocks off) */
 static int rd_shown(int node) { return !(cur->n[node].role == ROLE_TOOL && !G.thoughts && !(cur->n[node].diff && *cur->n[node].diff)); }
@@ -878,6 +942,9 @@ static void render_node(const int *p, int i, int n, int base)
             sb_add(&g_live, m->content, L);
             g_live_done = e;
         }
+        else if (m->role == ROLE_ASSIST && crit_call_in(m->tcalls) && draft_revised(p, i, n))
+            render_draft(crit_answer(m->content)); /* self-check: the revision below replaces it (an inline <think>
+                                                      block is left out: no fold inside the fold) */
         else
             render_content(m->content);
         if (m->ntk && !(busy && cur == genConv && p[i] == genNode))

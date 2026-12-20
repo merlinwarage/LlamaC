@@ -3,7 +3,8 @@
    thread and only its final report enters the conversation, so the raw file contents and command output never fill
    the main context. Kinds: research (read-only: files, MCP), review (reads, run_command when the chat has it: a
    second look at a change, changes nothing itself), check (runs the given commands; llamac appends each command's
-   exit code and failure lines copied from the output, tx_cmd_digest). Same server, model, sampling and thinking
+   exit code and failure lines copied from the output, tx_cmd_digest), critique (the self-check llamac adds after a
+   final answer, setting critique: never offered to the model, run by the tool runner). Same server, model, sampling and thinking
    settings as the chat. Exists only where provider.h prov_subagents says so (llama.cpp: once /props gave the slot
    count); with 2+ slots pinned to its own (prov_sub_slot), with one it shares the chat's (saved / restored with the
    per-chat KV cache, else the server's prompt cache restores the chat). Runs on a tool-runner thread, never in a parallel batch (it uses g_req, the cancel handle
@@ -17,9 +18,11 @@ enum
 {
     AG_RESEARCH,
     AG_REVIEW,
-    AG_CHECK
+    AG_CHECK,
+    AG_CRITIQUE /* the self-check (setting critique): not in the tool's schema, run only by the tool runner for a
+                   call_crit_ id (t_ag_crit); reads files only when there is a root folder, else no tools */
 };
-static const char *const AG_KIND[] = {"research", "review", "check", NULL};
+static const char *const AG_KIND[] = {"research", "review", "check", "critique", NULL};
 /* built-in tools each kind gets (when registered and not switched off in the Tools dialog; run_command only when the
    chat's tool set has it); MCP tools: research only, those the chat's tool set sends. Nothing that changes files, asks
    the user or calls the model itself (summarize_file would overwrite the saved KV slot). */
@@ -40,7 +43,9 @@ static int ag_cmd_ok_locked(void)
 /* sent to the sub-agent; MCP servers loaded on demand come as mcp_tools / mcp_call, like in the chat */
 static int rs_keep(const Tool *t)
 {
-    const char *const *list = t_ag_kind == AG_CHECK ? CK_TOOLS : t_ag_kind == AG_REVIEW ? RV_TOOLS : RS_TOOLS;
+    const char *const *list = t_ag_kind == AG_CHECK ? CK_TOOLS : t_ag_kind == AG_REVIEW || t_ag_kind == AG_CRITIQUE ? RV_TOOLS : RS_TOOLS;
+    if (t_ag_kind == AG_CRITIQUE && !G.fsroot[0])
+        return 0; /* nothing to read: it reasons on its own */
     if (t->kind == 0)
     {
         if (t_ag_kind == AG_RESEARCH && (!strcmp(t->rname, "mcp_tools") || !strcmp(t->rname, "mcp_call")))
@@ -74,7 +79,11 @@ typedef struct
     TcSet tc;
     char fin[32];
     long ntok, nreason;
+    long ptok, ctok, gtok; /* the server's counts: prompt (cached part included), cached part, generated (0 = none) */
 } RsOut;
+/* the self-check critic's tokens so far, all its requests (the tool thread adds, evalrun.h writes them to out.json):
+   requests, prompt tokens (cached part included), the cached part, generated tokens */
+static volatile LONG64 g_crit_req, g_crit_ptok, g_crit_ctok, g_crit_gtok;
 static void rs_out_free(RsOut *o)
 {
     free(o->content.p);
@@ -158,7 +167,7 @@ static int rs_stream(const char *body, RsOut *o, const char *what, char *err, si
                 ln++;
             {
                 J *r = json_parse(ln), *ch = j_idx(j_get(r, "choices"), 0), *d = j_get(ch, "delta");
-                const char *c = j_str(j_get(d, "content")), *rc = j_str(j_get(d, "reasoning_content")), *fr = j_str(j_get(ch, "finish_reason"));
+                const char *c = j_str(j_get(d, "content")), *rc = delta_reasoning(d), *fr = j_str(j_get(ch, "finish_reason"));
                 const char *em = j_str(j_get(j_get(r, "error"), "message"));
                 J *tcs = j_get(d, "tool_calls");
                 if (em)
@@ -171,6 +180,22 @@ static int rs_stream(const char *body, RsOut *o, const char *what, char *err, si
                     tcs_delta(&o->tc, tcs);
                 if (fr)
                     snprintf(o->fin, sizeof o->fin, "%s", fr);
+                { /* token counts, read as worker.h does: an API / Ollama's usage first (Ollama's timings count the
+                     whole prompt as new), else llama-server's timings (prompt_n = processed, cache_n = reused) */
+                    J *tm = j_get(r, "timings"), *us = j_get(r, "usage");
+                    if (cc.compat && us && us->t == J_OBJ && j_num(j_get(us, "prompt_tokens"), 0) > 0)
+                    {
+                        o->ptok = (long)j_num(j_get(us, "prompt_tokens"), 0);
+                        o->ctok = (long)j_num(j_get(j_get(us, "prompt_tokens_details"), "cached_tokens"), 0);
+                        o->gtok = (long)j_num(j_get(us, "completion_tokens"), 0);
+                    }
+                    else if (tm && tm->t == J_OBJ && !(cc.compat && o->ptok))
+                    {
+                        o->ctok = (long)j_num(j_get(tm, "cache_n"), 0);
+                        o->ptok = (long)j_num(j_get(tm, "prompt_n"), 0) + o->ctok;
+                        o->gtok = (long)j_num(j_get(tm, "predicted_n"), 0);
+                    }
+                }
                 j_free(r);
             }
         }
@@ -260,7 +285,8 @@ static char *agent_call(J *a)
     for (int k = 0; AG_KIND[k]; k++)
         if (!ks || !*ks ? k == AG_RESEARCH : !_stricmp(ks, AG_KIND[k]))
             kind = k;
-    if (kind < 0)
+    if (kind < 0 || (kind == AG_CRITIQUE) != (t_ag_crit != 0)) /* critique only as llamac's own call, and that call
+                                                                   only as critique (it skips the Tools list) */
         return xstrdup("Error: 'kind' must be research, review or check.");
     if (!prov_subagents(G.provider, g_nslots))
     {
@@ -269,14 +295,14 @@ static char *agent_call(J *a)
     tl_enter();
     cmd_ok = ag_cmd_ok_locked();
     tl_leave();
-    if (kind != AG_RESEARCH && !G.fsroot[0])
+    if (kind != AG_RESEARCH && kind != AG_CRITIQUE && !G.fsroot[0])
         return xstrdup(kind == AG_CHECK ? "Error: kind check runs commands in the file tools root folder, and no root folder is chosen (the user can choose one with the folder button in the main window). Run what you can yourself."
                                         : "Error: kind review reads files, and no file tools root folder is chosen (the user can choose one with the folder button in the main window). Use research for questions the MCP tools can answer.");
     if (kind == AG_CHECK && !cmd_ok)
         return xstrdup("Error: kind check runs commands, and run_command is not available in this chat (tool set, Tools list or Settings). Use research or review.");
     t_ag_kind = kind;
     tools = tools_schema_filter(rs_keep);
-    if (!tools)
+    if (!tools && kind != AG_CRITIQUE) /* the critic also works without tools: it reasons about the answer */
         return xstrdup("Error: the sub-agent has no tools to work with (the user can choose a file tools root folder with the folder button in the main window).");
     { /* its whole conversation has to fit the context with room for the report */
         double b = (lim * 0.8 - 3000) * g_cpt;
@@ -294,9 +320,16 @@ static char *agent_call(J *a)
             sb_puts(&sys, RV_SYS_CMD);
         sb_puts(&sys, RV_SYS_REPORT);
     }
+    else if (kind == AG_CRITIQUE)
+    {
+        sb_puts(&sys, CQ_SYS);
+        if (tools)
+            sb_puts(&sys, CQ_SYS_TOOLS);
+        sb_puts(&sys, CQ_SYS_REPORT);
+    }
     else
         sb_puts(&sys, kind == AG_CHECK ? CK_SYS : RS_SYS);
-    if (G.fsroot[0])
+    if (G.fsroot[0] && tools)
     {
         wchar_t rfull[MAX_PATH];
         if (fs_root(rfull, NULL))
@@ -308,12 +341,23 @@ static char *agent_call(J *a)
             free(r);
         }
     }
-    sb_printf(&sys, "\nYou have at most %d tool rounds.", RS_MAXROUNDS);
+    if (tools)
+        sb_printf(&sys, "\nYou have at most %d tool rounds.", RS_MAXROUNDS);
     sb_puts(&user, task);
     if (where && *where)
     {
         sb_puts(&user, "\n\nStart with: ");
         sb_puts(&user, where);
+    }
+    else if (j_get(a, "paths") && j_get(a, "paths")->t == J_ARR)
+    { /* the schema asks for a string; a list of paths was dropped without a word */
+        int np = 0;
+        for (J *e = j_get(a, "paths")->child; e; e = e->next)
+            if (j_str(e) && *j_str(e))
+            {
+                sb_puts(&user, np++ ? ", " : "\n\nStart with: ");
+                sb_puts(&user, j_str(e));
+            }
     }
     sb_puts(&msgs, "[{\"role\":\"system\",\"content\":");
     sb_json(&msgs, sbs(&sys));
@@ -375,6 +419,13 @@ static char *agent_call(J *a)
             break;
         }
         free(body);
+        if (kind == AG_CRITIQUE)
+        { /* what the self-check costs (eval out.json) */
+            InterlockedIncrement64(&g_crit_req);
+            InterlockedExchangeAdd64(&g_crit_ptok, o.ptok);
+            InterlockedExchangeAdd64(&g_crit_ctok, o.ctok);
+            InterlockedExchangeAdd64(&g_crit_gtok, o.gtok);
+        }
         if (!o.fin[0])
         { /* the stream ended without a finish_reason: the server closed the connection mid-reply. Neither its text
              (a fragment) nor its calls (maybe cut) are used. */
@@ -512,7 +563,8 @@ static char *agent_call(J *a)
     {
         static const char *const tail[] = {"Check what you rely on with read_file before you change code.",
                                            "Check a finding in the code before you act on it.",
-                                           "The command results below were copied from the output by llamac."};
+                                           "The command results below were copied from the output by llamac.",
+                                           ""};
         sb_printf(&out, "Agent report (%s sub-agent, %d tool round%s, %d call%s", AG_KIND[kind], rounds, rounds == 1 ? "" : "s", ncalls, ncalls == 1 ? "" : "s");
         if (steps.n)
         {
@@ -521,8 +573,13 @@ static char *agent_call(J *a)
             if (steps.n >= 900)
                 sb_puts(&out, ", ...");
         }
-        sb_printf(&out, "). %s", kind == AG_RESEARCH && !G.fsroot[0] ? "Check what you rely on before you act on it." : tail[kind]);
+        if (kind == AG_CRITIQUE)
+            sb_puts(&out, ")."); /* its note (CQ_TAIL) goes after the report: what the model does next */
+        else
+            sb_printf(&out, "). %s", kind == AG_RESEARCH && !G.fsroot[0] ? "Check what you rely on before you act on it." : tail[kind]);
     }
+    else if (kind == AG_CRITIQUE) /* main_window.h msg_tools_done: no revision follows, the draft stands */
+        sb_printf(&out, "Error: the self-check failed: %s.", err[0] ? err : "unknown error");
     else
         sb_printf(&out, "Error: the %s sub-agent failed after %d tool round%s: %s. %s", AG_KIND[kind], rounds, rounds == 1 ? "" : "s",
                   err[0] ? err : "unknown error", g_stop ? "" : "Do the work yourself with your own tools (do not call agent again for it).");
@@ -543,6 +600,8 @@ static char *agent_call(J *a)
     {
         sb_puts(&out, kind != AG_RESEARCH && cmds.n ? "\n## Report\n" : "\n\n");
         sb_puts(&out, report);
+        if (kind == AG_CRITIQUE && !crit_verdict_ok(report)) /* OK: the turn ends here (main_window.h msg_tools_done) */
+            sb_puts(&out, "\n\n---\n" CQ_TAIL);
     }
     free(report);
     free(tools);

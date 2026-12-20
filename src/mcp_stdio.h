@@ -117,8 +117,13 @@ static void mcp_on_line(McpSrv *s, const char *line)
     if (id && !meth)
     { /* response to one of our requests */
         if (id->t == J_NUM && (LONG)id->num == s->want_id)
-        {
-            char *old = (char *)InterlockedExchangePointer((PVOID volatile *)&s->resp, xstrdup(line));
+        { /* stored as "<id>\n<line>": a late reply to a request that timed out can pass this check just before the
+             next request starts; mcp_stdio_exchange drops it by the id it carries */
+            SB v = {0};
+            char *old;
+            sb_printf(&v, "%ld\n", (long)(LONG)id->num);
+            sb_puts(&v, line);
+            old = (char *)InterlockedExchangePointer((PVOID volatile *)&s->resp, v.p);
             free(old);
             SetEvent(s->ev);
         }
@@ -271,7 +276,11 @@ static int mcp_stdio_open(McpSrv *s, J *cfg, char *err, size_t es)
         memset(&jl, 0, sizeof jl);
         jl.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         SetInformationJobObject(s->job, JobObjectExtendedLimitInformation, &jl, sizeof jl);
-        AssignProcessToJobObject(s->job, pi.hProcess);
+        if (!AssignProcessToJobObject(s->job, pi.hProcess))
+        { /* no job: mcp_srv_stop then ends the process itself */
+            CloseHandle(s->job);
+            s->job = NULL;
+        }
     }
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
@@ -294,11 +303,11 @@ static char *mcp_stdio_exchange(McpSrv *s, long id, const char *msg, int timeout
     {
         return mcp_stdio_write(s, msg) ? xstrdup("") : NULL;
     }
+    InterlockedExchange(&s->want_id, (LONG)id); /* first: a reply for the old id is not stored after the clear */
     {
         char *old = (char *)InterlockedExchangePointer((PVOID volatile *)&s->resp, NULL);
         free(old);
     }
-    s->want_id = (LONG)id;
     if (!mcp_stdio_write(s, msg))
     {
         snprintf(err, es, "cannot write to the server");
@@ -311,7 +320,17 @@ static char *mcp_stdio_exchange(McpSrv *s, long id, const char *msg, int timeout
         WaitForSingleObject(s->ev, 100);
         r = (char *)InterlockedExchangePointer((PVOID volatile *)&s->resp, NULL);
         if (r)
-            return r;
+        {
+            char *nl = strchr(r, '\n');
+            if (nl && strtol(r, NULL, 10) == (long)(LONG)id)
+            {
+                char *v = xstrdup(nl + 1);
+                free(r);
+                return v;
+            }
+            free(r); /* an earlier request's late reply: keep waiting for ours */
+            continue;
+        }
         if (s->dead)
         {
             snprintf(err, es, "server process exited");
@@ -338,7 +357,8 @@ static void mcp_srv_stop(McpSrv *s)
     } /* EOF on stdin = polite shutdown request */
     if (s->hproc)
     {
-        WaitForSingleObject(s->hproc, 300);
+        if (WaitForSingleObject(s->hproc, 300) == WAIT_TIMEOUT && !s->job)
+            TerminateProcess(s->hproc, 1); /* no job to kill it (none could be made or assigned): it ignored EOF */
         CloseHandle(s->hproc);
         s->hproc = NULL;
     }

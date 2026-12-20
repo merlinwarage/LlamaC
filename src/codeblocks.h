@@ -80,14 +80,15 @@ typedef struct
 } LinkR;
 static void act_branch_token(int node, int tok, const char *alt); /* actions.h */
 static void loop_open_chat(const char *id);                        /* loop_ui.h */
-static void chart_save(int b);                                     /* chartview.h: Save image of a chart */
+static int chart_save(int b);                                      /* chartview.h: Save image of a chart; 0 = not a valid chart */
 static LinkR *links;
 static int nlinks, caplinks;
 typedef struct
 {
     LONG a, b, hs;
     int collapsed, node;
-    int kind; /* 0: the node's think_open (thinking, tool result), 1: its diff_open (toolview.h diff card) */
+    int kind; /* 0: the node's think_open (thinking, tool result), 1: its diff_open (toolview.h diff card), 2: its
+                 draft_open (self-check draft, render.h render_draft) */
 } Think;
 static Think *thinks;
 static int nthink, capthink;
@@ -411,11 +412,8 @@ static void blk_save(int b)
 {
     if (b < 0 || b >= nblk)
         return;
-    if (!strcmp(blks[b].lang, "chart"))
-    {
-        chart_save(b);
-        return;
-    }
+    if (!strcmp(blks[b].lang, "chart") && chart_save(b))
+        return; /* a chart block that does not parse is saved as its text below (the image dialog then saved nothing) */
     wchar_t f[MAX_PATH];
     const char *ext = ext_for(blks[b].lang);
     if (!strcmp(ext, "Dockerfile"))
@@ -482,6 +480,8 @@ static void think_toggle(int id)
     {
         if (t->kind == 1)
             cur->n[t->node].diff_open = !t->collapsed;
+        else if (t->kind == 2) /* self-check draft (render.h render_draft) */
+            cur->n[t->node].draft_open = t->collapsed ? 2 : 1;
         else
             cur->n[t->node].think_open = !t->collapsed;
     }
@@ -522,6 +522,7 @@ static int link_at(int x, int y)
     return -1;
 }
 
+static int g_link_down = -1; /* the link under the last left-button press in the chat view */
 static LRESULT CALLBACK ChatSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR ref)
 {
     (void)id;
@@ -572,10 +573,18 @@ static LRESULT CALLBACK ChatSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
             return TRUE;
         }
     }
+    else if (m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK)
+        g_link_down = m == WM_LBUTTONDOWN ? link_at(GET_X_LPARAM(l), GET_Y_LPARAM(l)) : -1;
     else if (m == WM_LBUTTONUP)
     {
         LRESULT r = DefSubclassProc(h, m, w, l);
         int k = link_at(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+        CHARRANGE sel = {0, 0};
+        SendMessageW(h, EM_EXGETSEL, 0, (LPARAM)&sel);
+        if (k != g_link_down || sel.cpMin != sel.cpMax)
+            k = -1; /* a click on the link only: a selection dragged onto it, or the second click of a double click,
+                       opened the URL (or toggled the block) */
+        g_link_down = -1;
         if (k >= 0)
         {
             if (links[k].act == 0)

@@ -29,6 +29,12 @@ static double g_w_cpt;
 static size_t g_w_chars; /* content + reasoning + tool-call argument bytes streamed */
 static int g_w_usage;    /* the usage chunk arrived */
 static DWORD g_w_tlast;  /* tick of the last estimate posted */
+/* llama-server sends timings with EVERY token (timings_per_token): the status line and gauge follow at most every
+   200 ms (a status text change and a gauge repaint per token cost the UI thread); the last text waits in g_w_stb and
+   is posted before MSG_DONE. g_last_* stay exact per token. */
+static DWORD g_w_stt;
+static int g_w_stp;
+static char g_w_stb[420];
 static void post_msg(int kind, const char *text)
 {
     Msg *m = (Msg *)malloc(sizeof *m);
@@ -78,7 +84,7 @@ static void handle_line(char *ln)
         return;
     }
     J *ch0 = j_idx(j_get(r, "choices"), 0), *d = j_get(ch0, "delta");
-    const char *c = j_str(j_get(d, "content")), *rc = j_str(j_get(d, "reasoning_content"));
+    const char *c = j_str(j_get(d, "content")), *rc = delta_reasoning(d);
     {
         J *pp = j_get(r, "prompt_progress"); /* return_progress: one update per prompt batch */
         if (pp)
@@ -214,7 +220,15 @@ static void handle_line(char *ln)
         g_last_pred_n = gn;
         g_last_cache_n = cn;
         g_w_usage = 1; /* real counts: no estimate over them (Ollama's /v1 sends timings with its usage chunk) */
-        post_msg(MSG_STATS, b);
+        snprintf(g_w_stb, sizeof g_w_stb, "%s", b);
+        if (!g_w_stt || GetTickCount() - g_w_stt >= 200 || j_get(j_idx(j_get(r, "choices"), 0), "finish_reason"))
+        {
+            g_w_stt = GetTickCount();
+            g_w_stp = 0;
+            post_msg(MSG_STATS, g_w_stb);
+        }
+        else
+            g_w_stp = 1;
     }
     else if (g_w_compat && (t = j_get(r, "usage")) != NULL && t->t == J_OBJ)
     { /* OpenAI-compatible API: stream_options.include_usage sends the counts in a last chunk (choices empty) */
@@ -314,6 +328,8 @@ static DWORD WINAPI worker(LPVOID arg)
     g_w_chars = 0;
     g_w_usage = 0;
     g_w_tlast = 0;
+    g_w_stt = 0;
+    g_w_stp = 0;
     {
         Conn jc; /* the job's own copy of the server: the settings may change while it runs */
         snprintf(jc.url, sizeof jc.url, "%s", j->url);
@@ -457,6 +473,11 @@ done:
             post_msg(MSG_TOOLCALLS, tj);
             free(tj);
         }
+    }
+    if (g_w_stp)
+    { /* the last speed / context line that the 200 ms throttle held back */
+        g_w_stp = 0;
+        post_msg(MSG_STATS, g_w_stb);
     }
     post_msg(MSG_DONE, "");
     return 0;

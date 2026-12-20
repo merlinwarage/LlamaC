@@ -135,6 +135,9 @@ static void conv_delete(Conv *c)
         cur = NULL;
     if (genConv == c) /* it keeps the last generating chat after the reply: save_all would write into freed memory */
         genConv = NULL;
+    for (int i = 0; i < g_ts_n; i++)
+        if (g_ts[i].c == c)
+            g_ts[i].c = NULL; /* toolview.h: a new chat at the same address would show this chat's call times */
     gid_touch(); /* the chat and its loop links are gone: task keys change */
     conv_free(c);
 }
@@ -755,6 +758,12 @@ static void lx_sec_tick(void)
 {
     RECT r;
     LGeo g;
+    if (!req_running())
+    { /* no request runs: no clock until the next one (lx_sec_start); the finished reply's refresh_list repaints */
+        KillTimer(hList, LX_SEC);
+        g_lx_sec = 0;
+        return;
+    }
     if (IsIconic(hMain) || !IsWindowVisible(hList))
         return;
     for (int i = 0; i < nmap; i++)

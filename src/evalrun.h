@@ -94,7 +94,7 @@ static void ev_finish(const char *status)
 {
     SB o = {0};
     Conv *last = NULL;
-    int calls = 0, terrs = 0, summaries = 0, first = 1;
+    int calls = 0, terrs = 0, summaries = 0, first = 1, checks = 0;
     KillTimer(hMain, EV_TIMER);
     g_ev_state = 3;
     for (int i = 0; i < nconv; i++)
@@ -127,6 +127,11 @@ static void ev_finish(const char *status)
             {
                 const char *id = j_str(j_get(e, "id")), *nm = j_str(j_get(j_get(e, "function"), "name")),
                            *ar = j_str(j_get(j_get(e, "function"), "arguments")), *res = NULL;
+                if (crit_id(id))
+                { /* llamac's own self-check (setting critique), not a call the model made */
+                    checks++;
+                    continue;
+                }
                 for (int k = 0; id && k < c->cnt && !res; k++)
                     if (c->n[k].role == ROLE_TOOL && c->n[k].tcid && !strcmp(c->n[k].tcid, id))
                         res = c->n[k].content ? c->n[k].content : "";
@@ -152,7 +157,10 @@ static void ev_finish(const char *status)
     for (int k = 0; k < g_ev_cur && k < EV_TURNS; k++)
         sb_printf(&o, "%s%d", k ? "," : "", g_ev_tpeak[k]);
     sb_printf(&o, "],\"peak_prompt\":%d", g_ev_peak);
-    sb_printf(&o, ",\"tool_calls\":%d,\"tool_errors\":%d,\"chats\":%d,\"summaries\":%d", calls, terrs, nconv, summaries);
+    sb_printf(&o, ",\"tool_calls\":%d,\"tool_errors\":%d,\"chats\":%d,\"summaries\":%d,\"self_checks\":%d", calls, terrs, nconv, summaries, checks);
+    /* the self-check critic's own requests (research.h); not in requests / prompt_tokens above, which are the chat's */
+    sb_printf(&o, ",\"critic_requests\":%lld,\"critic_prompt_tokens\":%lld,\"critic_cache_tokens\":%lld,\"critic_gen_tokens\":%lld",
+              (long long)g_crit_req, (long long)g_crit_ptok, (long long)g_crit_ctok, (long long)g_crit_gtok);
     ms_lock();
     {
         MStat *s = G.model[0] ? ms_find_locked(G.model, 0) : NULL;
@@ -168,8 +176,9 @@ static void ev_finish(const char *status)
         if (last)
         {
             int *p, n = conv_path(last, &p);
-            for (int i = n - 1; i >= 0; i--)
-                if (last->n[p[i]].role == ROLE_ASSIST && last->n[p[i]].content && last->n[p[i]].content[0])
+            for (int i = n - 1; i >= 0; i--) /* "Checked: no changes." after a self-check: the answer is the draft above */
+                if (last->n[p[i]].role == ROLE_ASSIST && last->n[p[i]].content && last->n[p[i]].content[0] &&
+                    !(crit_nochange(last->n[p[i]].content) && i >= 2 && crit_id(last->n[p[i - 1]].tcid)))
                 {
                     fin = last->n[p[i]].content;
                     break;

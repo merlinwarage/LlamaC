@@ -66,6 +66,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 - Files are backed up before each change, so going back to an earlier message can restore them.
 - MCP servers, Agent Skills, guides and AGENTS.md are supported.
 - Helper agents work on their own and hand back a short report: they research a question, review a change, or run the build and tests. Their line in the chat shows what they are doing. You can start one yourself: `/agent review the change in src/app.c`, `/agent check run npm test`, or `/agent research` followed by a question.
+- **Self-check answers** (Settings > Tools & memory, off by default): after each answer, a helper agent checks it for real errors. When it finds none, the answer stands and the status line says "Self-check: no problems found". When it finds a problem, the model corrects its answer or keeps it ("Checked: no changes."); a corrected answer replaces the first one, which stays in the chat as a folded draft you can open. It makes each answer slower (the helper's requests, and one more for a correction) and needs tools on, with a tool set other than None.
 - You see the work as it happens: each tool call is one short line ("Read src/app.c", "Run npm test") with a spinner and a timer while it runs, then a check mark or a cross. Every file change shows as a colored diff, and the model's task plan stays pinned above the input box.
 - **LlamaC Loop** carries tasks that are far bigger than the model's context window.
 
@@ -320,7 +321,7 @@ LlamaC checks GitHub for a new release when it starts (you can turn this off in 
 - Tools need a model with tool-calling support, and `llama-server --jinja`.
 - MCP support covers tools only.
 - Documents are read as text: no OCR for scanned PDFs, no encrypted PDFs, and no old `.doc` or `.xls` files.
-- Attachments can be up to 100 MB each. A chat with all its attachments can be up to 1 GB; LlamaC warns you when a chat gets bigger, and at start-up it names any chat file it could not load.
+- A message can have up to 16 attachments, each up to 100 MB. A chat with all its attachments can be up to 1 GB; LlamaC warns you when a chat gets bigger, and at start-up it names any chat file it could not load.
 - Markdown support covers what models usually write, not every detail of the standard.
 - Claude works only through Anthropic's OpenAI-compatible endpoint, which doesn't return Claude's thinking.
 

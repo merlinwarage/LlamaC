@@ -390,7 +390,9 @@ static void models_apply(ModelsJob *j)
     char info[600], *err = j->err;
     model_list_clear();
     memset(srvdef, 0, sizeof srvdef);
-    effort_reset(); /* known only from llama-server's /props */
+    if (compat || j->props)
+        effort_reset(); /* known only from llama-server's /props; a failed /props keeps them, as it keeps n_ctx and the
+                           slot count (cleared, Think Off lost reasoning_effort "off" and the replay mode changed) */
     if (compat)
     { /* no /props: the context size comes from Settings > Context limit (Ollama: from /api/ps or /api/show);
          images are assumed to be understood unless Ollama says otherwise */

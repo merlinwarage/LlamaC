@@ -239,4 +239,46 @@ static const char *CK_SYS =
 /* when it stopped calling tools without writing a report */
 #define RS_REPORT_NOW "Write your report now."
 
+/* ---------- Self-check (setting critique): llamac's own agent call after a final answer ----------
+   main_window.h crit_attach adds it, research.h runs it (kind critique, never offered to the model), the model then
+   answers once more after CQ_TAIL. */
+/* kind critique: the critic's system message; CQ_SYS_TOOLS only when it has tools (a root folder) */
+static const char *CQ_SYS =
+    "You are a critique sub-agent. Another assistant wrote the answer below to the user's message; check it before the "
+    "user relies on it. The assistant cannot see your work, only your report.\n"
+    "# How to check\n"
+    "- Go through the facts, numbers, calculations, code and reasoning steps one by one. Redo calculations and logic "
+    "yourself instead of trusting them.\n"
+    "- Real problems: a wrong statement, a calculation or logic error, code that would not work, a part of the user's "
+    "message left unanswered, a claim stated as certain without support.\n"
+    "- Not problems: style, wording, length, what you would merely do differently, and anything that depends on earlier "
+    "conversation you cannot see.\n"
+    "- Never invent a problem. When the answer is right, say so.\n";
+static const char *CQ_SYS_TOOLS =
+    "- Check claims about files and command results with your tools, in a different way than the assistant did (its "
+    "tools are listed): the same search would repeat the same mistake. The files already contain every change the "
+    "assistant made (see the tools it used): you see them after its work, so code it says it fixed shows the fixed "
+    "version. Do not change any file.\n";
+static const char *CQ_SYS_REPORT =
+    "# Report (your last message, no tool call)\n"
+    "## Verdict\nOK or PROBLEMS.\n"
+    "## Problems\nEach real problem, most serious first: what is wrong, why, and what is right instead. Or \"none\".\n"
+    "Short and exact: at most about 400 words.";
+/* the task the self-check call shows in the chat's history (main_window.h crit_attach): the critic itself gets the
+   full crit_task, which would repeat the message and the answer in every later request */
+#define CQ_CALL_TASK "Check the answer above against the user's message."
+/* a critic's result over the tool result cap (tools_core.h crit_cap): the report is cut before CQ_TAIL */
+#define CQ_CUT_NOTE "\n[... the rest of this report was cut to fit the free context]"
+/* the critic's task (tools_core.h crit_task): the user's message, the tools the assistant used, its answer */
+#define CQ_TASK_USER "## The user's message\n"
+#define CQ_TASK_STEPS "\n\n## Tools the assistant used for it\n"
+#define CQ_TASK_ANSWER "\n\n## The assistant's answer to check\n"
+/* after the critic's report, in the same tool result: what the model does with it. CRIT_NOCHANGE is read back by
+   tools_core.h crit_nochange (the draft then stays open in the chat) */
+#define CRIT_NOCHANGE "Checked: no changes."
+#define CQ_TAIL "This self-check was run by llamac, not requested by you. Now give your final answer to the user's " \
+                "message. The critique can be wrong too: check what it claims (with your tools where you can) " \
+                "before you use it. If a real problem holds, write the corrected answer in full: it replaces your " \
+                "answer above. If nothing in it holds, reply with exactly: " CRIT_NOCHANGE
+
 #endif /* LLAMAC_PROMPTS_H */

@@ -25,8 +25,8 @@ static TState g_ts[TSTATE_MAX];
 static int g_ts_n, g_ts_pos;
 static TState *tstate_find(const char *id, const Conv *c, int node)
 {
-    if (!id || !*id)
-        return NULL;
+    if (!id || !*id || !c)
+        return NULL; /* no chat (deleted: conv_delete clears its entries to NULL) */
     for (int i = 0; i < g_ts_n; i++)
         if (g_ts[i].c == c && g_ts[i].node == node && !strcmp(g_ts[i].id, id))
             return &g_ts[i];
@@ -123,6 +123,12 @@ static void tv_label(const char *nm, J *a, SB *verb, SB *tgt, SB *det)
     };
     if (!nm)
         nm = "?";
+    if (!strcmp(nm, "agent") && tv_s(a, "kind") && !strcmp(tv_s(a, "kind"), "critique"))
+    { /* the self-check (setting critique): its task holds the whole answer, not worth a line */
+        sb_puts(verb, "Self-check");
+        sb_puts(det, "a helper agent checks the answer above");
+        return;
+    }
     if (!strcmp(nm, "read_file"))
     {
         int off = tv_n(a, "offset", 0), lim = tv_n(a, "limit", 0);
@@ -270,7 +276,7 @@ static void tv_label(const char *nm, J *a, SB *verb, SB *tgt, SB *det)
    "  [status]  [ Verb ]  target  detail   [time]". While a call runs, the status glyph spins, a highlight sweeps over
    the target and the time counts up (main timer 6, actions.h act_tick -> tanim_tick). Every live edit replaces text
    with text of the SAME length, so no offset recorded elsewhere (links, folds, g_rd, fades) moves. */
-#define TV_SLOT 9   /* characters kept for the time at the end of a live line */
+#define TV_SLOT 10  /* characters kept for the time at the end of a live line: 3 blanks + "10m 05s" */
 #define TV_PSLOT 72 /* characters kept after it for what a running agent call does (TState.prog) */
 typedef struct
 {
@@ -500,6 +506,22 @@ static int tanim_tick(int frame)
     if (!edit)
         return 0;
     len = (LONG)GetWindowTextLengthW(hChat);
+    if (busy && cur == genConv)
+    { /* only calls still waiting to run, already shown as waiting: nothing to change, so no edit (each one froze the
+         view and reset the caret every frame while the model wrote its calls) */
+        int chg = 0;
+        for (int i = 0; i < g_nta && !chg; i++)
+        {
+            TAnim *e = &g_ta[i];
+            TState *s;
+            if (e->fin || e->g >= len)
+                continue;
+            s = tstate_find(e->id, cur, e->node);
+            chg = (s ? s->st : 'p') != 'p' || e->last != 'p';
+        }
+        if (!chg)
+            return 1;
+    }
     keep_begin(&k);
     for (int i = 0; i < g_nta; i++)
     {

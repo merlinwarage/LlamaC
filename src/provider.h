@@ -78,6 +78,13 @@ static int prov_llama_only(const char *key)
    Nemotron-3.5-Bolt-E4B, -np 1: a 55k-token chat came back with 2 tokens processed). User decision 2026-12-17: on with
    any known slot count. llama.cpp before /props was read (0): off. Ollama and APIs: always on. */
 static int prov_subagents(int p, int nslots) { return p != PROV_LLAMA || nslots > 0; }
+/* a streamed delta's thinking text: llama-server (and vLLM, DeepSeek) send "reasoning_content", Ollama's /v1 and
+   OpenRouter "reasoning" (worker.h, compact.h, research.h); NULL = none */
+static const char *delta_reasoning(J *d)
+{
+    const char *rc = j_str(j_get(d, "reasoning_content"));
+    return rc ? rc : j_str(j_get(d, "reasoning"));
+}
 /* the slot a request is pinned to (id_slot), -1 = none. The chat: slot 0 with the per-chat KV cache (it saves and
    restores that slot) or whenever there are sub-agent slots, so a sub-agent never lands in the chat's slot; a
    sub-agent: slot 1. Pin both or neither: a pinned sub-agent next to a floating chat could take the chat's slot. */

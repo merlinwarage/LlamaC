@@ -130,10 +130,12 @@ def fmt_row(cells, widths):
 
 
 def report(rows):
+    # new = the chat's prompt tokens the server processed (not from its cache); chk = self-checks (setting critique),
+    # chk.req / chk.new / chk.gen = the critic's own requests, processed prompt tokens and generated tokens (sums)
     cols = ["task", "pass", "time s", "req", "calls", "t.err", "badarg", "fixed", "unkn", "outset", "repeat", "txtcall", "editmiss",
-            "agent", "peak", "cache%"]
-    widths = [22, 6, 7, 5, 6, 6, 6, 6, 5, 6, 6, 7, 8, 6, 7, 6]
-    nsum = 11  # columns summed into the total row (req .. agent)
+            "agent", "peak", "cache%", "new", "chk", "chk.req", "chk.new", "chk.gen"]
+    widths = [22, 6, 7, 5, 6, 6, 6, 6, 5, 6, 6, 7, 8, 6, 7, 6, 8, 4, 7, 8, 7]
+    nsum = 11  # columns summed into the total row (req .. agent); the last five are summed too
     for label in sorted({r["label"] for r in rows}):
         lr = [r for r in rows if r["label"] == label]
         print(f"\n== {label}: {sum(r['passed'] for r in lr)}/{len(lr)} passed ==")
@@ -147,14 +149,18 @@ def report(rows):
                     g("outside_set"), g("repeats"), g("text_calls"), g("edit_miss"), g("agent_calls")]
             for c, v in zip(cols[3:], vals):
                 tot[c] += v
+            extra = [pt - ct, g("self_checks"), g("critic_requests"), g("critic_prompt_tokens") - g("critic_cache_tokens"),
+                     g("critic_gen_tokens")]
+            for c, v in zip(cols[-5:], extra):
+                tot[c] += v
             med = statistics.median(r.get("elapsed_ms", r["wall_s"] * 1000) / 1000 for r in tr)
             pk = [r["peak_prompt"] for r in tr if r.get("peak_prompt")]  # older results have none
             print(fmt_row([task, f"{sum(r['passed'] for r in tr)}/{len(tr)}", f"{med:.0f}"] + vals +
-                          [f"{statistics.median(pk):.0f}" if pk else "-", f"{100 * ct / pt:.0f}" if pt else "-"], widths))
+                          [f"{statistics.median(pk):.0f}" if pk else "-", f"{100 * ct / pt:.0f}" if pt else "-"] + extra, widths))
             for r in tr:
                 if not r["passed"]:
                     print(f"    rep {r['rep']}: {r.get('status', '')} - {r['reason'][:150]}")
-        print(fmt_row(["total", "", ""] + [tot[c] for c in cols[3:3 + nsum]] + ["", ""], widths))
+        print(fmt_row(["total", "", ""] + [tot[c] for c in cols[3:3 + nsum]] + ["", ""] + [tot[c] for c in cols[-5:]], widths))
 
 
 def main():

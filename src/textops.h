@@ -799,10 +799,23 @@ static char *tx_ws_replace(const char *hay, const char *oldt, const char *newt, 
         size_t pos = 0;
         const char *eol = crlf ? "\r\n" : "\n";
         size_t oi = tx_indent(&O[a]);
+        int del = !strchr(newt, '\n');
+        for (int j = na; j < nb && del; j++)
+            del = tx_blank(&N[j]);
         for (int m = 0; m < hits; m++)
         {
             const TxLine *f = &H[at[m]], *l = &H[at[m] + k - 1];
             size_t fi = tx_indent(f), start = (size_t)(f->s - hay), end = (size_t)(l->s - hay) + l->n;
+            if (del)
+            { /* new_text "": the lines go with their line break (an exact edit_file match does that too); a blank
+                 line was left in their place */
+                if (hay[end] == '\r' && hay[end + 1] == '\n')
+                    end += 2;
+                else if (hay[end] == '\n')
+                    end++;
+                else if (start > pos && hay[start - 1] == '\n')
+                    start -= 1 + (start - 1 > pos && hay[start - 2] == '\r'); /* the last line: the break before it */
+            }
             sb_add(&o, hay + pos, start - pos);
             for (int j = na; j < nb; j++)
             {
@@ -860,8 +873,14 @@ static char *tx_fold(const char *s)
         }
         if (*p == '\r')
         {
-            if (p[1] == '\n')
+            const char *q = p;
+            while (*q == '\r')
+                q++;
+            if (*q == '\n')
+            {
+                p = q - 1; /* "\r\n" or "\r\r\n" (a CRLF written through a text-mode stream): a line end, not a rewrite */
                 continue;
+            }
             /* a bare \r rewrites the line: drop what was written since the last \n */
             while (clean.n && clean.p[clean.n - 1] != '\n')
                 clean.n--;

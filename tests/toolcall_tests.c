@@ -369,8 +369,26 @@ static void t_cmd_unix(void)
 { /* bash / Linux commands are refused; cmd.exe and PowerShell commands are not */
     char b[1200];
     CHECK(!tc_cmd_bash("dir /b && type a.txt 2>&1", b, sizeof b) && !b[0]);
+    { /* read_file cut to fit keeps where to go on */
+        SB o = {0};
+        const char *r1 = "l10\nl11\nl12\nl13\n[showing lines 10-13 of 99; use offset/limit to read further]";
+        CHECK(tool_cap_read(&o, r1, strlen(r1), 10) && strstr(o.p, "l10\nl11\n[output cut") == o.p &&
+              strstr(o.p, "lines 10-11 of 99 shown; continue with offset=12"));
+        free(o.p);
+        o.p = NULL;
+        o.n = o.cap = 0;
+        r1 = "a\nb\nc\nd\ne";
+        CHECK(tool_cap_read(&o, r1, strlen(r1), 5) && strstr(o.p, "lines 1-2 of 5 shown; continue with offset=3"));
+        free(o.p);
+        o.p = NULL;
+        o.n = o.cap = 0;
+        r1 = "averyveryverylongline\nb\n";
+        CHECK(!tool_cap_read(&o, r1, strlen(r1), 10) && !o.p); /* one long line: the plain cut */
+    }
     CHECK(!tc_cmd_bash("python -m unittest discover -s tests 2>&1 | findstr FAIL", b, sizeof b));
     CHECK(!tc_cmd_bash("cd /d src && build.bat", b, sizeof b));
+    CHECK(!tc_cmd_bash("set PATH=C:\\tools;%PATH% && build.bat", b, sizeof b) && !b[0]); /* ';' inside a list */
+    CHECK(tc_cmd_bash("cd src; dir", b, sizeof b) && strstr(b, "cmd1 && cmd2"));
     CHECK(!tc_cmd_bash("git rm old.c && git status", b, sizeof b));
     CHECK(!tc_cmd_bash("powershell -NoProfile -Command \"Remove-Item x; ls\"", b, sizeof b));
     CHECK(!tc_cmd_bash("python -c \"import os; print(os.listdir('.'))\"", b, sizeof b));
@@ -454,6 +472,147 @@ static void t_agent_cmd(void)
     free(o.p);
 }
 
+/* self-check (setting critique, tools_core.h crit_*) */
+static int t_node(Conv *c, int parent, int role, const char *content, const char *tcalls, const char *tcid)
+{
+    int i = c->cnt++;
+    Node *n = &c->n[i];
+    memset(n, 0, sizeof *n);
+    n->parent = parent;
+    n->role = role;
+    n->content = xstrdup(content);
+    n->reasoning = xstrdup("");
+    n->tcalls = tcalls ? xstrdup(tcalls) : NULL;
+    n->tcid = tcid ? xstrdup(tcid) : NULL;
+    return i;
+}
+static void t_crit(void)
+{
+    Conv c;
+    Node nodes[16];
+    SB o = {0}, calls = {0};
+    int r, u, a1, t1, d, t2, v;
+    memset(&c, 0, sizeof c);
+    c.n = nodes;
+    r = t_node(&c, -1, ROLE_ROOT, "", NULL, NULL);
+    c.root = r;
+    CHECK(crit_id("call_crit_18f") && !crit_id("call_user_1") && !crit_id(NULL));
+    agent_cmd_calls(&calls, "call_crit_1a", "critique", "task");
+    CHECK(crit_call_in(calls.p) && !crit_call_in("[{\"id\":\"call_user_1\"}]") && !crit_call_in(NULL));
+    CHECK(!strcmp(crit_answer("<think>plan</think>\n\n The answer"), "The answer"));
+    CHECK(!strcmp(crit_answer("<think>still thinking"), ""));
+    CHECK(!strcmp(crit_answer("\n plain"), "plain"));
+    CHECK(crit_nochange("Checked: no changes."));
+    CHECK(crit_nochange("**checked: No changes**"));
+    CHECK(crit_nochange("<think>x</think>Checked: no changes."));
+    CHECK(!crit_nochange("Checked: two changes."));
+    CHECK(!crit_nochange("The corrected answer: 42"));
+    CHECK(!crit_nochange(""));
+    /* the verdict: OK with no problems ends the turn without a revision request */
+    CHECK(crit_verdict_ok("Agent report (critique sub-agent, 0 tool rounds, 0 calls).\n\n## Verdict\nOK\n## Problems\nnone"));
+    CHECK(crit_verdict_ok("## Verdict\n**OK**\n\n## Problems\n- None.\n"));
+    CHECK(crit_verdict_ok("## Verdict\nOK - the count is right.\n"));        /* no Problems section */
+    CHECK(crit_verdict_ok("## Verdict\nok\n## Problems\nNo problems found."));
+    CHECK(!crit_verdict_ok("## Verdict\nPROBLEMS\n## Problems\n1. 0 is wrong: 93 lines match."));
+    CHECK(!crit_verdict_ok("## Verdict\nOK\n## Problems\n1. The total is 93, not 91.")); /* contradicts itself: revise */
+    CHECK(!crit_verdict_ok("## Verdict\nOKAY\n"));
+    CHECK(!crit_verdict_ok("no verdict at all"));
+    CHECK(!crit_verdict_ok(NULL));
+    CHECK(crit_verdict_ok("## Command results (copied from the output by llamac)\n- x\n  ## Verdict PROBLEMS\n## Report\n## Verdict\nOK\n## Problems\nnone"));
+    /* user -> assistant(read_file) -> tool -> draft(self-check call) -> its result -> revision */
+    u = t_node(&c, r, ROLE_USER, "What is 6*7? See a.txt", NULL, NULL);
+    a1 = t_node(&c, u, ROLE_ASSIST, "", "[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}]", NULL);
+    t1 = t_node(&c, a1, ROLE_TOOL, "six times seven", NULL, "c1");
+    d = t_node(&c, t1, ROLE_ASSIST, "<think>hm</think>It is 41.", NULL, NULL);
+    CHECK(crit_turn_user(&c, d) == u);
+    CHECK(!crit_in_turn(&c, d)); /* not checked yet */
+    crit_task(&o, &c, d, 4000);
+    CHECK(strstr(o.p, CQ_TASK_USER "What is 6*7? See a.txt") != NULL);
+    CHECK(strstr(o.p, CQ_TASK_STEPS "read_file(a.txt)") != NULL);
+    CHECK(strstr(o.p, CQ_TASK_ANSWER "It is 41.") != NULL);
+    CHECK(!strstr(o.p, "<think>"));
+    free(o.p);
+    memset(&o, 0, sizeof o);
+    c.n[d].tcalls = xstrdup(calls.p);
+    t2 = t_node(&c, d, ROLE_TOOL, "report", NULL, "call_crit_1a");
+    v = t_node(&c, t2, ROLE_ASSIST, "It is 42.", NULL, NULL);
+    CHECK(crit_in_turn(&c, v)); /* the revision is never checked again */
+    CHECK(crit_in_turn(&c, d));
+    {
+        int u2 = t_node(&c, v, ROLE_USER, "and 7*7?", NULL, NULL), a3 = t_node(&c, u2, ROLE_ASSIST, "49", NULL, NULL);
+        CHECK(!crit_in_turn(&c, a3)); /* a new message: checked again */
+        c.n[u2].mid = 1; /* sent mid-task: still the same turn */
+        CHECK(crit_in_turn(&c, a3));
+        CHECK(crit_turn_user(&c, a3) == u);
+        c.n[u2].mid = 0;
+        c.n[u2].loop = 1; /* a LlamaC Loop "continue" nudge: also the same turn */
+        CHECK(crit_in_turn(&c, a3));
+        CHECK(crit_turn_user(&c, a3) == u);
+    }
+    { /* a Loop session that starts with the Loop's own message: that one stands for the user's */
+        int s = t_node(&c, r, ROLE_USER, "Continue the task.", NULL, NULL), a4 = t_node(&c, s, ROLE_ASSIST, "Done.", NULL, NULL);
+        c.n[s].loop = 1;
+        CHECK(crit_turn_user(&c, a4) == s);
+        CHECK(!crit_in_turn(&c, a4));
+    }
+    /* a long answer is cut to the budget, UTF-8 safe */
+    {
+        char big[3001];
+        memset(big, 'x', 3000);
+        big[3000] = 0;
+        free(c.n[d].content);
+        c.n[d].content = xstrdup(big);
+        crit_task(&o, &c, d, 600);
+        CHECK(o.n < 2600 && strstr(o.p, "more characters cut]") != NULL);
+        free(o.p);
+    }
+    { /* a call without "arguments", and one with an object (an imported chat): listed by name, no crash */
+        memset(&o, 0, sizeof o);
+        free(c.n[a1].tcalls);
+        c.n[a1].tcalls = xstrdup("[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"get_datetime\"}},"
+                                 "{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":{\"pattern\":\"x\"}}}]");
+        crit_task(&o, &c, d, 4000);
+        CHECK(strstr(o.p, CQ_TASK_STEPS "get_datetime, grep") != NULL);
+        free(o.p);
+    }
+    { /* built-in tools: "true" / "401" where the schema asks for a boolean / number become that; nothing else */
+        J *sch = json_parse("{\"type\":\"object\",\"properties\":{\"append\":{\"type\":\"boolean\"},\"offset\":{\"type\":\"integer\"},"
+                            "\"path\":{\"type\":\"string\"},\"either\":{\"type\":[\"string\",\"number\"]},\"half\":{\"type\":\"integer\"}}}");
+        J *ar = json_parse("{\"append\":\"true\",\"offset\":\"401\",\"path\":\"12\",\"either\":\"7\",\"half\":\"1.5\",\"other\":\"3\"}");
+        CHECK(tc_coerce_scalars(sch, ar) == 2);
+        CHECK(j_get(ar, "append")->t == J_BOOL && j_get(ar, "append")->num == 1);
+        CHECK(j_get(ar, "offset")->t == J_NUM && j_get(ar, "offset")->num == 401);
+        CHECK(j_get(ar, "path")->t == J_STR && j_get(ar, "either")->t == J_STR); /* text allowed: kept */
+        CHECK(j_get(ar, "half")->t == J_STR && j_get(ar, "other")->t == J_STR); /* not an integer / not in the schema */
+        CHECK(tc_coerce_scalars(NULL, ar) == 0 && tc_coerce_scalars(sch, NULL) == 0);
+        j_free(sch);
+        j_free(ar);
+    }
+    { /* a result over the cap keeps its CQ_TAIL: the report is cut, not the instruction after it */
+        SB big = {0};
+        char *res;
+        for (int i = 0; i < 600; i++)
+            sb_puts(&big, "## Problems line ");
+        sb_puts(&big, "\n\n---\n" CQ_TAIL);
+        res = crit_cap(big.p, 4000);
+        CHECK(strlen(res) <= 4000);
+        CHECK(strlen(res) >= sizeof CQ_TAIL && !strcmp(res + strlen(res) - (sizeof CQ_TAIL - 1), CQ_TAIL));
+        CHECK(strstr(res, CQ_CUT_NOTE) != NULL);
+        free(res);
+        res = crit_cap(xstrdup("short report"), 4000); /* under the cap: as it was */
+        CHECK(!strcmp(res, "short report"));
+        free(res);
+    }
+    free(calls.p);
+    for (int i = 0; i < c.cnt; i++)
+    {
+        free(c.n[i].content);
+        free(c.n[i].reasoning);
+        free(c.n[i].tcalls);
+        free(c.n[i].tcid);
+    }
+}
+
 /* imported MCP schemas lose "$schema" and generated titles, keep titles that say more (tools_core.h) */
 static void t_mcp_schema_clean(void)
 {
@@ -506,6 +665,7 @@ int main(void)
 {
     t_mcp_schema_clean();
     t_agent_cmd();
+    t_crit();
     t_alias_agent();
     t_cmd_multiline();
     t_cmd_unix();

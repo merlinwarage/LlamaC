@@ -108,7 +108,7 @@ static void kb_walk(const wchar_t *root, const wchar_t *dir, int depth, KbFile *
         long long size = ((long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
         if (fd.cFileName[0] == L'.' || (fd.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)))
             continue; /* ".", "..", .git and other dot folders, hidden and system files, links */
-        if (_snwprintf(full, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName) < 0)
+        if ((unsigned)_snwprintf(full, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName) >= MAX_PATH) /* -1, or no room for the NUL */
             continue;
         full[MAX_PATH - 1] = 0;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)

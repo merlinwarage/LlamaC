@@ -13,6 +13,13 @@ typedef struct
 } Mem;
 static Mem *g_mem;
 static int g_nmem, g_capmem, g_mem_loaded;
+/* memory.json as last read or written: its write time (an edit by the user while llamac runs is read again instead
+   of being overwritten by the next save), and g_mem_bad = it exists but does not parse (a hand edit with a typo):
+   then nothing is saved, or the one new fact would replace every memory in the file */
+static FILETIME g_mem_ft;
+static int g_mem_bad;
+#define MEM_BAD_MSG "Error: memory.json could not be read (invalid JSON, maybe edited by hand); nothing was changed. " \
+                    "Tell the user to fix or delete data\\memory.json."
 static CRITICAL_SECTION g_mcs;
 static int g_mcs_init;
 
@@ -56,22 +63,36 @@ static void mem_drop(int i)
     g_nmem--;
 }
 
+static FILETIME mem_file_time(const wchar_t *p)
+{
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    FILETIME z = {0, 0};
+    return GetFileAttributesExW(p, GetFileExInfoStandard, &fa) ? fa.ftLastWriteTime : z;
+}
 static void mem_load_locked(void)
 {
     wchar_t p[MAX_PATH];
     size_t len = 0;
     unsigned char *b;
     J *r, *arr;
-    if (g_mem_loaded)
-        return;
-    g_mem_loaded = 1;
+    FILETIME ft;
     data_path(L"memory.json", p);
+    ft = mem_file_time(p);
+    if (g_mem_loaded && !CompareFileTime(&ft, &g_mem_ft))
+        return;
+    while (g_nmem) /* first load, or the file changed since: read it again */
+        mem_drop(g_nmem - 1);
+    g_mem_loaded = 1;
+    g_mem_ft = ft;
+    g_mem_bad = 0;
     b = read_file(p, &len);
     if (!b)
         return;
     r = json_parse((char *)b);
     free(b);
     arr = j_get(r, "memories");
+    if (len && (!arr || arr->t != J_ARR))
+        g_mem_bad = 1;
     for (J *e = arr ? arr->child : NULL; e && g_nmem < MEM_MAX; e = e->next)
     {
         const char *id = j_str(j_get(e, "id")), *tx = j_str(j_get(e, "text")), *ct = j_str(j_get(e, "cat"));
@@ -88,6 +109,8 @@ static int mem_save_locked(void)
     wchar_t p[MAX_PATH];
     SB s = {0};
     int ok;
+    if (g_mem_bad)
+        return 0; /* the file does not parse: never overwrite the user's memories with what is left in memory */
     data_path(L"memory.json", p);
     sb_puts(&s, "{\"memories\":[");
     for (int i = 0; i < g_nmem; i++)
@@ -106,6 +129,8 @@ static int mem_save_locked(void)
     sb_puts(&s, "\n]}\n");
     ok = write_atomic(p, sbs(&s), s.n); /* a crash mid-write must not truncate every memory */
     free(s.p);
+    if (ok)
+        g_mem_ft = mem_file_time(p); /* our own write is not an outside change */
     return ok;
 }
 
@@ -229,6 +254,12 @@ static char *mem_t_save(J *a)
     }
     mem_lock();
     mem_load_locked();
+    if (g_mem_bad)
+    {
+        mem_unlock();
+        free(t);
+        return xstrdup(MEM_BAD_MSG);
+    }
     if (id && *id)
         for (int i = 0; i < g_nmem; i++)
             if (!strcmp(g_mem[i].id, id))
@@ -243,8 +274,26 @@ static char *mem_t_save(J *a)
                 idx = i;
                 break;
             }
+    if (idx < 0 && id && *id)
+    { /* an update of an id that does not exist (mistyped, or evicted): adding it would keep the old, wrong fact */
+        SB e = {0};
+        mem_unlock();
+        free(t);
+        sb_puts(&e, "Error: no memory with id ");
+        sb_add(&e, id, strlen(id) < 60 ? strlen(id) : 60);
+        sb_puts(&e, "; nothing saved. memory_search or memory_list shows the ids; leave id out to save a new memory.");
+        return e.p;
+    }
     if (idx >= 0)
     {
+        Mem tmp;
+        if (idx != g_nmem - 1)
+        { /* an updated fact is a new one: to the end, where list and digest look for the newest */
+            tmp = g_mem[idx];
+            memmove(&g_mem[idx], &g_mem[idx + 1], (size_t)(g_nmem - idx - 1) * sizeof(Mem));
+            g_mem[g_nmem - 1] = tmp;
+            idx = g_nmem - 1;
+        }
         Mem *m = &g_mem[idx];
         free(m->text);
         m->text = t;
@@ -347,12 +396,10 @@ static char *mem_t_search(J *a)
         if (best < 0)
             break;
         mem_line(&o, &g_mem[best]);
-        g_mem[best].hits++;
+        g_mem[best].hits++; /* saved with the next change: a search alone writes nothing */
         score[best] = 0;
         shown++;
     }
-    if (shown)
-        mem_save_locked();
     mem_unlock();
     return o.p ? o.p : xstrdup("No matching memories.");
 }
@@ -383,12 +430,13 @@ static char *mem_t_delete(J *a)
         return xstrdup("Error: id is required");
     mem_lock();
     mem_load_locked();
-    for (int i = 0; i < g_nmem; i++)
+    if (g_mem_bad)
+        r = xstrdup(MEM_BAD_MSG);
+    for (int i = 0; !r && i < g_nmem; i++)
         if (!strcmp(g_mem[i].id, id))
         {
             mem_drop(i);
-            mem_save_locked();
-            r = xstrdup("Deleted.");
+            r = xstrdup(mem_save_locked() ? "Deleted." : "Error: could not write memory.json");
             break;
         }
     mem_unlock();

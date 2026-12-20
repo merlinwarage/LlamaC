@@ -150,6 +150,10 @@ static char *parse_str(const char **p)
                     cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
                     *p += 6;
                 }
+                else if (cp == 0 || (cp >= 0xD800 && cp < 0xE000))
+                    cp = 0xFFFD; /* \u0000 would end the C string (the rest lost without a trace); a lone surrogate
+                                    half (JS servers slice by UTF-16 units) would be invalid UTF-8, which llama-server
+                                    refuses in a request body */
                 put_utf8(&s, cp);
                 break;
             }
@@ -161,7 +165,13 @@ static char *parse_str(const char **p)
                 (*p)++;
         }
         else
-            sb_putc(&s, *(*p)++);
+        { /* a run up to the next escape or quote in one copy (chat files are mostly base64 images) */
+            const char *q = *p;
+            while (*q && *q != '"' && *q != '\\')
+                q++;
+            sb_add(&s, *p, (size_t)(q - *p));
+            *p = q;
+        }
     }
     if (**p != '"')
     {

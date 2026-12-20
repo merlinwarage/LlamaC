@@ -58,6 +58,8 @@ typedef struct
     int ptc;                                 /* 1 = parallel_tool_calls: several tool calls in one reply (llama-server,
                                                 when its template supports them; request.h g_ptc_caps) */
     int mcplazy;                             /* 1 = large MCP servers are loaded on demand (mcp_tools / mcp_call, mcp.h) */
+    int critique;                            /* 1 = self-check: each final answer is checked once by a sub-agent, then
+                                                the model writes the final answer (main_window.h crit_attach) */
 } Cfg;
 /* kind: 0 text, 1 number override (string, empty = server default), 2 integer, 3 checkbox */
 typedef struct
@@ -145,6 +147,7 @@ static const Field FIELDS[] = {
     FLD("updskip", NULL, 0, updskip, NULL, NULL), /* no settings control: "Skip this version" in the update dialog */
     FLD("ptc", "Several tool calls per reply", 3, ptc, NULL, NULL),
     FLD("mcplazy", "Load large MCP servers on demand", 3, mcplazy, NULL, NULL),
+    FLD("critique", "Self-check answers", 3, critique, NULL, NULL),
 };
 #define NFIELDS ((int)(sizeof FIELDS / sizeof FIELDS[0]))
 

@@ -96,6 +96,8 @@ static size_t compact_tlen(Conv *c, const int *ids, int k, size_t cap, size_t tc
    Returns the characters saved. */
 static size_t compact_elide(Conv *c) { return ctx_elide(c); }
 static char *llm_stream(const char *body, volatile HINTERNET *hslot, volatile LONG *cancel, const char *what, char *err, size_t es);
+/* the finish_reason of this thread's last llm_stream ("length" = cut at max_tokens; "" = none came) */
+static __declspec(thread) char t_llm_fin[32];
 /* One streaming completion without tools, used for summaries (compression, summarize_file). Streaming, so closing
    the request stops generation on the server and progress can be shown. Closing *hslot cancels it; *cancel tells the
    caller it was cancelled. id_slot >= 0 pins a server slot. Returns the text, or NULL with the reason in err. */
@@ -218,7 +220,7 @@ static char *llm_stream(const char *body, volatile HINTERNET *hslot, volatile LO
                 ln++;
             {
                 J *r = json_parse(ln), *ch = j_idx(j_get(r, "choices"), 0), *d = j_get(ch, "delta");
-                const char *c = j_str(j_get(d, "content")), *rc = j_str(j_get(d, "reasoning_content")), *fr = j_str(j_get(ch, "finish_reason"));
+                const char *c = j_str(j_get(d, "content")), *rc = delta_reasoning(d), *fr = j_str(j_get(ch, "finish_reason"));
                 const char *em = j_str(j_get(j_get(r, "error"), "message"));
                 J *tm = j_get(r, "timings"); /* llama-server, with timings_per_token (the in-chat summary request) */
                 if (tm && j_get(tm, "prompt_n"))
@@ -275,6 +277,7 @@ done:
     conn_wipe(&cc);
     free(hd);
     free(buf.p);
+    snprintf(t_llm_fin, sizeof t_llm_fin, "%s", fin);
     if (*cancel)
     {
         snprintf(err, es, "cancelled");
@@ -318,7 +321,10 @@ static DWORD WINAPI compact_worker(LPVOID arg)
         {
             SB cl = {0};
             loop_notes_clean(&cl, loop_notes(raw));
-            if (cl.n >= 80)
+            if (!strcmp(t_llm_fin, "length")) /* cut at its token limit: facts at the end would be lost (as for a
+                                                  dropped connection, a cut-off summary must not replace the chat) */
+                snprintf(err, sizeof err, "the in-chat summary was cut at its token limit");
+            else if (cl.n >= 80)
                 sum = xstrdup(cl.p);
             else
                 snprintf(err, sizeof err, "the in-chat summary was too short");

@@ -95,10 +95,16 @@ static int attach_menu(void)
         pend_remove(cmd - 100);
     return cmd == 1;
 }
-static void pend_add(int kind, const char *name, const char *data, const char *mime)
+/* 1 = added; 0 = the 16 pending attachments are full (the status line says so: never dropped silently) */
+static int pend_add(int kind, const char *name, const char *data, const char *mime)
 {
     if (npend >= 16)
-        return;
+    {
+        char st[400];
+        snprintf(st, sizeof st, "At most 16 attachments per message: %.300s was not added.", name);
+        set_status(st);
+        return 0;
+    }
     Att *a = &pend[npend++];
     a->kind = kind;
     a->name = xstrdup(name);
@@ -106,6 +112,60 @@ static void pend_add(int kind, const char *name, const char *data, const char *m
     a->mime = xstrdup(mime);
     pend_status();
     attach_badge_refresh();
+    return 1;
+}
+/* a text file's bytes as UTF-8 for a text attachment (caller frees; NULL = binary: NUL bytes). UTF-8 stays as it is
+   (its BOM dropped); UTF-16 with a BOM (PowerShell's "> file") and other bytes (ANSI: the system code page, e.g.
+   cp1250 from Windows tools) are converted. Sent as they were, invalid UTF-8 made llama-server refuse the request,
+   and the attachment stays with the message: every later request of that chat failed too. */
+static char *att_text_utf8(const unsigned char *d, size_t len)
+{
+    wchar_t *w;
+    char *u;
+    int nw;
+    if (len >= 2 && ((d[0] == 0xFF && d[1] == 0xFE) || (d[0] == 0xFE && d[1] == 0xFF)))
+    {
+        size_t n = (len - 2) / 2, k = 0;
+        int le = d[0] == 0xFF;
+        w = (wchar_t *)malloc((n + 1) * sizeof(wchar_t));
+        if (!w)
+            return NULL;
+        for (size_t i = 0; i < n; i++)
+        {
+            wchar_t c = le ? (wchar_t)(d[2 + 2 * i] | (d[3 + 2 * i] << 8)) : (wchar_t)((d[2 + 2 * i] << 8) | d[3 + 2 * i]);
+            if (c)
+                w[k++] = c; /* a U+0000 would end the text here */
+        }
+        w[k] = 0;
+        u = u_from(w);
+        free(w);
+        if (u)
+            utf8_sanitize(u); /* a lone surrogate half */
+        return u;
+    }
+    for (size_t i = 0; i < len && i < 8192; i++)
+        if (d[i] == 0)
+            return NULL;
+    if (len >= 3 && d[0] == 0xEF && d[1] == 0xBB && d[2] == 0xBF)
+    {
+        d += 3;
+        len -= 3;
+    }
+    if (!len || len > 0x7FFFFFFF || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)d, (int)len, NULL, 0) > 0)
+    {
+        u = xstrndup((const char *)d, len);
+        utf8_sanitize(u); /* over 2 GB: not checked above */
+        return u;
+    }
+    nw = MultiByteToWideChar(CP_ACP, 0, (const char *)d, (int)len, NULL, 0);
+    w = nw > 0 ? (wchar_t *)malloc(((size_t)nw + 1) * sizeof(wchar_t)) : NULL;
+    if (!w)
+        return NULL;
+    MultiByteToWideChar(CP_ACP, 0, (const char *)d, (int)len, w, nw);
+    w[nw] = 0;
+    u = u_from(w);
+    free(w);
+    return u;
 }
 /* clipboard bitmap -> PNG (WIC) -> data URL; NULL on failure. The PNG is much smaller than the raw bitmap. */
 /* HBITMAP -> PNG (WIC) -> "data:image/png;base64,..."; NULL on failure. Used by paste and the screenshot tool. */
@@ -250,18 +310,12 @@ static void add_file(const wchar_t *path)
     }
     else
     {
-        size_t chk = len < 8192 ? len : 8192;
-        int bin = 0;
-        for (size_t i = 0; i < chk; i++)
-            if (d[i] == 0)
-            {
-                bin = 1;
-                break;
-            }
-        if (bin)
+        char *t = att_text_utf8(d, len);
+        if (!t)
             set_status("Unsupported binary file");
         else
-            pend_add(ATT_TEXT, name, (char *)d, "text/plain");
+            pend_add(ATT_TEXT, name, t, "text/plain");
+        free(t);
     }
     free(d);
     free(name);

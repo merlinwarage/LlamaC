@@ -648,7 +648,8 @@ static void t_usage(void)
     setstr(&c->n[k].model, "m-first");
     c->leaf = a;
     conv_json(&s, c);
-    CHECK(strstr(s.p, "\"timings\":{\"prompt_n\":200,\"cache_n\":1000,\"predicted_n\":80}") != NULL);
+    CHECK(strstr(s.p, "\"llamacTokens\":{\"in\":1200,\"cache\":1000,\"out\":80}") != NULL);
+    CHECK(strstr(s.p, "\"timings\"") == NULL); /* never the WebUI's key without its times */
     CHECK(strstr(s.p, "\"llamacWorkMs\":4500") != NULL);
     o = json_parse(s.p);
     d = conv_from_json(o, 0);
@@ -673,6 +674,23 @@ static void t_usage(void)
         if (d->n[i].role == ROLE_ASSIST)
             k = i;
     CHECK(d && k >= 0 && d->n[k].tin == 10 && d->n[k].tcache == 0 && d->n[k].tout == 7 && d->n[k].tms == 1000);
+    j_free(o);
+    if (d)
+        conv_free(d);
+    /* a chat llamac saved on 2026-12-20 ("timings" with cache_n, llamacWorkMs), and out-of-range numbers */
+    o = json_parse("{\"conv\":{\"id\":\"v\",\"name\":\"v\",\"lastModified\":1,\"currNode\":\"b\"},\"messages\":["
+                   "{\"id\":\"a\",\"type\":\"root\",\"role\":\"system\",\"content\":\"\",\"parent\":null,\"children\":[\"b\",\"c\"],\"timestamp\":5},"
+                   "{\"id\":\"b\",\"type\":\"text\",\"role\":\"assistant\",\"content\":\"x\",\"parent\":\"a\",\"children\":[],\"timestamp\":6,"
+                   "\"timings\":{\"prompt_n\":200,\"cache_n\":1000,\"predicted_n\":80},\"llamacWorkMs\":4500},"
+                   "{\"id\":\"c\",\"type\":\"text\",\"role\":\"assistant\",\"content\":\"y\",\"parent\":\"a\",\"children\":[],\"timestamp\":7,"
+                   "\"llamacTokens\":{\"in\":1e30,\"cache\":0,\"out\":5},\"llamacWorkMs\":1e300}]}");
+    d = conv_from_json(o, 0);
+    CHECK(d != NULL);
+    for (int i = 0; d && i < d->cnt; i++)
+        if (d->n[i].role == ROLE_ASSIST && !strcmp(d->n[i].content, "x"))
+            CHECK(d->n[i].tin == 1200 && d->n[i].tcache == 1000 && d->n[i].tout == 80 && d->n[i].tms == 4500);
+        else if (d->n[i].role == ROLE_ASSIST)
+            CHECK(d->n[i].tin == 0 && d->n[i].tout == 0 && d->n[i].tms == 0);
     j_free(o);
     if (d)
         conv_free(d);

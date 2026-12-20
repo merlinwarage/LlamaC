@@ -84,11 +84,13 @@ static LRESULT CALLBACK InputProc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (t && wcslen(t) > 2000)
             {
                 char *u = u_from(t);
-                pend_add(ATT_TEXT, PASTE_ATT_NAME, u, "text/plain");
+                int added = pend_add(ATT_TEXT, PASTE_ATT_NAME, u, "text/plain");
                 free(u);
                 GlobalUnlock(g);
                 CloseClipboard();
-                return 0;
+                if (added)
+                    return 0;
+                return CallWindowProcW(oldInput, h, m, w, l); /* 16 attachments already: pasted into the box, not lost */
             }
             if (t)
                 GlobalUnlock(g);
@@ -664,6 +666,7 @@ static void done_measure(Node *n)
         n->tms += (long long)(GetTickCount64() - g_req_t0);
         g_req_t0 = 0;
     }
+    use_touch(); /* the sidebar's stats line sums again (conv_list.h row_use_cached) */
     genConv->dirty = 1;
     if (!g_stop)
     {
@@ -736,12 +739,15 @@ static void done_drop_empty(Node *n, int cont)
             genConv->leaf = n->parent;
     }
 }
+/* the self-check call with its full task, for the runner only (crit_attach): the reply node keeps a short one */
+static char *g_crit_calls;
 /* start the tool round of the reply; stays busy until the tools finish (MSG_TOOLSDONE) */
 static void done_run_tools(void)
 {
     int lim = ctx_lim();
     size_t cap = 60000;
-    g_toolround++;
+    if (!g_crit_calls)
+        g_toolround++; /* llamac's own self-check is not one of the user's Max tool rounds */
     set_status("Running tools...");
     if (lim > 0)
     { /* each result may use at most ~40% of the free context, shared between the calls */
@@ -750,7 +756,9 @@ static void done_run_tools(void)
         cap = fr > 0 ? (size_t)(fr * 0.4 * g_cpt / (nc > 0 ? nc : 1)) : 4000;
     }
     loop_gate_tools(genConv); /* LlamaC Loop: reading waits for a save when much is unsaved */
-    tool_run_start(genConv->n[genNode].tcalls, cap, genConv->id);
+    tool_run_start(g_crit_calls ? g_crit_calls : genConv->n[genNode].tcalls, cap, genConv->id);
+    free(g_crit_calls);
+    g_crit_calls = NULL;
 }
 /* what the status line says about the finished reply: cut tool call, cut reply, silently dropped messages */
 static void done_status(int cont)
@@ -792,9 +800,82 @@ static void done_overflow_retry(void)
     else
         g_ovf_retry = 0; /* a reply came back (or a failure that is not an overflow): the next send may retry again */
 }
+/* ----- self-check (setting critique) -----
+   A final answer (no tool calls) gets one agent call of kind critique, added by llamac as the reply's own tool call
+   (id CRIT_ID_PFX..., tools.h runs it outside the Tools list, tool set and approvals). Its report ends with CQ_TAIL,
+   and msg_tools_done starts the model's next reply as after any tool round: a revision (the draft then folds,
+   render.h render_draft) or CRIT_NOCHANGE. Once per user message (crit_in_turn). Appended only: earlier messages
+   and the cached prefix stay as they are. */
+static char g_crit_note[200]; /* why it was skipped: the status line after msg_done */
+/* the reply n is a final answer that gets its self-check (when available: crit_avail). LlamaC Loop: msg_done asks
+   only when the loop does not go on; never for the handoff reply */
+static int crit_due(const Node *n, int rlim)
+{
+    return G.critique && !g_stop && !rlim && genConv && n->role == ROLE_ASSIST && !n->trunc && *crit_answer(n->content) &&
+           !g_queue_text && !g_loop_phase && !crit_in_turn(genConv, genNode);
+}
+/* the self-check can run now; else *why says why (G is the working chat's while busy: prompt_sync waits). Tool set
+   None sends no "tools", and some APIs refuse tool calls in the history without them. */
+static int crit_avail(const char **why)
+{
+    const char *w = !G.tools_on                           ? "tools are off (Settings)"
+                    : G.toolset == 2                      ? "this chat's tool set is None"
+                    : !prov_subagents(G.provider, g_nslots) ? "the server's slot count is not known yet (llama-server did not answer /props)"
+                                                          : NULL;
+    if (why)
+        *why = w;
+    return !w;
+}
+/* 1 = the call was added to n (run it as the reply's tool round) */
+static int crit_attach(Node *n, int rlim)
+{
+    SB task = {0}, calls = {0}, stub = {0};
+    char id[64];
+    const char *why;
+    int lim = ctx_lim();
+    if (!crit_due(n, rlim))
+        return 0;
+    if (!crit_avail(&why))
+    { /* never silently: the setting is on and the answer was not checked */
+        snprintf(g_crit_note, sizeof g_crit_note, "Self-check skipped: %s.", why);
+        return 0;
+    }
+    if (g_compacting && g_compact_early && !g_ccancel && (lim <= 0 || est_tokens(genConv) < 0 || est_tokens(genConv) <= ctx_trigger(lim)))
+        compact_cancel(); /* an early summary is not needed yet and would share the slot with the critic (as agent_cmd_start) */
+    crit_task(&task, genConv, genNode, (size_t)((lim > 0 ? lim : 8192) * 0.35 * g_cpt)); /* agent_call's budget: 0.8 */
+    snprintf(id, sizeof id, CRIT_ID_PFX "%llx", (unsigned long long)now_ms());
+    agent_cmd_calls(&calls, id, "critique", task.p);
+    free(g_crit_calls);
+    g_crit_calls = calls.p; /* the runner gets the full task (done_run_tools) */
+    agent_cmd_calls(&stub, id, "critique", CQ_CALL_TASK); /* the history a short one: the full task would repeat the
+                                                              message and the answer in every later request */
+    setstr(&n->tcalls, stub.p);
+    free(task.p);
+    free(stub.p);
+    ag_shared_owner(genConv); /* the agent's "replaced the cache" note belongs to this chat's next request */
+    return 1;
+}
+/* the final reply n of a turn that had a self-check: the draft folds, so render from the draft on (the revision may
+   have used tools first, so the draft can be further up) */
+static void crit_revised(Node *n)
+{
+    if (cur != genConv)
+        return;
+    for (int i = n->parent; i >= 0 && i < genConv->cnt && i != genConv->root; i = genConv->n[i].parent)
+    {
+        const Node *m = &genConv->n[i];
+        if (crit_turn_start(m))
+            return;
+        if (m->role == ROLE_ASSIST && crit_call_in(m->tcalls))
+        {
+            rd_from_node(i);
+            return;
+        }
+    }
+}
 static void msg_done(HWND h)
 {
-    int cont = 0, rlim = 0, looped;
+    int cont = 0, rlim = 0, looped, handoff;
     g_gen_live = 0; /* the next render_all() shows the reply as finished (no live thinking block) */
     if (g_timer_on)
     {
@@ -806,12 +887,20 @@ static void msg_done(HWND h)
         Node *n = &genConv->n[genNode];
         done_measure(n);
         cont = done_tool_calls(n, &rlim);
-        done_compact_check(cont);
+        if (!cont)
+            crit_revised(n);
+        /* a self-check follows: no early summary now (it would share the slot with the critic and be cancelled at once
+           by crit_attach); the turn's end prepares it (msg_tools_done, or this after the revision) */
+        done_compact_check(cont || (crit_due(n, rlim) && crit_avail(NULL)));
         g_cpt = ms_cpt();
         done_drop_empty(n, cont);
     }
+    handoff = g_loop_phase && genConv == g_loop_conv; /* loop_after_reply clears it: the handoff notes are no answer */
     /* LlamaC Loop: handoff reply -> new session, open plan items -> continue (starts a generation) */
     looped = loop_after_reply(genConv, genNode, &cont, rlim);
+    /* self-check: only a reply that ends the task (the Loop does not go on with it) is a final answer */
+    if (!looped && !cont && !handoff && genConv && genNode < genConv->cnt && crit_attach(&genConv->n[genNode], rlim))
+        cont = 1; /* runs as this reply's tool round */
     if (genConv)
         genConv->mod = now_ms();
     if (looped)
@@ -824,6 +913,11 @@ static void msg_done(HWND h)
     render_all();
     save_all();
     ms_save();
+    if (g_crit_note[0])
+    { /* before done_status: its warnings (cut reply, dropped messages) matter more and replace this */
+        set_status(g_crit_note);
+        g_crit_note[0] = 0;
+    }
     done_status(cont);
     done_overflow_retry();
     if (!busy)
@@ -987,6 +1081,24 @@ static void msg_tools_done(void)
         save_all();
         if (g_queue_text)
             queue_restore();
+    }
+    else if (genConv->leaf >= 0 && genConv->n[genConv->leaf].role == ROLE_TOOL && crit_id(genConv->n[genConv->leaf].tcid) &&
+             (!strncmp(genConv->n[genConv->leaf].content, "Error", 5) || crit_verdict_ok(genConv->n[genConv->leaf].content)))
+    { /* the self-check failed, or found no problem: nothing to revise, the draft stays the answer (no request) */
+        char st[300];
+        const char *ec = genConv->n[genConv->leaf].content;
+        if (strncmp(ec, "Error", 5))
+            snprintf(st, sizeof st, "Self-check: no problems found.");
+        else
+            snprintf(st, sizeof st, "%.290s", strlen(ec) > 7 ? ec + 7 : ec); /* "Error: the self-check ..." */
+        st[0] = (char)toupper((unsigned char)st[0]);
+        done_compact_check(0); /* the turn ends here: the early summary msg_done left out for the critic */
+        set_busy(0);
+        refresh_list();
+        render_all();
+        save_all();
+        set_status(st);
+        queue_flush();
     }
     else if (g_queue_text && cur == genConv && !g_compacting && !g_loop_phase)
     { /* a message queued while the model worked: it joins the task now, between two tool rounds, as a

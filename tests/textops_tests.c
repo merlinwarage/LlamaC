@@ -54,6 +54,12 @@ static void t_ws_replace(void)
     CHECK(r && !strcmp(r, "p\nQ\nr\n"));
     free(r);
     /* no match */
+    r = tx_ws_replace("a();\n  b(1);\nc();\n", "b(1);", "", 0, &cnt, &line); /* deleting a line takes its break */
+    CHECK(r && !strcmp(r, "a();\nc();\n"));
+    free(r);
+    r = tx_ws_replace("a();\r\n    b(1);", "b(1);", "", 0, &cnt, &line); /* the last line: the break before it */
+    CHECK(r && !strcmp(r, "a();"));
+    free(r);
     r = tx_ws_replace("abc\n", "abd", "x", 0, &cnt, &line);
     CHECK(!r && cnt == 0);
     /* whitespace inside a token must still differ */
@@ -68,6 +74,9 @@ static void t_fold(void)
     CHECK(strstr(r, "[previous line repeated 2 more times]") != NULL);
     CHECK(strstr(r, "progress 10%") == NULL && strstr(r, "progress 100%") != NULL);
     CHECK(strstr(r, "[1 repeated line omitted]") != NULL);
+    free(r);
+    r = tx_fold("first line\r\r\nsecond\r\n"); /* CRLF through a text-mode stream: line ends, not rewrites */
+    CHECK(!strcmp(r, "first line\nsecond\n"));
     free(r);
 }
 
