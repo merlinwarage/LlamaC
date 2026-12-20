@@ -341,6 +341,43 @@ static void t_drop_cut(void)
         free(f);
     }
 }
+static void t_streamed_calls(void)
+{
+    TcSet t = {0};
+    J *d1 = json_parse("[{\"index\":0,\"id\":\"call-a\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}},"
+                       "{\"index\":1,\"id\":\"call-b\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"pattern\\\":\"}}]");
+    J *d2 = json_parse("[{\"index\":1,\"function\":{\"arguments\":\"\\\"needle\\\"}\"}},"
+                       "{\"index\":0,\"function\":{\"arguments\":\"\\\"src/a.c\\\"}\"}}]");
+    char *b;
+    J *calls;
+    CHECK(d1 && d2);
+    tcs_delta(&t, d1);
+    tcs_delta(&t, d2);
+    b = tcs_build(&t);
+    calls = b ? json_parse_strict(b) : NULL;
+    CHECK(calls && calls->t == J_ARR && calls->child && calls->child->next && !calls->child->next->next);
+    if (calls && calls->child && calls->child->next && !calls->child->next->next)
+    {
+        J *a = calls->child, *c = a->next;
+        J *af = j_get(a, "function"), *cf = j_get(c, "function");
+        const char *aid = j_str(j_get(a, "id")), *aname = j_str(j_get(af, "name")), *aargs = j_str(j_get(af, "arguments"));
+        const char *cid = j_str(j_get(c, "id")), *cname = j_str(j_get(cf, "name")), *cargs = j_str(j_get(cf, "arguments"));
+        J *aa = aargs ? json_parse_strict(aargs) : NULL, *ca = cargs ? json_parse_strict(cargs) : NULL;
+        CHECK(aid && aname && !strcmp(aid, "call-a") && !strcmp(aname, "read_file"));
+        CHECK(aa && !strcmp(j_str(j_get(aa, "path")), "src/a.c"));
+        CHECK(cid && cname && !strcmp(cid, "call-b") && !strcmp(cname, "grep"));
+        CHECK(ca && !strcmp(j_str(j_get(ca, "pattern")), "needle"));
+        j_free(aa);
+        j_free(ca);
+    }
+    else
+        CHECK(0);
+    free(b);
+    j_free(calls);
+    j_free(d1);
+    j_free(d2);
+    tcs_reset(&t);
+}
 static void t_numbers(void)
 { /* numbers keep their value through j_dump (MCP arguments are re-serialised) */
     J *j = json_parse_strict("{\"price\": 12345.67, \"lat\": 47.4979123, \"t\": 1734012345.5, \"n\": 0.1, \"i\": 42, \"big\": 12345678901234567890}");
@@ -675,6 +712,7 @@ int main(void)
     t_json_err();
     t_args_fix();
     t_drop_cut();
+    t_streamed_calls();
     t_numbers();
     t_names();
     t_from_text();
