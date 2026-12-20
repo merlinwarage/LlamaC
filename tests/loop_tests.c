@@ -621,8 +621,83 @@ static void t_copy_move(void)
     loop_free(&st);
     conv_free(c);
 }
+/* sidebar stats: token counts and work time survive a save and load (WebUI "timings" form), a WebUI chat's own
+   timings are read, the aggregate adds sessions up and keeps the first model; the formatters */
+static void t_usage(void)
+{
+    Conv *c = conv_new(), *d;
+    SB s = {0};
+    J *o;
+    ConvUse u;
+    char b[32];
+    int a, k;
+    c->n[c->root].ts = 1000;
+    k = add(c, c->root, ROLE_USER, "q");
+    c->n[k].ts = 2000;
+    a = add(c, k, ROLE_ASSIST, "r1");
+    c->n[a].ts = 3000;
+    c->n[a].tin = 1200;
+    c->n[a].tcache = 1000;
+    c->n[a].tout = 80;
+    c->n[a].tms = 4500;
+    setstr(&c->n[a].model, "m-late");
+    k = add(c, c->root, ROLE_ASSIST, "r0"); /* another branch, earlier: its model is the first one */
+    c->n[k].ts = 2500;
+    c->n[k].tin = 300;
+    c->n[k].tout = 20;
+    setstr(&c->n[k].model, "m-first");
+    c->leaf = a;
+    conv_json(&s, c);
+    CHECK(strstr(s.p, "\"timings\":{\"prompt_n\":200,\"cache_n\":1000,\"predicted_n\":80}") != NULL);
+    CHECK(strstr(s.p, "\"llamacWorkMs\":4500") != NULL);
+    o = json_parse(s.p);
+    d = conv_from_json(o, 0);
+    CHECK(d && d->n[2].tin == 1200 && d->n[2].tcache == 1000 && d->n[2].tout == 80 && d->n[2].tms == 4500);
+    CHECK(d && d->n[1].tin == 0 && d->n[1].tms == 0);
+    memset(&u, 0, sizeof u);
+    conv_use_add(d, &u);
+    conv_use_add(c, &u); /* a second session */
+    CHECK(u.tin == 3000 && u.tout == 200 && u.tcache == 2000 && u.ms == 9000);
+    CHECK(u.created == 1000 && u.last == 3000 && u.model && !strcmp(u.model, "m-first"));
+    j_free(o);
+    free(s.p);
+    conv_free(d);
+    conv_free(c);
+    o = json_parse("{\"conv\":{\"id\":\"w\",\"name\":\"w\",\"lastModified\":1,\"currNode\":\"b\"},\"messages\":["
+                   "{\"id\":\"a\",\"type\":\"root\",\"role\":\"system\",\"content\":\"\",\"parent\":null,\"children\":[\"b\"],\"timestamp\":5},"
+                   "{\"id\":\"b\",\"type\":\"text\",\"role\":\"assistant\",\"content\":\"x\",\"parent\":\"a\",\"children\":[],\"timestamp\":6,"
+                   "\"timings\":{\"prompt_n\":10,\"prompt_ms\":250.5,\"predicted_n\":7,\"predicted_ms\":749.5}}]}");
+    d = conv_from_json(o, 0);
+    k = -1;
+    for (int i = 0; d && i < d->cnt; i++)
+        if (d->n[i].role == ROLE_ASSIST)
+            k = i;
+    CHECK(d && k >= 0 && d->n[k].tin == 10 && d->n[k].tcache == 0 && d->n[k].tout == 7 && d->n[k].tms == 1000);
+    j_free(o);
+    if (d)
+        conv_free(d);
+    fmt_dur(45000, b, sizeof b);
+    CHECK(!strcmp(b, "45s"));
+    fmt_dur(760000, b, sizeof b);
+    CHECK(!strcmp(b, "12m 40s"));
+    fmt_dur(3900000, b, sizeof b);
+    CHECK(!strcmp(b, "1h 05m"));
+    fmt_dur(183600000, b, sizeof b);
+    CHECK(!strcmp(b, "2d 3h"));
+    fmt_tok(950, b, sizeof b);
+    CHECK(!strcmp(b, "950"));
+    fmt_tok(9400, b, sizeof b);
+    CHECK(!strcmp(b, "9.4k"));
+    fmt_tok(182345, b, sizeof b);
+    CHECK(!strcmp(b, "182k"));
+    fmt_tok(999700, b, sizeof b);
+    CHECK(!strcmp(b, "1.0M"));
+    fmt_tok(34000000, b, sizeof b);
+    CHECK(!strcmp(b, "34M"));
+}
 int main(void)
 {
+    t_usage();
     t_copy_move();
     t_path();
     t_scan();

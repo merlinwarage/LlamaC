@@ -489,6 +489,286 @@ static void conv_menu(int item, int x, int y)
     }
 }
 
+/* ---------- row tooltip ----------
+   Hovering a row other than the current chat's for LT_WAIT ms shows what that chat (a task: all its sessions) used,
+   in a themed popup right of the list. Not for a task's session rows (the header has the sum), not over the delete
+   button; a click, wheel, scroll, key or the list's rebuild hides it. */
+#define LT_TIMER 0x4C54 /* hList timer */
+#define LT_WAIT 500
+#define LT_ROWS 9
+static HWND g_ltip;
+static int g_ltip_row = -1, g_ltip_wait = -1; /* the row shown, the row waited for */
+static struct
+{
+    char title[300];
+    int n;
+    const char *lab[LT_ROWS];
+    char val[LT_ROWS][160];
+} g_ltd;
+static void lt_hide(void)
+{
+    if (g_ltip_wait >= 0 && hList)
+        KillTimer(hList, LT_TIMER);
+    g_ltip_wait = -1;
+    if (g_ltip_row >= 0 && g_ltip)
+        ShowWindow(g_ltip, SW_HIDE);
+    g_ltip_row = -1;
+}
+static void lt_date(long long ms, char *b, size_t n)
+{
+    time_t t = (time_t)(ms / 1000);
+    struct tm tm;
+    if (ms <= 0 || localtime_s(&tm, &t))
+        snprintf(b, n, "\xE2\x80\x94");
+    else
+        strftime(b, n, "%Y-%m-%d %H:%M", &tm);
+}
+static void lt_add(const char *lab, const char *val)
+{
+    if (g_ltd.n < LT_ROWS)
+    {
+        g_ltd.lab[g_ltd.n] = lab;
+        snprintf(g_ltd.val[g_ltd.n++], sizeof g_ltd.val[0], "%s", val);
+    }
+}
+static void lt_build(int row)
+{
+    ConvUse u;
+    Conv *c = convs[lmap[row]];
+    char a[64], b[64], v[160];
+    int n;
+    row_use(row, &u, &n);
+    memset(&g_ltd, 0, sizeof g_ltd);
+    if (lrows[row].kind == LR_GROUP)
+        conv_base_name(c->name, g_ltd.title, sizeof g_ltd.title);
+    else
+        snprintf(g_ltd.title, sizeof g_ltd.title, "%s", c->name);
+    lt_date(u.created, a, sizeof a);
+    lt_add("Created", a);
+    lt_date(u.last, a, sizeof a);
+    lt_add("Last message", a);
+    if (u.created > 0 && u.last > u.created)
+    {
+        fmt_dur(u.last - u.created, a, sizeof a);
+        lt_add("Time span", a);
+    }
+    if (u.ms > 0)
+        fmt_dur(u.ms, a, sizeof a);
+    else
+        snprintf(a, sizeof a, "\xE2\x80\x94");
+    lt_add("Work time", a);
+    if (u.tin > 0 || u.tout > 0)
+    {
+        fmt_tok(u.tin, a, sizeof a);
+        if (u.tcache > 0)
+        {
+            fmt_tok(u.tcache, b, sizeof b);
+            snprintf(v, sizeof v, "%s  (%s cached)", a, b);
+        }
+        else
+            snprintf(v, sizeof v, "%s", a);
+        lt_add("Tokens in", v);
+        fmt_tok(u.tout, a, sizeof a);
+        lt_add("Tokens out", a);
+    }
+    else
+        lt_add("Tokens", "not recorded");
+    if (u.model)
+        model_short(u.model, v, sizeof v);
+    else
+        snprintf(v, sizeof v, "\xE2\x80\x94");
+    lt_add("Model", v);
+    if (lrows[row].kind == LR_GROUP)
+    {
+        snprintf(v, sizeof v, "%d", n);
+        lt_add("Sessions", v);
+    }
+}
+#define LT_PAD 12
+#define LT_LINE 20
+#define LT_GAP 16
+#define LT_MAXW 420
+/* sizes of the popup's parts (measure and paint share them) */
+static void lt_metrics(HDC dc, int *labw, int *w, int *h)
+{
+    SIZE sz;
+    wchar_t *t;
+    int valw = 0, tw;
+    *labw = 0;
+    SelectObject(dc, hFontS);
+    for (int i = 0; i < g_ltd.n; i++)
+    {
+        t = w_from(g_ltd.lab[i]);
+        GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz);
+        if (sz.cx > *labw)
+            *labw = sz.cx;
+        free(t);
+        t = w_from(g_ltd.val[i]);
+        GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz);
+        if (sz.cx > valw)
+            valw = sz.cx;
+        free(t);
+    }
+    SelectObject(dc, hFontB);
+    t = w_from(g_ltd.title);
+    GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz);
+    free(t);
+    tw = sz.cx;
+    *w = *labw + LT_GAP + valw;
+    if (tw > *w)
+        *w = tw;
+    *w += 2 * LT_PAD;
+    if (*w > LT_MAXW)
+        *w = LT_MAXW;
+    *h = LT_PAD + 22 + 9 + g_ltd.n * LT_LINE + LT_PAD - 2;
+}
+static LRESULT CALLBACK LTipProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m)
+    {
+    case WM_NCHITTEST:
+        return HTTRANSPARENT;
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT r, t;
+        int labw, tw, th, y;
+        COLORREF bg = cSurf, line = blend(cSurf, cFg, 16);
+        wchar_t *s;
+        HPEN pen;
+        HGDIOBJ op;
+        GetClientRect(h, &r);
+        rrect(dc, &r, 10, bg, line);
+        SetBkMode(dc, TRANSPARENT);
+        lt_metrics(dc, &labw, &tw, &th);
+        SelectObject(dc, hFontB);
+        SetTextColor(dc, cFg);
+        SetRect(&t, LT_PAD, LT_PAD - 2, r.right - LT_PAD, LT_PAD + 20);
+        s = w_from(g_ltd.title);
+        DrawTextW(dc, s, -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        free(s);
+        y = LT_PAD + 26;
+        pen = CreatePen(PS_SOLID, 1, line);
+        op = SelectObject(dc, pen);
+        MoveToEx(dc, LT_PAD, y, NULL);
+        LineTo(dc, r.right - LT_PAD, y);
+        SelectObject(dc, op);
+        DeleteObject(pen);
+        y += 5;
+        SelectObject(dc, hFontS);
+        for (int i = 0; i < g_ltd.n; i++, y += LT_LINE)
+        {
+            SetRect(&t, LT_PAD, y, LT_PAD + labw, y + LT_LINE);
+            SetTextColor(dc, cDim);
+            s = w_from(g_ltd.lab[i]);
+            DrawTextW(dc, s, -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            free(s);
+            SetRect(&t, LT_PAD + labw + LT_GAP, y, r.right - LT_PAD, y + LT_LINE);
+            SetTextColor(dc, cFg);
+            s = w_from(g_ltd.val[i]);
+            DrawTextW(dc, s, -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            free(s);
+        }
+        EndPaint(h, &ps);
+        return 0;
+    }
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static void lt_show(int row)
+{
+    RECT ir, lr;
+    POINT p;
+    HDC dc;
+    HRGN rg;
+    MONITORINFO mi = {sizeof mi};
+    int labw, w, hh, x, y;
+    if (row < 0 || row >= nmap || SendMessageW(hList, LB_GETITEMRECT, (WPARAM)row, (LPARAM)&ir) == LB_ERR)
+        return;
+    if (!g_ltip)
+    {
+        static int reg;
+        if (!reg)
+        {
+            WNDCLASSW wc = {0};
+            wc.lpfnWndProc = LTipProc;
+            wc.hInstance = GetModuleHandleW(NULL);
+            wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+            wc.lpszClassName = L"LCTip";
+            RegisterClassW(&wc);
+            reg = 1;
+        }
+        g_ltip = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"LCTip", L"", WS_POPUP, 0, 0, 10, 10, hMain, NULL, GetModuleHandleW(NULL), NULL);
+        if (!g_ltip)
+            return;
+    }
+    lt_build(row);
+    dc = GetDC(g_ltip);
+    lt_metrics(dc, &labw, &w, &hh);
+    ReleaseDC(g_ltip, dc);
+    GetWindowRect(hList, &lr);
+    p.x = ir.left;
+    p.y = ir.top;
+    ClientToScreen(hList, &p);
+    x = lr.right + 8;
+    y = p.y;
+    GetMonitorInfoW(MonitorFromWindow(hMain, MONITOR_DEFAULTTONEAREST), &mi);
+    if (x + w > mi.rcWork.right)
+        x = mi.rcWork.right - w;
+    if (y + hh > mi.rcWork.bottom)
+        y = mi.rcWork.bottom - hh;
+    if (y < mi.rcWork.top)
+        y = mi.rcWork.top;
+    SetWindowPos(g_ltip, HWND_TOP, x, y, w, hh, SWP_NOACTIVATE);
+    rg = CreateRoundRectRgn(0, 0, w + 1, hh + 1, 10, 10);
+    SetWindowRgn(g_ltip, rg, FALSE); /* the window owns the region now */
+    InvalidateRect(g_ltip, NULL, FALSE);
+    ShowWindow(g_ltip, SW_SHOWNOACTIVATE);
+    g_ltip_row = row;
+}
+/* the mouse is over (row, zone): wait for that row's tooltip, or hide the one shown */
+static void lt_hover(int row, int z)
+{
+    int want = row >= 0 && row < nmap && z != LZ_DEL && lrows[row].kind != LR_SESS && !row_is_cur(row) ? row : -1;
+    if (want == g_ltip_row && want >= 0)
+        return;
+    if (g_ltip_row >= 0)
+    {
+        ShowWindow(g_ltip, SW_HIDE);
+        g_ltip_row = -1;
+    }
+    if (want == g_ltip_wait)
+        return;
+    g_ltip_wait = want;
+    if (want >= 0)
+        SetTimer(hList, LT_TIMER, LT_WAIT, NULL);
+    else
+        KillTimer(hList, LT_TIMER);
+}
+/* timer LX_SEC: the current chat's work time counts while its request runs */
+static void lx_sec_tick(void)
+{
+    RECT r;
+    LGeo g;
+    if (IsIconic(hMain) || !IsWindowVisible(hList))
+        return;
+    for (int i = 0; i < nmap; i++)
+        if (row_is_cur(i))
+        {
+            if (row_live(i) && SendMessageW(hList, LB_GETITEMRECT, (WPARAM)i, (LPARAM)&r) != LB_ERR)
+            {
+                list_geo(i, &r, &g);
+                InvalidateRect(hList, &g.stats, FALSE);
+            }
+            break;
+        }
+}
+
 /* ---------- mouse and keys ---------- */
 static LRESULT CALLBACK ListSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR ref)
 {
@@ -506,6 +786,7 @@ static LRESULT CALLBACK ListSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
             g_lhotz = z;
             list_inval(row);
         }
+        lt_hover(row, z);
         if (!g_ltrack)
         {
             TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
@@ -514,10 +795,38 @@ static LRESULT CALLBACK ListSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
         }
         break;
     }
+    case WM_TIMER:
+        if (w == LX_TIMER)
+            lx_tick();
+        else if (w == LX_SEC)
+            lx_sec_tick();
+        else if (w == LT_TIMER)
+        {
+            int r = g_ltip_wait;
+            KillTimer(h, LT_TIMER);
+            g_ltip_wait = -1;
+            if (r >= 0 && r == g_lhot && g_lhotz != LZ_DEL && g_ltrack && GetForegroundWindow() == hMain)
+                lt_show(r);
+        }
+        else
+            break;
+        return 0;
     case WM_MOUSEWHEEL:
+        lt_hide();
         list_wheel(GET_WHEEL_DELTA_WPARAM(w));
         return 0;
+    case WM_RBUTTONDOWN:
+        lt_hide();
+        break;
+    case WM_LBUTTONUP:
+    case WM_CAPTURECHANGED:
+    {
+        LRESULT r = DefSubclassProc(h, m, w, l);
+        lx_follow(); /* a click picked another chat: its row grows now (main_window.h LBN_SELCHANGE) */
+        return r;
+    }
     case WM_VSCROLL:
+        lt_hide();
         if (LOWORD(w) == SB_LINEUP || LOWORD(w) == SB_LINEDOWN)
         { /* scroll bar arrows: animated too (206 ms measured) */
             list_scroll(LOWORD(w) == SB_LINEUP ? -1 : 1);
@@ -530,6 +839,7 @@ static LRESULT CALLBACK ListSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
         }
         break; /* thumb drag: not animated */
     case WM_MOUSELEAVE:
+        lt_hide();
         g_ltrack = 0;
         list_inval(g_lhot);
         g_lhot = -1;
@@ -538,6 +848,7 @@ static LRESULT CALLBACK ListSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
     case WM_LBUTTONDBLCLK:
     {
         int z, row = list_hit((short)LOWORD(l), (short)HIWORD(l), &z), ctrl = (w & MK_CONTROL) != 0, shift = (w & MK_SHIFT) != 0;
+        lt_hide();
         if (row < 0)
             break;
         if (z == LZ_DEL)
@@ -587,6 +898,7 @@ static LRESULT CALLBACK ListSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
     case WM_KEYDOWN:
     {
         int s = (int)SendMessageW(h, LB_GETCURSEL, 0, 0), ctrl = GetKeyState(VK_CONTROL) < 0;
+        lt_hide();
         if (w == VK_DELETE)
         {
             if (marks_count())

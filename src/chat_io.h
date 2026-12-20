@@ -111,6 +111,10 @@ static void conv_json(SB *s, Conv *c)
             sb_puts(s, ",\"model\":");
             sb_json(s, m->model);
         }
+        if (m->tin > 0 || m->tout > 0) /* the WebUI's own field (prompt_n = processed, without the cached part) */
+            sb_printf(s, ",\"timings\":{\"prompt_n\":%d,\"cache_n\":%d,\"predicted_n\":%d}", m->tin - m->tcache, m->tcache, m->tout);
+        if (m->tms > 0)
+            sb_printf(s, ",\"llamacWorkMs\":%lld", m->tms);
         sb_puts(s, ",\"children\":[");
         for (int k = 0; k < m->nk; k++)
         {
@@ -290,6 +294,24 @@ static Conv *conv_from_json(J *o, int newid)
         if ((s = j_str(j_get(e, "llamacDiff"))) != NULL && *s)
             setstr(&nd->diff, s);
         nd->ts = (long long)j_num(j_get(e, "timestamp"), (double)nd->ts);
+        {
+            J *tm = j_get(e, "timings");
+            if (tm && tm->t == J_OBJ)
+            {
+                double pn = j_num(j_get(tm, "prompt_n"), 0), cn = j_num(j_get(tm, "cache_n"), 0), gn = j_num(j_get(tm, "predicted_n"), 0);
+                if (pn >= 0 && cn >= 0 && gn >= 0 && pn + cn < 1e9 && gn < 1e9) /* nonsense stays 0 */
+                {
+                    nd->tin = (int)(pn + cn);
+                    nd->tcache = (int)cn;
+                    nd->tout = (int)gn;
+                }
+            }
+            nd->tms = (long long)j_num(j_get(e, "llamacWorkMs"), 0);
+            if (nd->tms <= 0 && tm && tm->t == J_OBJ) /* a WebUI reply: its prompt and generation times */
+                nd->tms = (long long)(j_num(j_get(tm, "prompt_ms"), 0) + j_num(j_get(tm, "predicted_ms"), 0));
+            if (nd->tms < 0 || nd->tms > 100000000000LL)
+                nd->tms = 0;
+        }
         nd->elided = (int)j_num(j_get(e, "llamacElided"), 0) == 2 ? 2 : j_num(j_get(e, "llamacElided"), 0) != 0;
         nd->loop = j_num(j_get(e, "llamacLoop"), 0) != 0;
         nd->mid = j_num(j_get(e, "llamacMid"), 0) != 0;

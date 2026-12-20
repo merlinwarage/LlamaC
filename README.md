@@ -85,6 +85,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 - **Copilot mode:** a hotkey opens a small chat panel over any program.
 - Dark and light themes, searchable settings, and saved prompts you pick per chat (for example Coding, Code review, Translator).
 - Portable: your chats and settings are stored next to the exe.
+- Usage at a glance: the open chat's row in the chat list shows how long the model has worked on it and the tokens sent and generated (a LlamaC Loop task: all its sessions together); the time counts up while a reply runs. Hover another chat to see when it was created, its last message, its work time, tokens and the first model used. Chats made with earlier versions have no counts.
 - It tells you when a new version is out and can update itself.
 - If `kanban.exe` is in the same folder as `llamac.exe`, a button with the Kanban icon, next to the refresh button at the top, opens the task board.
 

@@ -17,10 +17,18 @@ static int act_w(int id)
     ReleaseDC(hMain, dc);
     return sz.cx + 20;
 }
-/* the input box grows with its text (1 to 6 lines) */
+/* the input box grows with its text (1 to 6 lines); longer text scrolls, with a scroll bar only then (an EDIT with
+   WS_VSCROLL shows the bar even when the text fits; themed with the window in theme.h) */
+static int g_inbar; /* the input box's scroll bar is shown */
 static void input_autosize(void)
 {
     int lines = (int)SendMessageW(hInput, EM_GETLINECOUNT, 0, 0), want;
+    if ((lines > 6) != g_inbar)
+    { /* first: the bar takes width, so the text wraps again (more lines with it, never fewer: no back and forth) */
+        g_inbar = lines > 6;
+        ShowScrollBar(hInput, SB_VERT, g_inbar);
+        lines = (int)SendMessageW(hInput, EM_GETLINECOUNT, 0, 0);
+    }
     if (lines < 1)
         lines = 1;
     if (lines > 6)
@@ -645,6 +653,18 @@ static void msg_error(const char *t)
 static void done_measure(Node *n)
 {
     int sd = !g_stop ? drop_check(genConv) : 0; /* the server left out part of the prompt silently */
+    if (g_last_prompt_n > 0 || g_last_pred_n > 0)
+    { /* what this request used, kept with the reply (the sidebar's stats); before drop_apply changes the count */
+        n->tin += g_last_prompt_n;
+        n->tout += g_last_pred_n;
+        n->tcache += g_last_cache_n > 0 ? g_last_cache_n : 0;
+    }
+    if (g_req_t0)
+    {
+        n->tms += (long long)(GetTickCount64() - g_req_t0);
+        g_req_t0 = 0;
+    }
+    genConv->dirty = 1;
     if (!g_stop)
     {
         ms_note_gen(g_last_prompt_n, sd ? 0 : g_job_chars, n->trunc); /* a cut prompt must not calibrate */
@@ -1215,7 +1235,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         hFontT = CreateFontW(-24, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
         hSearch = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_SEARCH, hi, NULL);
         SendMessageW(hSearch, EM_SETCUEBANNER, TRUE, (LPARAM)L"Search chats  (Ctrl+K)");
-        hList = CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_LIST, hi, NULL);
+        hList = CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWVARIABLE | LBS_HASSTRINGS, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_LIST, hi, NULL);
         hChat = CreateWindowExW(0, L"RICHEDIT50W", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_CHAT, hi, NULL);
         SendMessageW(hChat, EM_EXLIMITTEXT, 0, 0x7FFFFFF0);
         SendMessageW(hChat, EM_SETBKGNDCOLOR, 0, (LPARAM)cBg);
@@ -1223,11 +1243,11 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         SendMessageW(hChat, EM_SETUNDOLIMIT, 0, 0);
         plan_create(h);
         ak_create(h);
-        hInput = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_INPUT, hi, NULL);
+        hInput = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_INPUT, hi, NULL);
         oldInput = (WNDPROC)SetWindowLongPtrW(hInput, GWLP_WNDPROC, (LONG_PTR)InputProc);
+        ShowScrollBar(hInput, SB_VERT, FALSE); /* until the text is longer than the box (input_autosize) */
         hStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_STATUS, hi, NULL); /* actions.h draw_status */
         hModel = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST, 0, 0, 10, 300, h, (HMENU)(INT_PTR)IDC_MODEL, hi, NULL);
-        SendMessageW(hList, LB_SETITEMHEIGHT, 0, 40);
         SetWindowSubclass(hList, ListSub, 3, 0); /* conv_ui.h: task groups, marks, delete button */
         {
             HWND c[] = {hSearch, hList, hInput, hStatus, hModel};
@@ -1385,7 +1405,10 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             return 0;
         }
         if (B(IDC_SEND))
+        {
             layout();
+            input_autosize(); /* another width wraps the text again: the box's height and scroll bar follow */
+        }
         if (!g_insizemove && !busy && w != SIZE_MINIMIZED && g_colw != (g_rd_key >> 3))
             render_all(); /* maximize / restore / snap: no move-size loop, but the column width changed (while a
                              reply streams, the render_all at its end picks the new width up) */
@@ -1436,9 +1459,9 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         ((MINMAXINFO *)l)->ptMinTrackSize.y = 560;
         return 0;
     case WM_MEASUREITEM:
-        if (((MEASUREITEMSTRUCT *)l)->CtlType == ODT_LISTBOX)
-        {
-            ((MEASUREITEMSTRUCT *)l)->itemHeight = 40;
+        if (((MEASUREITEMSTRUCT *)l)->CtlType == ODT_LISTBOX && ((MEASUREITEMSTRUCT *)l)->CtlID == IDC_LIST)
+        { /* every row as it is added (LBS_OWNERDRAWVARIABLE): the current chat's is taller (conv_list.h) */
+            ((MEASUREITEMSTRUCT *)l)->itemHeight = (UINT)row_h((int)((MEASUREITEMSTRUCT *)l)->itemID);
             return TRUE;
         }
         break;
@@ -1522,6 +1545,9 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (s >= 0 && s < nmap && convs[lmap[s]] != cur)
             {
                 cur = convs[lmap[s]];
+                if (GetCapture() != hList) /* a click: after the button is up (ListSub), rows moving under a held
+                                              button would let the list pick the row that moved under it */
+                    lx_follow(); /* its row grows, the one left shrinks (conv_list.h) */
                 render_switch(); /* at once, or behind the loading overlay (render.h) */
                 stats_reset();
             }

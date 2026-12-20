@@ -25,6 +25,25 @@ static LRow *lrows;             /* parallel to lmap / nmap */
 static char g_lexp[4096];       /* "|gid|...|": open task groups (memory only) */
 static int g_lhot = -1, g_lhotz; /* row under the mouse, and its zone (LZ_*) */
 static int g_lanchor = -1;      /* row a Shift+click range starts from */
+static void lt_hide(void);      /* conv_ui.h: the row tooltip */
+
+/* The current chat's row (a task's header when the chat is one of its sessions) is taller and shows a stats line:
+   work time and tokens in / out. It grows and shrinks over LX_MS (at once when Windows animations are off). The
+   list is LBS_OWNERDRAWVARIABLE: WM_MEASUREITEM asks row_h at every rebuild, lx_apply sets the heights while the
+   animation runs. Rows are keyed by chat id or task id, not by number: the list is rebuilt often. */
+#define LROW_H 40     /* a row */
+#define LROW_XH 22    /* what the current chat's row adds: its stats line */
+#define LX_MS 160     /* grow / shrink time */
+#define LX_TIMER 0x4C58 /* hList timers: the animation frames (15 ms) and */
+#define LX_SEC 0x4C59   /* the stats line's clock (1 s) */
+typedef struct
+{
+    char key[48]; /* lx_key; "" = none */
+    int from, to; /* extra height */
+    ULONGLONG t0; /* start (0 = finished: `to`) */
+} LxAnim;
+static LxAnim g_lx[2]; /* [0] the current chat's row (growing or grown), [1] the row it left (shrinking) */
+static int g_lx_timer, g_lx_sec;
 enum
 {
     LZ_BODY,
@@ -141,9 +160,169 @@ static int row_marked(int row)
 static int list_page_rows(void)
 {
     RECT cr;
-    int ih = (int)SendMessageW(hList, LB_GETITEMHEIGHT, 0, 0);
     GetClientRect(hList, &cr);
-    return ih > 0 && cr.bottom / ih > 1 ? cr.bottom / ih : 1;
+    return cr.bottom / LROW_H > 1 ? cr.bottom / LROW_H : 1;
+}
+
+/* ---------- the current chat's taller row ---------- */
+static void lx_key(int row, char *k, size_t n)
+{
+    if (row < 0 || row >= nmap)
+        k[0] = 0;
+    else if (lrows[row].kind == LR_GROUP)
+        snprintf(k, n, "g%s", lrows[row].gid);
+    else
+        snprintf(k, n, "c%s", convs[lmap[row]]->id);
+}
+static int lx_h(const LxAnim *a, ULONGLONG now)
+{
+    double p, e;
+    if (!a->key[0])
+        return 0;
+    if (!a->t0)
+        return a->to;
+    p = (double)(now - a->t0) / LX_MS;
+    if (p >= 1)
+        return a->to;
+    e = 1 - (1 - p) * (1 - p) * (1 - p); /* ease-out */
+    return a->from + (int)((a->to - a->from) * e + (a->to > a->from ? 0.5 : -0.5));
+}
+/* extra height of a row now (0 = a plain row) */
+static int row_xh(int row)
+{
+    char k[48];
+    ULONGLONG now = GetTickCount64();
+    lx_key(row, k, sizeof k);
+    for (int i = 0; k[0] && i < 2; i++)
+        if (!strcmp(k, g_lx[i].key))
+            return lx_h(&g_lx[i], now);
+    return 0;
+}
+static int row_is_cur(int row) /* the current chat's row (grown or growing) */
+{
+    char k[48];
+    lx_key(row, k, sizeof k);
+    return k[0] && !strcmp(k, g_lx[0].key);
+}
+static int row_h(int row) { return LROW_H + row_xh(row); }
+/* the list's rows in place, and the strip under the last one (rows got shorter: nothing else paints it) */
+static void list_inval_all(void)
+{
+    RECT r, cr;
+    GetClientRect(hList, &cr);
+    InvalidateRect(hList, NULL, FALSE);
+    if (nmap && SendMessageW(hList, LB_GETITEMRECT, (WPARAM)(nmap - 1), (LPARAM)&r) != LB_ERR && r.bottom < cr.bottom)
+    {
+        cr.top = r.bottom > 0 ? r.bottom : 0;
+        InvalidateRect(hList, &cr, TRUE);
+    }
+    else if (!nmap)
+        InvalidateRect(hList, NULL, TRUE);
+}
+/* gives every row its height now; 1 = one changed */
+static int lx_apply(void)
+{
+    int ch = 0;
+    for (int i = 0; i < nmap; i++)
+    {
+        int h = row_h(i);
+        if ((int)SendMessageW(hList, LB_GETITEMHEIGHT, (WPARAM)i, 0) != h)
+        {
+            SendMessageW(hList, LB_SETITEMHEIGHT, (WPARAM)i, h);
+            ch = 1;
+        }
+    }
+    if (ch)
+        list_inval_all();
+    return ch;
+}
+/* timer LX_TIMER */
+static void lx_tick(void)
+{
+    ULONGLONG now = GetTickCount64();
+    lx_apply();
+    for (int i = 0; i < 2; i++)
+        if (g_lx[i].t0 && now - g_lx[i].t0 >= LX_MS)
+            g_lx[i].t0 = 0;
+    if (!g_lx[0].t0 && !g_lx[1].t0)
+    {
+        g_lx[1].key[0] = 0; /* shrunk: a plain row again */
+        KillTimer(hList, LX_TIMER);
+        g_lx_timer = 0;
+    }
+}
+static int lx_motion(void)
+{
+    BOOL on = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0);
+    return on != FALSE;
+}
+/* the current chat's row is now `key` ("" = not listed, e.g. a search left it out) */
+static void lx_set(const char *key)
+{
+    ULONGLONG now = GetTickCount64();
+    int h0, hk;
+    if (!strcmp(key, g_lx[0].key))
+        return;
+    h0 = lx_h(&g_lx[0], now);
+    hk = !strcmp(key, g_lx[1].key) ? lx_h(&g_lx[1], now) : 0; /* back to the row that is still shrinking */
+    g_lx[1] = g_lx[0];
+    g_lx[1].from = h0;
+    g_lx[1].to = 0;
+    g_lx[1].t0 = now;
+    snprintf(g_lx[0].key, sizeof g_lx[0].key, "%s", key);
+    g_lx[0].from = hk;
+    g_lx[0].to = LROW_XH;
+    g_lx[0].t0 = now;
+    if (!lx_motion())
+    {
+        g_lx[0].t0 = 0;
+        g_lx[1].key[0] = 0;
+    }
+    lx_apply();
+    if ((g_lx[0].t0 || g_lx[1].t0) && !g_lx_timer)
+        g_lx_timer = (int)SetTimer(hList, LX_TIMER, 15, NULL);
+    if (!g_lx_sec)
+        g_lx_sec = (int)SetTimer(hList, LX_SEC, 1000, NULL);
+}
+/* the current chat's row grows: its task's header when it is a session of one. After every rebuild and when a click
+   picks another chat (main_window.h LBN_SELCHANGE: no rebuild) */
+static void lx_follow(void)
+{
+    char k[48] = "";
+    for (int i = 0; cur && i < nmap && !k[0]; i++)
+        if ((lrows[i].kind == LR_GROUP && conv_in_loop(cur) && !strcmp(lrows[i].gid, conv_gid(cur))) ||
+            (lrows[i].kind == LR_CHAT && convs[lmap[i]] == cur))
+            lx_key(i, k, sizeof k);
+    lx_set(k);
+}
+/* what a row's chats used; the running request counts while it runs */
+static void row_use(int row, ConvUse *u, int *nchats)
+{
+    Conv **v;
+    int n = row_convs(row, &v);
+    memset(u, 0, sizeof *u);
+    for (int i = 0; i < n; i++)
+    {
+        conv_use_add(v[i], u);
+        if (v[i] == genConv && g_gen_live && g_req_t0)
+            u->ms += (long long)(GetTickCount64() - g_req_t0);
+    }
+    if (nchats)
+        *nchats = n;
+    free(v);
+}
+static int row_live(int row) /* the row's work time is counting */
+{
+    Conv **v;
+    int n, live = 0;
+    if (!g_gen_live || !g_req_t0 || !genConv)
+        return 0;
+    n = row_convs(row, &v);
+    for (int i = 0; i < n && !live; i++)
+        live = v[i] == genConv;
+    free(v);
+    return live;
 }
 /* Rebuilds the rows. The list stays where the user scrolled while the current chat is the same (it is rebuilt after
    every reply and tool round: it used to jump back to the current chat each time, so the list could not be browsed
@@ -172,6 +351,7 @@ static void refresh_list(void)
     if (qh != g_list_qh)
         same = 0; /* another search: from the first hit */
     g_list_qh = qh;
+    lt_hide(); /* its row number may mean another chat now */
     SendMessageW(hList, WM_SETREDRAW, FALSE, 0);
     SendMessageW(hList, LB_RESETCONTENT, 0, 0);
     free(lmap);
@@ -189,11 +369,11 @@ static void refresh_list(void)
 #define LADD(kind_, ci_)                                                     \
     do                                                                       \
     {                                                                        \
-        SendMessageW(hList, LB_ADDSTRING, 0, (LPARAM)L"");                   \
         lmap[nmap] = (ci_);                                                  \
         lrows[nmap].kind = (kind_);                                          \
         lrows[nmap].c = convs[ci_];                                          \
-        nmap++;                                                              \
+        nmap++; /* first: WM_MEASUREITEM asks row_h(nmap - 1) */             \
+        SendMessageW(hList, LB_ADDSTRING, 0, (LPARAM)L"");                   \
     } while (0)
     for (int i = 0; i < nconv; i++)
     {
@@ -282,8 +462,9 @@ static void refresh_list(void)
         g_lhot = -1;
     if (g_lanchor >= nmap)
         g_lanchor = -1;
+    lx_follow();
     SendMessageW(hList, WM_SETREDRAW, TRUE, 0);
-    InvalidateRect(hList, NULL, FALSE);
+    list_inval_all();
 }
 static void select_conv(Conv *c)
 {
@@ -314,30 +495,35 @@ static void new_chat(void)
 /* ---------- row geometry (drawing and hit tests share it) ---------- */
 typedef struct
 {
-    RECT pill, box, chev, del, text;
-    int boxon, chevon;
+    RECT pill, box, chev, del, text, stats; /* stats: the current chat's second line (xh > 0) */
+    int boxon, chevon, xh;
 } LGeo;
 static void list_geo(int row, const RECT *r, LGeo *g)
 {
-    int x;
+    int x, bandb, cy;
     memset(g, 0, sizeof *g);
+    g->xh = r->bottom - r->top - LROW_H;
+    if (g->xh < 0)
+        g->xh = 0;
+    bandb = r->top + LROW_H - 2 - g->xh * 6 / LROW_XH; /* the name's band moves up a little as the row grows */
+    cy = (r->top + 2 + bandb) / 2;
     SetRect(&g->pill, r->left + 6, r->top + 2, r->right - 6, r->bottom - 2);
     x = g->pill.left + 14 + (row >= 0 && row < nmap && lrows[row].kind == LR_SESS ? 16 : 0);
     g->boxon = marks_count() > 0;
     if (g->boxon)
     {
-        int cy = (r->top + r->bottom) / 2;
         SetRect(&g->box, x, cy - 7, x + 14, cy + 7);
         x += 22;
     }
     if (row >= 0 && row < nmap && lrows[row].kind == LR_GROUP)
     {
         g->chevon = 1;
-        SetRect(&g->chev, x - 4, g->pill.top, x + 16, g->pill.bottom);
+        SetRect(&g->chev, x - 4, g->pill.top, x + 16, bandb);
         x += 18;
     }
-    SetRect(&g->del, g->pill.right - 30, g->pill.top + 6, g->pill.right - 6, g->pill.bottom - 6);
-    SetRect(&g->text, x, g->pill.top, g->pill.right - 10, g->pill.bottom);
+    SetRect(&g->del, g->pill.right - 30, cy - 12, g->pill.right - 6, cy + 12);
+    SetRect(&g->text, x, g->pill.top, g->pill.right - 10, bandb);
+    SetRect(&g->stats, x, bandb - 4, g->pill.right - 10, bandb + 16);
 }
 /* the row and zone at a point of the list's client area (-1: none) */
 static int list_hit(int x, int y, int *zone)
@@ -360,6 +546,39 @@ static int list_hit(int x, int y, int *zone)
     return row;
 }
 static COLORREF act_pulse(COLORREF bg);  /* actions.h: the working chat's pulsing bar */
+/* a row's background (mk: row_marked); the current chat's task header gets a light one while not selected */
+static COLORREF row_bg(int row, int sel, int mk)
+{
+    return mk == 1 ? blend(cPanel, cAccent, 22) : sel ? cSurf : row == g_lhot ? blend(cPanel, cSurf, 55) : row_is_cur(row) ? blend(cPanel, cSurf, 40) : cPanel;
+}
+/* the current chat's stats line: work time, tokens in / out (a task: all its sessions) */
+static void draw_row_stats(HDC dc, int row, const LGeo *g, COLORREF bg)
+{
+    ConvUse u;
+    char a[32], b[32], c[32], t[128];
+    wchar_t *w;
+    int sv;
+    if (g->xh < 4)
+        return;
+    row_use(row, &u, NULL);
+    if (!u.ms && !u.tin && !u.tout)
+        snprintf(t, sizeof t, "No usage recorded yet");
+    else
+    {
+        fmt_dur(u.ms, a, sizeof a);
+        fmt_tok(u.tin, b, sizeof b);
+        fmt_tok(u.tout, c, sizeof c);
+        snprintf(t, sizeof t, "%s   \xC2\xB7   \xE2\x86\x91 %s in   \xE2\x86\x93 %s out", a, b, c);
+    }
+    w = w_from(t);
+    sv = SaveDC(dc);
+    IntersectClipRect(dc, g->pill.left, g->pill.top, g->pill.right, g->pill.bottom - 1); /* revealed as it grows */
+    SelectObject(dc, hFontS);
+    SetTextColor(dc, blend(bg, cDim, g->xh >= LROW_XH ? 100 : g->xh * 100 / LROW_XH)); /* and faded in */
+    DrawTextW(dc, w, -1, (RECT *)&g->stats, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    RestoreDC(dc, sv);
+    free(w);
+}
 static int conv_working(const Conv *c);  /* actions.h */
 static void draw_list_item(DRAWITEMSTRUCT *d)
 {
@@ -369,6 +588,7 @@ static void draw_list_item(DRAWITEMSTRUCT *d)
     Conv *c;
     LRow *lr;
     int sel, hot, mk, cur_in = 0;
+    COLORREF bg;
     wchar_t *w;
     char name[600], right[80] = "";
     FillRect(dc, &r, hbrPanel);
@@ -382,16 +602,14 @@ static void draw_list_item(DRAWITEMSTRUCT *d)
     mk = row_marked((int)d->itemID);
     if (lr->kind == LR_GROUP && cur && conv_in_loop(cur) && !strcmp(conv_gid(cur), lr->gid))
         cur_in = cur->loop_part ? cur->loop_part : 1;
+    bg = row_bg((int)d->itemID, sel, mk);
     if (mk == 1)
-        rrect(dc, &g.pill, 12, blend(cPanel, cAccent, 22), blend(cPanel, cAccent, 45));
-    else if (sel)
-        rrect(dc, &g.pill, 12, cSurf, cSurf);
-    else if (hot)
-        rrect(dc, &g.pill, 12, blend(cPanel, cSurf, 55), blend(cPanel, cSurf, 55));
+        rrect(dc, &g.pill, 12, bg, blend(cPanel, cAccent, 45));
+    else if (bg != cPanel)
+        rrect(dc, &g.pill, 12, bg, bg);
     if (sel || conv_working(c))
     { /* the accent bar; it pulses on the chat that is working (actions.h list_pulse_paint animates it) */
         RECT bar = {g.pill.left + 2, g.pill.top + 9, g.pill.left + 5, g.pill.bottom - 9};
-        COLORREF bg = mk == 1 ? blend(cPanel, cAccent, 22) : sel ? cSurf : hot ? blend(cPanel, cSurf, 55) : cPanel;
         HBRUSH ab = CreateSolidBrush(conv_working(c) ? act_pulse(bg) : cAccent);
         FillRect(dc, &bar, ab);
         DeleteObject(ab);
@@ -457,9 +675,11 @@ static void draw_list_item(DRAWITEMSTRUCT *d)
         SelectObject(dc, hFont);
     }
     w = w_from(name);
-    SetTextColor(dc, sel || mk == 1 ? cFg : cDim);
+    SetTextColor(dc, sel || mk == 1 || g.xh ? cFg : cDim);
     DrawTextW(dc, w, -1, &g.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     free(w);
+    if (g.xh)
+        draw_row_stats(dc, (int)d->itemID, &g, bg);
 }
 
 #endif /* LLAMAC_CONV_LIST_H */

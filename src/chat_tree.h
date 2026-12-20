@@ -67,6 +67,11 @@ typedef struct
     char *orig;         /* compression summary node: the original prompt in full, as the user gave it (typed text and long
                            pastes, node_prompt), for the chat-list "Copy original prompt" only. Saved as
                            "llamacOrigPrompt", never sent; NULL = same as `reasoning` */
+    int tin, tout, tcache; /* assistant: prompt tokens (cached part included), generated tokens and the cached part, as
+                              the server reported them for the request(s) that wrote this reply. Saved as "timings" in
+                              the WebUI's form: prompt_n = new (tin - tcache), cache_n, predicted_n */
+    long long tms;         /* assistant: how long its request ran, ms (saved "llamacWorkMs"; a WebUI chat without it:
+                              prompt_ms + predicted_ms). The sidebar's work time and token counts add these up */
     int diff_open;      /* diff card of a long diff opened by a click (memory only) */
     int fitm;           /* tool result: what request fitting did to it last time (request.h fit_plan): 0 sent, 1 stub,
                            2 clipped to fitcap. Memory only; reused so the cached prefix stays the same */
@@ -103,6 +108,68 @@ typedef struct
    again. The sidebar asks for it per row on every paint and every 90 ms while working; walking the chain with a
    linear id search each time was O(chain x chats) per call. */
 static unsigned g_gid_gen = 1;
+
+/* What a chat (or a LlamaC Loop task: every session added) used: the sidebar's stats line and tooltip. */
+typedef struct
+{
+    long long tin, tout, tcache, ms; /* tokens in (prompt, cached included), out, cached part; work time ms */
+    long long created, last;         /* first and last message time, ms since 1970 (0 = none) */
+    long long mts;                   /* time of the reply `model` comes from */
+    const char *model;               /* the first model that replied (points into the chat: use before it changes) */
+} ConvUse;
+static void conv_use_add(const Conv *c, ConvUse *u)
+{
+    for (int i = 0; c && i < c->cnt; i++)
+    {
+        const Node *n = &c->n[i];
+        if (n->ts > 0 && (!u->created || n->ts < u->created))
+            u->created = n->ts; /* the root counts: it is made with the chat */
+        if (n->role != ROLE_ROOT && n->ts > u->last)
+            u->last = n->ts;
+        if (n->role != ROLE_ASSIST)
+            continue;
+        u->tin += n->tin;
+        u->tout += n->tout;
+        u->tcache += n->tcache;
+        u->ms += n->tms;
+        if (n->model && *n->model && (!u->model || n->ts < u->mts))
+        {
+            u->model = n->model;
+            u->mts = n->ts;
+        }
+    }
+}
+/* "45s", "12m 40s", "1h 05m", "2d 3h" */
+static void fmt_dur(long long ms, char *b, size_t n)
+{
+    long long s = ms < 0 ? 0 : ms / 1000;
+    if (s < 60)
+        snprintf(b, n, "%llds", s);
+    else if (s < 3600)
+        snprintf(b, n, "%lldm %02llds", s / 60, s % 60);
+    else if (s < 86400)
+        snprintf(b, n, "%lldh %02lldm", s / 3600, s / 60 % 60);
+    else
+        snprintf(b, n, "%lldd %lldh", s / 86400, s / 3600 % 24);
+}
+/* "950", "9.4k", "182k", "1.2M", "34M" */
+static void fmt_tok(long long t, char *b, size_t n)
+{
+    double v;
+    if (t < 1000)
+    {
+        snprintf(b, n, "%lld", t < 0 ? 0 : t);
+        return;
+    }
+    if (t < 999500)
+    {
+        v = t / 1000.0;
+        snprintf(b, n, v < 9.95 ? "%.1fk" : "%.0fk", v);
+        return;
+    }
+    v = t / 1000000.0;
+    snprintf(b, n, v < 9.95 ? "%.1fM" : "%.0fM", v);
+}
 static void gid_touch(void) { g_gid_gen++; }
 
 static Conv *g_rd_conv;  /* render.h: conversation currently shown in the chat view */

@@ -45,11 +45,7 @@ static COLORREF act_pulse(COLORREF bg)
     return blend(bg, G.dark ? RGB(74, 222, 128) : RGB(22, 163, 74), (int)(25 + tri * 75 / 700));
 }
 /* sidebar: background of row i as draw_list_item paints it, and its accent bar */
-static COLORREF list_row_bg(int i, int sel)
-{
-    int mk = row_marked(i);
-    return mk == 1 ? blend(cPanel, cAccent, 22) : sel ? cSurf : i == g_lhot ? blend(cPanel, cSurf, 55) : cPanel;
-}
+static COLORREF list_row_bg(int i, int sel) { return row_bg(i, sel, row_marked(i)); }
 static void list_bar_rect(const LGeo *g, RECT *bar) { SetRect(bar, g->pill.left + 2, g->pill.top + 9, g->pill.left + 5, g->pill.bottom - 9); }
 static int conv_working(const Conv *c) { return busy && c && c == genConv; }
 /* repaints only the bars of the working chat's rows (direct paint: no flicker of the whole row) */
@@ -798,6 +794,7 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     genNode = a;
     genPhase = 0;
     g_gen_live = 1;
+    g_req_t0 = GetTickCount64();
     g_think_t0 = 0;
     g_stop = 0;
     gl[1] = 0;
