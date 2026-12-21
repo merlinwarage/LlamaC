@@ -23,6 +23,9 @@ typedef struct
 #define CRETRY 6
 static Conv *g_clast_conv;
 static int g_clast_n, g_clast_fail;
+/* why compact_start did not start a summary ("" = it did, or it was not asked): shown, never skipped silently
+   (compact_maybe, main_window.h done_status, the context view's Compress now) */
+static char g_cskip[240];
 /* g_compact_early (the running summary was started early) and g_ccancel are declared in actions.h */
 static volatile HINTERNET g_creq; /* the summary request, closed to cancel it */
 static void compact_clip(SB *o, const char *s, size_t cap)
@@ -414,8 +417,17 @@ static void compact_start(Conv *c, int early, int est)
     if (g_compacting || !G.autocompact || ctx_lim() <= 0) /* the setting counts when /props failed */
         return;
     n = conv_path(c, &p);
-    if (n < 8 || (g_clast_fail && c == g_clast_conv && n < g_clast_n + CRETRY))
+    if (n < 8)
     {
+        snprintf(g_cskip, sizeof g_cskip, "Compression skipped: the chat has %d messages, too few to summarize (8 needed). "
+                                          "What is sent is shortened to fit instead.", n);
+        free(p);
+        return;
+    }
+    if (g_clast_fail && c == g_clast_conv && n < g_clast_n + CRETRY)
+    {
+        snprintf(g_cskip, sizeof g_cskip, "Compression skipped: the last attempt in this chat failed; the next one comes "
+                                          "after %d more message(s). What is sent is shortened to fit meanwhile.", g_clast_n + CRETRY - n);
         free(p);
         return;
     }
@@ -430,6 +442,8 @@ static void compact_start(Conv *c, int early, int est)
             ;
     if (k >= n || k < 4)
     {
+        snprintf(g_cskip, sizeof g_cskip, "Compression skipped: no place to cut the chat (too few messages before the "
+                                          "recent part). What is sent is shortened to fit instead.");
         free(p);
         return;
     }
@@ -521,12 +535,15 @@ static int compact_maybe(Conv *c, int est, int threshold, int early)
 {
     size_t saved;
     int tok;
+    g_cskip[0] = 0;
     if (g_compacting || !G.autocompact)
         return 0;
     saved = ctx_elide_x(c, 0);
     tok = (int)(saved / g_cpt);
     if (est - tok > threshold)
         compact_start(c, early, est);
+    if (early)
+        g_cskip[0] = 0; /* preparing while idle: nothing is needed yet, so nothing to report */
     if (saved)
     {
         compact_elide(c);
@@ -534,12 +551,15 @@ static int compact_maybe(Conv *c, int est, int threshold, int early)
             g_last_prompt_n -= tok; /* keep est_tokens() in line with what the next request will send */
         if (!g_compacting)
         {
-            char st[200];
-            snprintf(st, sizeof st, "Context: old or repeated tool results and old knowledge passages shortened (about %d tokens saved).", tok);
+            char st[480];
+            snprintf(st, sizeof st, "Context: old or repeated tool results and old knowledge passages shortened (about %d tokens saved).%s%s",
+                     tok, g_cskip[0] ? " " : "", g_cskip);
             set_status(st);
         }
         save_all();
     }
+    else if (g_cskip[0])
+        set_status(g_cskip);
     return g_compacting;
 }
 

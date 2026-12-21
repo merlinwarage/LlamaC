@@ -651,10 +651,16 @@ static void msg_error(const char *t)
 
 /* ----- MSG_DONE, the reply is finished: the steps below run in this order (msg_done) ----- */
 
+/* done_measure: the reply ran out of context (finish_reason "length" without reaching Max tokens; request.h
+   reply_ctx_full). done_status says so instead of "cut at Max tokens". */
+static int g_done_full, g_done_used; /* g_done_used: prompt + reply tokens of that request */
 /* measurements of the finished request: silent-drop check, calibration, reply reserve, eval and cache counters */
 static void done_measure(Node *n)
 {
     int sd = !g_stop ? drop_check(genConv) : 0; /* the server left out part of the prompt silently */
+    g_done_full = !g_stop && !sd && n->trunc &&
+                  reply_ctx_full(g_last_prompt_n, g_last_pred_n, ctx_lim(), G.maxtok[0] ? (int)atof(G.maxtok) : 0);
+    g_done_used = g_last_prompt_n + g_last_pred_n;
     if (g_last_prompt_n > 0 || g_last_pred_n > 0)
     { /* what this request used, kept with the reply (the sidebar's stats); before drop_apply changes the count */
         n->tin += g_last_prompt_n;
@@ -670,8 +676,10 @@ static void done_measure(Node *n)
     genConv->dirty = 1;
     if (!g_stop)
     {
-        ms_note_gen(g_last_prompt_n, sd ? 0 : g_job_chars, n->trunc); /* a cut prompt must not calibrate */
-        pred_note(G.model, g_last_pred_n); /* reply reserve (request.h pred_reserve) */
+        ms_note_gen(g_last_prompt_n, sd ? 0 : g_job_chars, g_done_full ? 2 : n->trunc != 0); /* a cut prompt must not calibrate */
+        /* reply reserve (request.h pred_reserve); a reply that ran out of context needed more than it got. Before
+           done_compact_check: its threshold (ctx_trigger) leaves that room */
+        pred_note(G.model, g_done_full ? pred_ctx_full(g_last_pred_n) : g_last_pred_n);
     }
     ev_note_gen(g_last_prompt_n, g_last_cache_n, g_last_pred_n);
     if (g_last_prompt_n > 0 && g_last_cache_n >= 0)
@@ -760,15 +768,52 @@ static void done_run_tools(void)
     free(g_crit_calls);
     g_crit_calls = NULL;
 }
-/* what the status line says about the finished reply: cut tool call, cut reply, silently dropped messages */
-static void done_status(int cont)
+/* the reply n ran out of context (g_done_full): why, what LlamaC does about it (compression started, or why not;
+   the room it now keeps for this model's replies) and what to do: Regenerate (Continue would run out at once) */
+static void done_status_full(const Node *n)
+{
+    char st[900];
+    int lim = ctx_lim(), room = reply_reserve(&G, lim), pct = G.compact_pct, k;
+    const char *what = *crit_answer(n->content) ? "writing its answer" : "thinking";
+    k = snprintf(st, sizeof st, "The reply ran out of context (%d tokens used) while the model was %s, not at Max tokens. ",
+                 g_done_used, what);
+    if (k < 0 || k >= (int)sizeof st)
+        k = 0;
+    if (g_compacting)
+        k += snprintf(st + k, sizeof st - k, "Compressing older messages; then Regenerate. ");
+    else if (!G.autocompact)
+        k += snprintf(st + k, sizeof st - k, "Automatic compression is off (Settings); Regenerate shortens what is sent. ");
+    else if (g_cskip[0])
+        k += snprintf(st + k, sizeof st - k, "%s Regenerate. ", g_cskip);
+    else
+        k += snprintf(st + k, sizeof st - k, "Regenerate. ");
+    if (k > 0 && k < (int)sizeof st)
+        k += snprintf(st + k, sizeof st - k, "Now %d tokens stay free for this model's replies.", room);
+    if (k > 0 && k < (int)sizeof st && pct > 0 && lim - lim * pct / 100 < room)
+        k += snprintf(st + k, sizeof st - k, " Compress at %d%% (Settings) leaves only %d: set it lower, or 0 = auto.",
+                      pct, lim - lim * pct / 100);
+    else if (k > 0 && k < (int)sizeof st && !strcmp(what, "thinking"))
+        snprintf(st + k, sizeof st - k, " A lower thinking effort also helps.");
+    set_status(st);
+}
+/* what the status line says about the finished reply: cut tool call, cut reply, thinking without an answer, silently
+   dropped messages */
+static void done_status(int cont, int think_only)
 {
     LONG dropped = InterlockedExchange(&g_w_dropped, 0);
-    if (!cont && dropped && !g_stop)
+    if (g_done_full)
+    { /* also when a tool call was cut by it: Max tokens is not the cause. Busy = LlamaC Loop went on: its status */
+        if (!cont && !busy && genConv && genNode < genConv->cnt)
+            done_status_full(&genConv->n[genNode]);
+    }
+    else if (!cont && dropped && !g_stop)
         set_status("A tool call was cut at Max tokens and was not run. Raise Max tokens in Settings, or ask for "
                    "smaller steps (e.g. write a long file in parts).");
     else if (!cont && genConv && genNode < genConv->cnt && genConv->n[genNode].trunc && !g_stop)
         set_status("The reply was cut at Max tokens. Edit reply -> Continue from here lets the model go on.");
+    else if (think_only && !busy)
+        set_status("The model ended its turn inside its thinking (no answer, no tool call). Regenerate, or send "
+                   "\"continue\".");
     if (g_sd_note[0])
     { /* drop_apply: the server left out older messages without an error */
         set_status(g_sd_note);
@@ -875,7 +920,8 @@ static void crit_revised(Node *n)
 }
 static void msg_done(HWND h)
 {
-    int cont = 0, rlim = 0, looped, handoff;
+    int cont = 0, rlim = 0, looped, handoff, think_only = 0;
+    g_done_full = 0; /* done_measure sets it for this reply */
     g_gen_live = 0; /* the next render_all() shows the reply as finished (no live thinking block) */
     if (g_timer_on)
     {
@@ -887,6 +933,9 @@ static void msg_done(HWND h)
         Node *n = &genConv->n[genNode];
         done_measure(n);
         cont = done_tool_calls(n, &rlim);
+        /* thought, then ended the turn: no answer, no tool call (also none in the text). Not after an error (msg_error;
+           loop_after_reply clears g_loop_err, so read it here), Stop, a cut reply or dropped calls */
+        think_only = !cont && !rlim && !g_stop && !g_loop_err && !n->trunc && reply_think_only(n->content, n->reasoning);
         if (!cont)
             crit_revised(n);
         /* a self-check follows: no early summary now (it would share the slot with the critic and be cancelled at once
@@ -918,7 +967,7 @@ static void msg_done(HWND h)
         set_status(g_crit_note);
         g_crit_note[0] = 0;
     }
-    done_status(cont);
+    done_status(cont, think_only);
     done_overflow_retry();
     if (!busy)
     {
@@ -1948,6 +1997,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show)
     upd_startup_args(); /* after an update: wait for the old process, remove llamac.exe.old */
     cfg_defaults(&G);
     init_data_dir();
+    g_pred_load = ms_pred_load; /* the reply reserve's recent reply lengths are saved per model (request.h) */
+    g_pred_save = ms_pred_save;
     load_all();
     prompts_init(); /* saved prompts; the global values of what a prompt can set */
     set_theme();

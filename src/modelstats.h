@@ -12,6 +12,8 @@ typedef struct
     long ncal, calls, badargs, edits, editmiss, editfuzzy, gens, lenstops;
     long unknown, outset, argfix, repeats, textcalls; /* see ms_note */
     int ctxlim; /* context size an OpenAI-compatible API's "too long" error taught (0 = none; ms_ctx_learn) */
+    long ctxfull; /* replies that ran out of context (request.h reply_ctx_full; not counted in lenstops) */
+    int pred[PRED_N], npred; /* recent reply lengths, oldest first (request.h pred_note: the reply reserve) */
 } MStat;
 /* ms_note: unknown tool name, a tool outside the chat's tool set, arguments repaired before parsing (tools_core.h
    tc_args_fix), the same call with the same result for the 3rd time in a task (request.h tool_repeat_count), tool
@@ -77,6 +79,13 @@ static MStat *ms_find_locked(const char *model, int create)
                 s->repeats = (long)j_num(j_get(e, "repeats"), 0);
                 s->textcalls = (long)j_num(j_get(e, "textcalls"), 0);
                 s->ctxlim = (int)j_num(j_get(e, "ctxlim"), 0);
+                s->ctxfull = (long)j_num(j_get(e, "ctxfull"), 0);
+                for (J *v = j_get(e, "pred") ? j_get(e, "pred")->child : NULL; v && s->npred < PRED_N; v = v->next)
+                {
+                    double x = j_num(v, 0);
+                    if (x >= 1 && x < 1e8)
+                        s->pred[s->npred++] = (int)x;
+                }
             }
             j_free(r);
             free(b);
@@ -120,6 +129,15 @@ static void ms_save(void)
                   s->repeats, s->textcalls);
         if (s->ctxlim > 0)
             sb_printf(&o, ",\"ctxlim\":%d", s->ctxlim);
+        if (s->ctxfull > 0)
+            sb_printf(&o, ",\"ctxfull\":%ld", s->ctxfull);
+        if (s->npred > 0)
+        {
+            sb_puts(&o, ",\"pred\":[");
+            for (int k = 0; k < s->npred; k++)
+                sb_printf(&o, k ? ",%d" : "%d", s->pred[k]);
+            sb_putc(&o, ']');
+        }
         sb_puts(&o, "}");
     }
     sb_puts(&o, "\n]}\n");
@@ -159,7 +177,8 @@ static int ms_known(void)
     ms_unlock();
     return k;
 }
-/* a generation finished: calibrate from the prompt size the server measured for the request we built */
+/* a generation finished: calibrate from the prompt size the server measured for the request we built. lenstop:
+   1 = cut at Max tokens, 2 = ran out of context */
 static void ms_note_gen(int prompt_n, size_t chars, int lenstop)
 {
     if (!G.model[0])
@@ -168,7 +187,8 @@ static void ms_note_gen(int prompt_n, size_t chars, int lenstop)
     {
         MStat *s = ms_find_locked(G.model, 1);
         s->gens++;
-        s->lenstops += lenstop != 0;
+        s->lenstops += lenstop == 1;
+        s->ctxfull += lenstop == 2;
         if (prompt_n >= 400 && chars > 0)
         {
             double r = (double)chars / prompt_n;
@@ -222,6 +242,31 @@ static void ms_ctx_learn(int lim, int exact)
     }
     ms_unlock();
 }
+/* request.h g_pred_load / g_pred_save (any thread): the reply reserve's recent reply lengths per model */
+static int ms_pred_load(const char *model, int *v, int n)
+{
+    int k = 0;
+    ms_lock();
+    {
+        MStat *s = ms_find_locked(model, 0);
+        if (s)
+            for (; k < s->npred && k < n; k++)
+                v[k] = s->pred[k];
+    }
+    ms_unlock();
+    return k;
+}
+static void ms_pred_save(const char *model, const int *v, int n)
+{
+    ms_lock();
+    {
+        MStat *s = ms_find_locked(model, 1);
+        s->npred = n < PRED_N ? n : PRED_N;
+        memcpy(s->pred, v, (size_t)s->npred * sizeof *v);
+        g_ms_dirty = 1;
+    }
+    ms_unlock();
+}
 /* from the tool runner thread */
 static void ms_note_tool(const char *rname, const char *res, int badargs)
 {
@@ -267,7 +312,15 @@ static void ms_report(SB *o)
             sb_puts(o, "No statistics for this model yet.\n");
         else
         {
-            sb_printf(o, "Replies: %ld (cut at max tokens: %ld)\n", s->gens, s->lenstops);
+            sb_printf(o, "Replies: %ld (cut at max tokens: %ld, ran out of context: %ld)\n", s->gens, s->lenstops, s->ctxfull);
+            if (s->npred > 0)
+            {
+                int m = 0;
+                for (int k = 0; k < s->npred; k++)
+                    m = s->pred[k] > m ? s->pred[k] : m;
+                sb_printf(o, "Longest of the last %d replies: %d tokens (a reply that ran out of context counts half again; "
+                             "auto compression keeps room for this)\n", s->npred, m);
+            }
             sb_printf(o, "Tool calls: %ld (invalid JSON arguments: %ld, repaired: %ld)\n", s->calls, s->badargs, s->argfix);
             sb_printf(o, "Unknown tool names: %ld, tools outside the tool set: %ld, calls taken from the reply text: %ld\n", s->unknown, s->outset, s->textcalls);
             sb_printf(o, "Same call with the same result 3+ times in a task: %ld\n", s->repeats);

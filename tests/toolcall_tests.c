@@ -539,6 +539,14 @@ static void t_crit(void)
     CHECK(!strcmp(crit_answer("<think>plan</think>\n\n The answer"), "The answer"));
     CHECK(!strcmp(crit_answer("<think>still thinking"), ""));
     CHECK(!strcmp(crit_answer("\n plain"), "plain"));
+    CHECK(reply_think_only("", "We need to output the tool call."));
+    CHECK(reply_think_only(" \n", "thinking"));
+    CHECK(reply_think_only("<think>still thinking", ""));
+    CHECK(reply_think_only("<think>done</think>\n", NULL));
+    CHECK(!reply_think_only("The answer", "thinking"));
+    CHECK(!reply_think_only("<think>x</think>The answer", ""));
+    CHECK(!reply_think_only("", "")); /* nothing at all: an empty reply, not this case */
+    CHECK(!reply_think_only(NULL, NULL));
     CHECK(crit_nochange("Checked: no changes."));
     CHECK(crit_nochange("**checked: No changes**"));
     CHECK(crit_nochange("<think>x</think>Checked: no changes."));

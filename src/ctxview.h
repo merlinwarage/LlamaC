@@ -269,10 +269,11 @@ static LRESULT CALLBACK CtxProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 int on = G.autocompact;
                 G.autocompact = 1; /* an explicit request works even with auto-compression off */
                 g_clast_fail = 0;
+                g_cskip[0] = 0;
                 compact_start(cur, 0, est_tokens(cur));
                 G.autocompact = on;
                 if (!g_compacting)
-                    set_status("Nothing to compress yet (the chat needs at least 8 messages)");
+                    set_status(g_cskip[0] ? g_cskip : "Nothing to compress yet");
                 DestroyWindow(h);
             }
         }

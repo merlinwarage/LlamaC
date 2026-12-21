@@ -626,10 +626,15 @@ static size_t node_chars(Node *m)
 }
 /* The longest recent replies of the current model (generated tokens incl. reasoning, the last PRED_N): the reply
    reserve grows to fit them, so a model that thinks or writes long is not cut off at the end of the context.
-   Only grows the fixed reserve, never shrinks it. Memory only; another model starts empty. */
+   Only grows the fixed reserve, never shrinks it. Saved per model (modelstats.h sets the hooks; the tests leave them
+   NULL): a restart or a model switch keeps what the model is known to need. */
 #define PRED_N 8
 static int g_pred[PRED_N], g_pred_i;
 static char g_pred_model[sizeof ((Cfg *)0)->model];
+/* a model's saved recent reply lengths, oldest first: the count read */
+static int (*g_pred_load)(const char *model, int *v, int n);
+/* save them (v oldest first, n values) */
+static void (*g_pred_save)(const char *model, const int *v, int n);
 static void pred_note(const char *model, int n)
 {
     if (strcmp(model, g_pred_model))
@@ -637,23 +642,56 @@ static void pred_note(const char *model, int n)
         memset(g_pred, 0, sizeof g_pred);
         g_pred_i = 0;
         snprintf(g_pred_model, sizeof g_pred_model, "%s", model);
+        if (g_pred_load && *model)
+            g_pred_i = g_pred_load(model, g_pred, PRED_N);
     }
     if (n > 0)
+    {
+        int v[PRED_N], k = 0;
         g_pred[g_pred_i++ % PRED_N] = n;
+        for (int i = 0; i < PRED_N; i++)
+        { /* oldest first: the next note replaces the oldest after a load as well */
+            int x = g_pred[(g_pred_i + i) % PRED_N];
+            if (x > 0)
+                v[k++] = x;
+        }
+        if (g_pred_save && *model)
+            g_pred_save(model, v, k);
+    }
 }
-/* tokens to keep free for the reply judged by the recent replies: the longest + 1/8, at most a third of the
-   context; 0 = no measurement for this model */
+/* tokens to keep free for the reply judged by the recent replies: the longest + 1/8, at most half the context (a
+   model that thinks for half of it needs that much: ctx_trigger leaves at most half too); 0 = no measurement for
+   this model. Read-only (any thread): another model's values are read from the saved ones, not cached. */
 static int pred_reserve(const char *model, int lim)
 {
-    int m = 0;
+    int m = 0, tmp[PRED_N];
+    const int *v = g_pred;
     if (strcmp(model, g_pred_model))
-        return 0;
+    {
+        if (!g_pred_load || !*model)
+            return 0;
+        memset(tmp, 0, sizeof tmp);
+        g_pred_load(model, tmp, PRED_N);
+        v = tmp;
+    }
     for (int i = 0; i < PRED_N; i++)
-        if (g_pred[i] > m)
-            m = g_pred[i];
+        if (v[i] > m)
+            m = v[i];
     m += m / 8;
-    return m < lim / 3 ? m : lim / 3;
+    return m < lim / 2 ? m : lim / 2;
 }
+/* a reply with finish_reason "length" ran out of context rather than into Max tokens: prompt + reply reached the
+   context size (within 1/64 of it, at least 256 tokens: the server's own count differs a little from ours).
+   maxtok = the Max tokens setting, 0 = none: a reply that reached it was cut there. */
+static int reply_ctx_full(int prompt, int pred, int lim, int maxtok)
+{
+    int slack = lim / 64 > 256 ? lim / 64 : 256;
+    if (prompt <= 0 || pred <= 0 || lim <= 0 || (maxtok > 0 && pred >= maxtok))
+        return 0;
+    return prompt + pred >= lim - slack;
+}
+/* what to note for the reserve after a reply that ran out of context: it needed more than it got (half again) */
+static int pred_ctx_full(int pred) { return pred + pred / 2; }
 /* tokens the server will need for the reply: max_tokens if set, else max(1/8 of the context, 2048, the recent
    replies), at most half */
 static int reply_reserve(const Cfg *g, int lim)

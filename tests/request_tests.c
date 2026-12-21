@@ -1394,7 +1394,7 @@ static void t_pred(Cfg *g)
     pred_note("m1", 8000);
     CHECK(pred_reserve("m1", 32768) == 9000 && reply_reserve(g, 32768) == 9000);
     pred_note("m1", 50000);
-    CHECK(reply_reserve(g, 32768) == 32768 / 3); /* at most a third of the context */
+    CHECK(reply_reserve(g, 32768) == 32768 / 2); /* at most half the context */
     for (int i = 0; i < PRED_N; i++)
         pred_note("m1", 100); /* the long ones age out */
     CHECK(reply_reserve(g, 32768) == base);
@@ -1405,6 +1405,55 @@ static void t_pred(Cfg *g)
     g->maxtok[0] = 0;
     pred_note("other", 0);
     g->model[0] = 0;
+}
+/* saved reply lengths: a model switch / restart loads them, every note saves them oldest first */
+static int t_ps_v[PRED_N], t_ps_n;
+static char t_ps_model[64];
+static int t_ps_load(const char *model, int *v, int n)
+{
+    if (strcmp(model, t_ps_model))
+        return 0;
+    for (int i = 0; i < t_ps_n && i < n; i++)
+        v[i] = t_ps_v[i];
+    return t_ps_n < n ? t_ps_n : n;
+}
+static void t_ps_save(const char *model, const int *v, int n)
+{
+    snprintf(t_ps_model, sizeof t_ps_model, "%s", model);
+    memcpy(t_ps_v, v, (size_t)n * sizeof *v);
+    t_ps_n = n;
+}
+static void t_pred_saved(void)
+{
+    g_pred_load = t_ps_load;
+    g_pred_save = t_ps_save;
+    t_ps_model[0] = 0;
+    pred_note("ps1", 5000);
+    pred_note("ps1", 7000);
+    CHECK(!strcmp(t_ps_model, "ps1") && t_ps_n == 2 && t_ps_v[0] == 5000 && t_ps_v[1] == 7000);
+    pred_note("ps2", 0); /* another model: ps1's values are read from the saved ones */
+    CHECK(pred_reserve("ps1", 65536) == 7000 + 7000 / 8 && pred_reserve("ps2", 65536) == 0);
+    pred_note("ps1", 0); /* back (or a restart): loaded */
+    CHECK(pred_reserve("ps1", 65536) == 7875);
+    for (int i = 0; i < PRED_N - 1; i++)
+        pred_note("ps1", 100);
+    CHECK(t_ps_n == PRED_N && t_ps_v[0] == 7000 && t_ps_v[PRED_N - 1] == 100); /* 5000 was the oldest: gone */
+    pred_note("ps1", 100);
+    CHECK(pred_reserve("ps1", 65536) == 112); /* 7000 aged out too */
+    g_pred_load = NULL;
+    g_pred_save = NULL;
+    pred_note("other", 0);
+}
+/* finish_reason "length": out of context, or Max tokens */
+static void t_ctx_full(void)
+{
+    CHECK(reply_ctx_full(40000, 25500, 65536, 0));   /* ran into the context */
+    CHECK(!reply_ctx_full(20000, 4096, 65536, 0));   /* cut by the server's own limit, far from the context */
+    CHECK(!reply_ctx_full(40000, 25500, 65536, 25500)); /* reached Max tokens */
+    CHECK(reply_ctx_full(40000, 25000, 65536, 30000));  /* Max tokens set but not reached */
+    CHECK(reply_ctx_full(3000, 900, 4096, 0));       /* small context: 256 tokens slack */
+    CHECK(!reply_ctx_full(0, 900, 4096, 0) && !reply_ctx_full(3000, 900, 0, 0));
+    CHECK(pred_ctx_full(20000) == 30000);
 }
 /* API "prompt too long" errors: recognised, limit read where the message names it */
 static void t_overflow(void)
@@ -1631,6 +1680,8 @@ int main(int argc, char **argv)
     t_stub_cmd(&g);
     t_fit_sticky(&g);
     t_pred(&g);
+    t_pred_saved();
+    t_ctx_full();
     t_fit_cmd(&g);
     t_summary_req(&g);
     t_summary_keep(&g);

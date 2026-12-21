@@ -1598,6 +1598,12 @@ static const char *crit_answer(const char *s)
         s++;
     return s;
 }
+/* 1 = a reply that thought but wrote no answer (reasoning field or a <think> block in the text, nothing after it).
+   The caller checks the rest: no tool calls, not cut, no error, no Stop (main_window.h msg_done status line) */
+static int reply_think_only(const char *content, const char *reasoning)
+{
+    return ((reasoning && *reasoning) || (content && strstr(content, "<think>"))) && !*crit_answer(content);
+}
 /* the reply after a self-check kept the draft: it starts with CRIT_NOCHANGE (case, emphasis, final period aside) */
 static int crit_nochange(const char *s)
 {

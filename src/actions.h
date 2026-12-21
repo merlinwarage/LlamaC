@@ -603,18 +603,27 @@ static int est_rough(Conv *c)
 }
 /* tokens the next request will use: measured part + ~3 chars/token for what was added since
    (tool results, a new user message). -1 = no usable measurement for this path (OpenAI-compatible APIs: the
-   character estimate instead, so compression still has a number when the API sends no usage). */
+   character estimate instead, so compression still has a number when the API sends no usage).
+   Regenerate: the measured reply is not on the path, but the message it answered is - its prompt count still holds
+   (without the reply), so a reply that ran out of context is checked before it is sent again. */
 static int est_tokens(Conv *c)
 {
-    int *p, n, at = -1;
+    int *p, n, at = -1, pred = g_last_pred_n;
     size_t ch = 0;
     g_est_rough = 0;
-    if (c != g_meas_conv || g_meas_node < 0 || g_last_prompt_n <= 0)
+    if (c != g_meas_conv || g_meas_node < 0 || g_meas_node >= c->cnt || g_last_prompt_n <= 0)
         return c && cfg_compat(&G) ? est_rough(c) : -1;
     n = conv_path(c, &p);
     for (int i = 0; i < n; i++)
         if (p[i] == g_meas_node)
             at = i;
+    if (at < 0)
+        for (int i = 0; i < n; i++)
+            if (p[i] == c->n[g_meas_node].parent)
+            {
+                at = i;
+                pred = 0; /* the reply measured with it is not sent */
+            }
     for (int i = at < 0 ? n : at + 1; i < n; i++)
     {
         Node *m = &c->n[p[i]];
@@ -627,7 +636,7 @@ static int est_tokens(Conv *c)
     free(p);
     if (at < 0)
         return cfg_compat(&G) ? est_rough(c) : -1;
-    return g_last_prompt_n + g_last_pred_n + (int)(ch / g_cpt);
+    return g_last_prompt_n + pred + (int)(ch / g_cpt);
 }
 /* the context size compression and fitting work with: the Context limit setting, else the server's n_ctx; an
    OpenAI-compatible API reports none, so API_CTX_DEFAULT (compresses at ~400k) or the smaller size its "too long"
