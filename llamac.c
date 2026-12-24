@@ -2,7 +2,7 @@
  * llamac.c - native Win32 / pure C client for llama-server (llama.cpp WebUI clone)
  * Build (x64 Native Tools Command Prompt for VS 2022):   build.bat   (or: cl /O2 /W3 /utf-8 llamac.c)
  */
-#define LLAMAC_VERSION L"5.7.1"
+#define LLAMAC_VERSION L"5.7.2"
 #define _CRT_SECURE_NO_WARNINGS
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +18,7 @@
 #include "src/json.h"
 #include "src/provider.h" /* portable: llama.cpp / API / Ollama rules */
 #include "src/config.h"
-#include "src/privacy.h"  /* portable: identifiers / secrets -> placeholders */
+#include "src/privacy.h" /* portable: identifiers / secrets -> placeholders */
 #include "src/prompts.h" /* portable: texts llamac writes into the model's context */
 #include "src/chat_tree.h"
 #include "src/regex.h"      /* portable: regex + glob for the grep / glob tools */
