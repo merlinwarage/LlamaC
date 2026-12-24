@@ -380,6 +380,23 @@ int main(int argc, char **argv)
             printf("  %.2f cov %.2f  %s:%d\n", h[i].score, h[i].cov, k->d[k->c[h[i].chunk].doc].path, k->c[h[i].chunk].line);
         kb_free(k);
     }
+    { /* the source of an attached passage: the path from its name, nothing outside the folder */
+        char p[300];
+        CHECK(kb_att_path("knowledge: hr\\leave.pdf, line 12", p, sizeof p) && !strcmp(p, "hr\\leave.pdf"));
+        CHECK(kb_att_path("knowledge: a, line 3, line 7.txt, line 1", p, sizeof p) && !strcmp(p, "a, line 3, line 7.txt"));
+        CHECK(kb_att_path("knowledge: \xC3\xA9ves terv.docx, line 1", p, sizeof p) && !strcmp(p, "\xC3\xA9ves terv.docx"));
+        CHECK(kb_att_path("knowledge: ..a/b..c.txt, line 1", p, sizeof p));
+        static const char *const bad[] = {"notes.txt", "knowledge: a.txt", "knowledge: a.txt, line ", "knowledge: a.txt, line 1x",
+                                          "knowledge: , line 1", "knowledge: ..\\a.txt, line 1", "knowledge: x\\..\\..\\a.txt, line 1",
+                                          "knowledge: x\\.. \\a.txt, line 1", "knowledge: C:\\a.txt, line 1", "knowledge: C:a.txt, line 1",
+                                          "knowledge: \\\\srv\\s\\a.txt, line 1", "knowledge: /a.txt, line 1", "knowledge: a.txt:s, line 1",
+                                          "knowledge: a\\, line 1", "knowledge: a.bat., line 1", "knowledge: a\"b.txt, line 1", ""};
+        for (int i = 0; i < (int)(sizeof bad / sizeof bad[0]); i++)
+            CHECK(!kb_att_path(bad[i], p, sizeof p));
+        CHECK(!kb_att_path("knowledge: abcdef, line 1", p, 6));
+        CHECK(kb_open_ok("a\\b.PDF") && kb_open_ok("x.md") && kb_open_ok("x.xlsx"));
+        CHECK(!kb_open_ok("x.bat") && !kb_open_ok("x.js") && !kb_open_ok("x") && !kb_open_ok("x.pdf.lnk") && !kb_open_ok("d.pdf\\x"));
+    }
     printf("%d checks, %d failed\n", runs, fails);
     return fails ? 1 : 0;
 }

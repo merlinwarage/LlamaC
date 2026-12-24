@@ -856,4 +856,68 @@ static int kb_attach(Conv *cv, int u, const char *text)
     return n;
 }
 
+/* a click on "knowledge: file, line" under a message (codeblocks.h link act 6): the passage as it was attached, its
+   document, or the document's folder. The menu's message loop can change the shown chat: everything is copied first */
+static void kb_src_menu(int node, int att)
+{
+    enum { S_TEXT = 1, S_OPEN, S_SHOW };
+    char rel[300], *name, *text;
+    wchar_t root[MAX_PATH], full[MAX_PATH] = L"", *wr;
+    int found = 0, cmd, n;
+    HMENU m;
+    POINT pt;
+    if (!cur || node < 0 || node >= cur->cnt || att < 0 || att >= cur->n[node].na ||
+        !kb_att_path(cur->n[node].att[att].name, rel, sizeof rel))
+        return;
+    name = xstrdup(cur->n[node].att[att].name);
+    text = xstrdup(cur->n[node].att[att].data ? cur->n[node].att[att].data : "");
+    wr = w_from(rel);
+    for (wchar_t *q = wr; *q; q++)
+        if (*q == L'/')
+            *q = L'\\';
+    if (kb_folder(root))
+    {
+        n = _snwprintf(full, MAX_PATH, L"%ls%ls%ls", root, root[wcslen(root) - 1] == L'\\' ? L"" : L"\\", wr);
+        if (n > 0 && n < MAX_PATH)
+        {
+            DWORD at = GetFileAttributesW(full);
+            found = at != INVALID_FILE_ATTRIBUTES && !(at & FILE_ATTRIBUTE_DIRECTORY);
+        }
+    }
+    free(wr);
+    m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, S_TEXT, L"Show the passage");
+    AppendMenuW(m, MF_STRING | (found && kb_open_ok(rel) ? 0 : MF_GRAYED), S_OPEN,
+                !found ? L"Open the document  (not in the knowledge folder)" : kb_open_ok(rel) ? L"Open the document" : L"Open the document  (for this file type, use Explorer)");
+    AppendMenuW(m, MF_STRING | (found ? 0 : MF_GRAYED), S_SHOW, L"Show it in Explorer");
+    GetCursorPos(&pt);
+    cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, owner_wnd(), NULL);
+    DestroyMenu(m);
+    if (cmd == S_TEXT)
+    {
+        wchar_t *t = w_from(name);
+        show_text(t, text);
+        free(t);
+    }
+    else if (cmd == S_OPEN)
+    {
+        if ((INT_PTR)ShellExecuteW(owner_wnd(), L"open", full, NULL, NULL, SW_SHOWNORMAL) <= 32)
+            set_status("Windows could not open the document (no program for this file type?)");
+    }
+    else if (cmd == S_SHOW)
+    {
+        wchar_t ex[MAX_PATH + 16], arg[MAX_PATH + 16];
+        UINT l = GetWindowsDirectoryW(ex, MAX_PATH);
+        if (l && l < MAX_PATH)
+        {
+            wcscat(ex, L"\\explorer.exe");
+            _snwprintf(arg, MAX_PATH + 16, L"/select,\"%ls\"", full); /* a Windows path holds no quote */
+            arg[MAX_PATH + 15] = 0;
+            ShellExecuteW(owner_wnd(), L"open", ex, arg, NULL, SW_SHOWNORMAL);
+        }
+    }
+    free(name);
+    free(text);
+}
+
 #endif /* LLAMAC_KB_UI_H */

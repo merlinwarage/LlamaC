@@ -968,6 +968,7 @@ static DWORD WINAPI tool_runner(LPVOID arg)
             dif[i] = t_tool_diff;
             t_tool_diff = NULL;
             tool_state_post(ids[i], 1, res[i]);
+            cp_call_done(); /* checkpoint.h: how the call left the files it changed */
             g_cp_tcid[0] = 0;
             if (tool_changes_files(cn[i]) && strncmp(res[i], "Error", 5) && strncmp(res[i], "The user denied", 15))
                 lastw = i;

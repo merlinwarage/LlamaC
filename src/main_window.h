@@ -1310,8 +1310,36 @@ static void msg_compacted(const char *text)
     }
 }
 
+/* ----- the end of a long run, told when LlamaC is not in front ----- */
+#define RUN_NOTE_MS 15000 /* shorter runs: the user is most likely still looking */
+static int g_run_err;     /* the run's last request failed */
+/* after every message handled: the run is over when nothing is generated, run or queued any more */
+static void run_ended(void)
+{
+    ULONGLONG ms;
+    HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    if (busy || !g_run_t0 || g_queue_text)
+        return;
+    ms = g_run_t1 - g_run_t0; /* until it became idle: this may be a later message (a run that ended outside app_msg) */
+    g_run_t0 = 0;
+    if (ms < RUN_NOTE_MS || g_stop || g_ev_on)
+        return;
+    if (fg)
+        GetWindowThreadProcessId(fg, &pid);
+    if (pid == GetCurrentProcessId() || (hPanel && IsWindowVisible(hPanel)))
+        return; /* in front (also a dialog of it), or the panel, which stays on top */
+    if (IsWindowVisible(hMain))
+    {
+        FLASHWINFO f = {sizeof f, hMain, FLASHW_TRAY, 3, 0}; /* the taskbar button: three flashes, then it stays lit */
+        FlashWindowEx(&f);
+    }
+    else
+        cp_tray_note(g_run_err ? L"The request failed. Click to see why." : L"The model has finished. Click to see the answer.");
+}
 static void app_msg(HWND h, Msg *g)
 {
+    int kind = g->kind;
     if (g->kind <= MSG_REASONING && genConv && genNode < genConv->cnt)
         msg_stream(h, g);
     else
@@ -1378,6 +1406,12 @@ static void app_msg(HWND h, Msg *g)
     }
     free(g->text);
     free(g);
+    if (kind == MSG_ERROR)
+        g_run_err = 1;
+    if (kind > MSG_STATS)
+        run_ended();
+    if (kind == MSG_DONE)
+        g_run_err = 0; /* sent again (a prompt too long): that reply counts */
 }
 
 static int g_insizemove; /* inside the move/size loop: WM_EXITSIZEMOVE re-renders once at the end */
@@ -1403,6 +1437,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             cp_toggle(0);
         else if (LOWORD(l) == WM_RBUTTONUP || LOWORD(l) == WM_CONTEXTMENU)
             cp_tray_menu();
+        else if (LOWORD(l) == NIN_BALLOONUSERCLICK) /* cp_tray_note */
+            cp_show();
         return 0;
     case WM_CREATE:
     {

@@ -195,8 +195,15 @@ static void draw_status(const DRAWITEMSTRUCT *d)
 }
 
 /* ---------- chat actions ---------- */
+/* one run = from the user's send to the end of its last reply, tool round or Loop session (main_window.h run_ended) */
+static ULONGLONG g_run_t0, g_run_t1; /* it began / the app was last idle (GetTickCount64) */
 static void set_busy(int b)
 {
+    ULONGLONG now = GetTickCount64();
+    if (b && !busy && (!g_run_t0 || now - g_run_t1 > 1000)) /* idle for a moment within a run (a queued message): the same run */
+        g_run_t0 = now;
+    else if (!b)
+        g_run_t1 = now;
     busy = b;
     SetWindowTextW(B(IDC_SEND), b ? L"Stop" : L"Send");
     InvalidateRect(B(IDC_SEND), NULL, FALSE);
@@ -1127,6 +1134,47 @@ static void act_regen(void)
     else if (l->role == ROLE_USER || l->role == ROLE_TOOL)
         start_gen(cur->leaf);
 }
+/* the question before a restore: the files (changed by somebody else first, at most 12), what happens to them.
+   Returns 1 when some hold (or may hold) changes the model did not make */
+static int restore_question(SB *s, const CpFile *f, int n, const char *keep)
+{
+    static const int order[] = {CP_CHANGED, CP_UNKNOWN, CP_SAME};
+    size_t rl = strlen(G.fsroot);
+    int nc[3] = {0}, shown = 0;
+    for (int i = 0; i < n; i++)
+        nc[f[i].state]++;
+    sb_printf(s, "The model changed %d file(s) after this message:\n", n);
+    for (int k = 0; k < 3; k++)
+        for (int i = 0; i < n && shown < 12; i++)
+        {
+            const char *p = f[i].path;
+            size_t L;
+            if (f[i].state != order[k])
+                continue;
+            if (rl && !_strnicmp(p, G.fsroot, rl) && (p[rl] == '\\' || G.fsroot[rl - 1] == '\\'))
+                p += rl + (p[rl] == '\\'); /* relative to the root folder */
+            L = strlen(p);
+            sb_puts(s, "\n  ");
+            if (L > 70)
+            { /* its end says more */
+                p += L - 67;
+                while (((unsigned char)*p & 0xC0) == 0x80)
+                    p++;
+                sb_puts(s, "...");
+            }
+            sb_puts(s, p);
+            sb_puts(s, f[i].state == CP_CHANGED ? "   - CHANGED SINCE" : f[i].state == CP_UNKNOWN ? "   - may have changed since" : "");
+            shown++;
+        }
+    if (n > shown)
+        sb_printf(s, "\n  ... and %d more", n - shown);
+    if (nc[CP_CHANGED])
+        sb_printf(s, "\n\n%d of them changed after the model's edit (by you or another program). Restoring undoes those changes too.", nc[CP_CHANGED]);
+    if (nc[CP_UNKNOWN])
+        sb_printf(s, "\n\nFor %d of them LlamaC cannot tell whether somebody else changed them too.", nc[CP_UNKNOWN]);
+    sb_printf(s, "\n\nRestore them to how they were before that message?\n\nYes: the current versions are copied first, to\n%s\nNo: the files stay as they are.", keep);
+    return nc[CP_CHANGED] || nc[CP_UNKNOWN];
+}
 static void act_edit(void)
 {
     if (busy || !cur)
@@ -1142,6 +1190,7 @@ static void act_edit(void)
     free(p);
     if (u < 0)
         return;
+    SB rst = {0}; /* what a restore did: shown at the end, over the "Editing" hint */
     { /* going back before tool calls that changed files: offer to restore those files */
         int *pp, np = conv_path(cur, &pp), nids = 0, at = -1;
         char **ids = (char **)calloc((size_t)np + 1, sizeof(char *));
@@ -1153,20 +1202,34 @@ static void act_edit(void)
                 ids[nids++] = cur->n[pp[i]].tcid;
         if (nids)
         {
-            int nf = cp_count(cur->id, ids, nids);
+            CpFile *fl;
+            int nf = cp_plan(cur->id, ids, nids, &fl), warn;
             if (nf > 0)
             {
-                wchar_t q[300];
-                _snwprintf(q, 300, L"The model changed %d file(s) after this message.\n\nRestore them to how they were before that message?\n\n(No keeps the files as they are.)", nf);
-                q[299] = 0;
-                if (MessageBoxW(hMain, q, L"llamac - restore files", MB_YESNO | MB_ICONQUESTION) == IDYES)
+                wchar_t keep[MAX_PATH], *q;
+                char *kd;
+                SB s = {0};
+                cp_keep_dir(cur->id, keep);
+                kd = u_from(keep);
+                warn = restore_question(&s, fl, nf, kd);
+                q = w_from(sbs(&s));
+                if (MessageBoxW(hMain, q, L"llamac - restore files", MB_YESNO | (warn ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES)
                 {
-                    int done = 0, bad = cp_restore(cur->id, ids, nids, &done);
-                    char st[160];
-                    snprintf(st, sizeof st, bad ? "Restored %d file change(s), %d failed" : "Restored %d file change(s)", done, bad);
-                    set_status(st);
+                    int done = 0, saved = 0, bad = cp_restore(cur->id, ids, nids, keep, &done, &saved);
+                    sb_printf(&rst, "Restored %d file change(s)", done);
+                    if (bad)
+                        sb_printf(&rst, ", %d FAILED (file open or read-only?)", bad);
+                    if (saved)
+                    { /* the path inside the data folder: the whole one does not fit the status line (the question showed it) */
+                        const char *in = strstr(kd, "\\checkpoints\\");
+                        sb_printf(&rst, ". Replaced versions: %s in the data folder", in ? in + 1 : kd);
+                    }
                 }
+                free(q);
+                free(kd);
+                free(s.p);
             }
+            cp_files_free(fl, nf);
         }
         free(ids);
         free(pp);
@@ -1183,7 +1246,8 @@ static void act_edit(void)
     SetFocus(hInput);
     SendMessageW(hInput, EM_SETSEL, (WPARAM)-1, (LPARAM)-1);
     if (!busy)
-        set_status("Editing: your next send creates a new branch");
+        set_status(rst.p ? rst.p : "Editing: your next send creates a new branch");
+    free(rst.p);
 }
 static void act_delmsg(void)
 {

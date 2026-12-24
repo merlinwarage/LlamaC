@@ -11,7 +11,7 @@ set "TD=%TEMP%\llamac-tests"
 set "SKIPPED="
 if not exist "%TD%" mkdir "%TD%"
 echo Running tests...
-for %%T in (textops toolcall request skills kb loop update chart privacy mddoc kbvec) do (
+for %%T in (textops toolcall request skills kb loop update chart privacy mddoc kbvec checkpoint) do (
     call :test %%T || exit /b 1
 )
 rem docs_tests reads fixture files that tests\make_doc_fixtures.py writes: skipped when Python does not run

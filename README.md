@@ -92,6 +92,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 - Dark and light themes, searchable settings, and saved prompts you pick per chat (for example Coding, Code review, Translator).
 - Portable: your chats and settings are stored next to the exe.
 - Usage at a glance: the open chat's row in the chat list shows how long the model has worked on it and the tokens sent and generated (a LlamaC Loop task: all its sessions together); the time counts up while a reply runs. Hover another chat to see when it was created, its last message, its work time, tokens and the first model used. Chats made with earlier versions have no counts.
+- When a task of 15 seconds or more ends while you work in another program, the taskbar button flashes. In Copilot mode with the window closed, a Windows notification appears instead (without any chat text).
 - It tells you when a new version is out and can update itself.
 - If `kanban.exe` is in the same folder as `llamac.exe`, a button with the Kanban icon, next to the refresh button at the top, opens the task board.
 
@@ -178,7 +179,7 @@ With tools on, the model decides by itself when to read a file, search, make a c
 
 **Useful extras:**
 
-- **Undo:** before a file is changed, its old version is saved. When you go back to an earlier message with **Edit last**, LlamaC offers to restore the files.
+- **Undo:** before a file is changed, its old version is saved. When you go back to an earlier message with **Edit last**, LlamaC lists the files and offers to restore them. Files that you or another program changed after the model are marked, and the current versions are copied first, so nothing is lost. The copies are in the data folder, under `checkpoints`, until you delete the chat.
 - **Verify command:** for example `build.bat` or `npm test`. It runs after each change, and the model sees the result, including build errors.
 - **Working rules** (on by default) give the model short instructions for careful file work: read first, check changes, keep a plan, report at the end.
 - **Documents:** PDF, Word and Excel files are read as text, with no other software needed. Scanned PDFs are read with [text recognition](#memory-and-your-documents).
@@ -235,7 +236,7 @@ The **MCP** button in the input box starts and stops single servers, and shows t
 
 **Long-term memory** (Settings > Tools & memory): the model can save facts about you, such as your name, your projects or how you like answers. The most relevant ones are given to it in every chat. They are stored in `data\memory.json`, which you can read and edit.
 
-**Knowledge folder** (Settings > Knowledge folder): choose a folder of documents (PDF, Word, Excel, text). When you send a message, LlamaC searches the folder and attaches the best matching passages to it, shown as `knowledge: file, line` under your message. A short follow-up such as "and what if that fails?" is searched together with your previous message.
+**Knowledge folder** (Settings > Knowledge folder): choose a folder of documents (PDF, Word, Excel, text). When you send a message, LlamaC searches the folder and attaches the best matching passages to it, shown as `knowledge: file, line` under your message. Click that line to read the passage, open the document, or show it in Explorer. A short follow-up such as "and what if that fails?" is searched together with your previous message.
 
 - It indexes in the background and re-reads only files that changed.
 - On its own it matches words: "vacation" doesn't find a document that only says "annual leave". Search by meaning (below) does.

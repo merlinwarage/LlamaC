@@ -1030,4 +1030,60 @@ static char *kb_passage(const Kb *k, int c)
     return o.p ? o.p : xstrdup("");
 }
 
+/* ---------- the source of an attached passage ---------- */
+#define KB_ATT_PRE "knowledge: "
+/* "knowledge: <path>, line N" (kb_ui.h kb_att_name) -> the path inside the folder; 0 = not such a name. Chats can be
+   imported, so the path is not trusted: only a plain relative one passes (no drive, stream, root, "." or "..") */
+static int kb_att_path(const char *name, char *path, size_t n)
+{
+    size_t pl = strlen(KB_ATT_PRE), L;
+    const char *e = NULL, *q;
+    if (!name || strncmp(name, KB_ATT_PRE, pl))
+        return 0;
+    name += pl;
+    for (q = name; (q = strstr(q, ", line ")) != NULL; q += 7)
+        e = q; /* the last one: a file name may hold the same words */
+    if (!e || e[7] < '0' || e[7] > '9')
+        return 0;
+    for (q = e + 7; *q; q++)
+        if (*q < '0' || *q > '9')
+            return 0;
+    L = (size_t)(e - name);
+    if (!L || L >= n)
+        return 0;
+    memcpy(path, name, L);
+    path[L] = 0;
+    for (q = path; *q;)
+    { /* each part of the path */
+        size_t k = strcspn(q, "\\/");
+        if (!k || q[k - 1] == '.' || q[k - 1] == ' ') /* Windows drops these at a name's end: "..", ".. " */
+            return 0;
+        for (size_t i = 0; i < k; i++)
+            if ((unsigned char)q[i] < 32 || strchr(":*?\"<>|", q[i]))
+                return 0;
+        q += k;
+        if (*q && !*++q)
+            return 0;
+    }
+    return 1;
+}
+/* may a click open this file with its program? Documents only: the folder may also hold scripts (.bat, .js, .ps1),
+   which opening would run */
+static int kb_open_ok(const char *path)
+{
+    static const char *const ok[] = {"pdf", "docx", "xlsx", "txt", "md", "csv", "log"};
+    const char *d = strrchr(path, '.');
+    char x[8];
+    size_t i = 0;
+    if (!d || strlen(d + 1) >= sizeof x)
+        return 0;
+    for (d++; *d; d++)
+        x[i++] = (char)(*d >= 'A' && *d <= 'Z' ? *d + 32 : *d);
+    x[i] = 0;
+    for (i = 0; i < sizeof ok / sizeof ok[0]; i++)
+        if (!strcmp(x, ok[i]))
+            return 1;
+    return 0;
+}
+
 #endif /* LLAMAC_KB_H */

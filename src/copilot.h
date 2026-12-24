@@ -172,6 +172,24 @@ static void cp_tray(int on)
         g_cp_tray = 1;
 }
 
+/* a note above the tray icon; Windows shows it by its own notification settings. No chat content in it: it can appear
+   on a locked or shared screen */
+static void cp_tray_note(const wchar_t *text)
+{
+    NOTIFYICONDATAW nd;
+    if (!g_cp_tray)
+        return;
+    memset(&nd, 0, sizeof nd);
+    nd.cbSize = sizeof nd;
+    nd.hWnd = hMain;
+    nd.uID = 1;
+    nd.uFlags = NIF_INFO;
+    nd.dwInfoFlags = NIIF_NONE | NIIF_RESPECT_QUIET_TIME;
+    wcscpy(nd.szInfoTitle, L"LlamaC");
+    _snwprintf(nd.szInfo, sizeof nd.szInfo / sizeof nd.szInfo[0] - 1, L"%ls", text);
+    Shell_NotifyIconW(NIM_MODIFY, &nd);
+}
+
 /* ---------- panel geometry ----------
    The panel is placed from an anchor: G.cpx = left, G.cpw = width, G.cpy = the edge that stays put - the bottom when it
    grows upwards (G.cpup, panel in the lower half of the screen), else the top. The header is always on top; the chat

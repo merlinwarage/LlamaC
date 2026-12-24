@@ -78,23 +78,6 @@ static void save_fail(const char *what)
     free(d);
     save_note(b);
 }
-/* write <path>.tmp, then replace <path>: a crash or full disk never leaves a half-written file */
-static int write_atomic(const wchar_t *path, const char *d, size_t n)
-{
-    wchar_t tmp[MAX_PATH + 8];
-    int tn = _snwprintf(tmp, MAX_PATH + 8, L"%ls.tmp", path);
-    if (tn < 0 || tn >= MAX_PATH + 8)
-        return 0; /* a cut name would be another file */
-    if (!write_file(tmp, d, n))
-    {
-        DeleteFileW(tmp);
-        return 0;
-    }
-    if (MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        return 1;
-    DeleteFileW(tmp);
-    return 0;
-}
 
 /* ---------- API key: Windows DPAPI (bound to this Windows user; useless if the data folder is copied elsewhere) ---------- */
 static const char DPAPI_ENT[] = "llamac-key-v1";

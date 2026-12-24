@@ -74,12 +74,14 @@ static int nblk, capblk;
 typedef struct
 {
     LONG a, b;
-    int blk, act; /* act: 0 copy, 1 download, 2 think toggle, 3 open url, 4 uncertain token (blk = node), 5 open chat (LlamaC Loop) */
+    int blk, act; /* act: 0 copy, 1 download, 2 think toggle, 3 open url, 4 uncertain token (blk = node), 5 open chat (LlamaC Loop),
+                    6 source of a knowledge passage (blk = node) */
     char *url;    /* act 3: the URL, act 5: the chat id */
-    int tok;      /* act 4: index into the node's TokInfo */
+    int tok;      /* act 4: index into the node's TokInfo, act 6: of the attachment */
 } LinkR;
 static void act_branch_token(int node, int tok, const char *alt); /* actions.h */
 static void loop_open_chat(const char *id);                        /* loop_ui.h */
+static void kb_src_menu(int node, int att);                        /* kb_ui.h: passage, document, Explorer */
 static int chart_save(int b);                                      /* chartview.h: Save image of a chart; 0 = not a valid chart */
 static LinkR *links;
 static int nlinks, caplinks;
@@ -597,6 +599,8 @@ static LRESULT CALLBACK ChatSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
                 token_menu(links[k].blk, links[k].tok);
             else if (links[k].act == 5)
                 loop_open_chat(links[k].url);
+            else if (links[k].act == 6)
+                kb_src_menu(links[k].blk, links[k].tok);
             else
                 think_toggle(links[k].blk);
         }

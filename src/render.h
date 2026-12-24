@@ -901,7 +901,17 @@ static void render_node(const int *p, int i, int n, int base)
     }
     for (int k = 0; k < m->na; k++)
     {
-        char b[300];
+        char b[300], src[300];
+        if (m->att[k].kind == ATT_TEXT && kb_att_path(m->att[k].name, src, sizeof src))
+        { /* a knowledge passage: a click shows it and its document (kb_ui.h kb_src_menu) */
+            re_add("\xE2\x96\xAB ", 4, cDim, 0, FACE);
+            re_track = 1;
+            re_add(m->att[k].name, strlen(m->att[k].name), cDim, CFE_UNDERLINE, FACE);
+            re_track = 0;
+            link_new(re_s, re_e, p[i], 6)->tok = k;
+            re_nl();
+            continue;
+        }
         snprintf(b, sizeof b, "\xE2\x96\xAB %s\n", m->att[k].name);
         re_add(b, strlen(b), cDim, 0, FACE);
     }
