@@ -18,6 +18,7 @@
 #include "src/json.h"
 #include "src/provider.h" /* portable: llama.cpp / API / Ollama rules */
 #include "src/config.h"
+#include "src/privacy.h"  /* portable: identifiers / secrets -> placeholders */
 #include "src/prompts.h" /* portable: texts llamac writes into the model's context */
 #include "src/chat_tree.h"
 #include "src/regex.h"      /* portable: regex + glob for the grep / glob tools */
@@ -25,14 +26,18 @@
 #include "src/inflate.h"    /* portable: deflate decoder for ZIP and PDF */
 #include "src/docs.h"       /* portable: text from PDF, DOCX, XLSX */
 #include "src/kb.h"         /* portable: knowledge folder chunking and search */
+#include "src/kb_vec.h"     /* portable: meaning search: vectors, cache, merge */
 #include "src/tools_core.h" /* only needs SB and J, used by request.h and worker.h */
 #include "src/request.h"
 #include "src/chat_io.h"
 #include "src/loop.h"        /* portable: LlamaC Loop handoff note; loop_ui.h is the UI side */
 #include "src/update_core.h" /* portable: version compare, release JSON, SHA-256, zip checks */
+#include "src/md_doc.h"      /* portable: markdown -> HTML (clipboard) and .docx */
 #include "src/chart_core.h"  /* portable: ```chart spec -> layout */
 #include "src/win_base.h"
 #include "src/win_util.h"
+#include "src/pdfocr.h"     /* Windows PDF renderer + OCR (WinRT through COM) */
+#include "src/privacy_ui.h" /* when requests are checked, and the question before a send */
 #include "src/theme.h"
 #include "src/richtext.h"
 #include "src/highlight.h"
@@ -64,10 +69,12 @@
 #include "src/research.h"    /* research: read-only sub-agent with its own context */
 #include "src/tools_dlg.h"   /* Built-in tools dialog */
 #include "src/skills.h"      /* Agent Skills: use_skill, Skills dialog, /name */
+#include "src/ocr_ui.h"      /* scanned PDFs: OCR behind doc_text */
 #include "src/kb_ui.h"       /* knowledge folder: indexing thread, passages attached on send */
 #include "src/settings_ui.h" /* after the tool modules */
 #include "src/askview.h"     /* the approval / question card above the composer */
 #include "src/copilot.h"     /* tray, hotkey, floating panel */
+#include "src/selact.h"      /* actions on text selected in another program */
 #include "src/update.h"      /* app update from the GitHub releases */
 #include "src/conv_ui.h"     /* sidebar: task groups, marks, deleting */
 #include "src/planview.h"    /* the plan card above the composer */

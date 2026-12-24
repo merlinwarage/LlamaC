@@ -24,6 +24,82 @@ static void kb_lock_init(void)
 {
     cs_once(&g_kb_init, &g_kb_cs);
 }
+/* ---------- meaning search (kb_vec.h): the embeddings server and the passage vectors ---------- */
+typedef struct
+{
+    int on;
+    char url[256], key[256], model[128], ep[24];
+    int compat;             /* PROV_*: PROV_OPENAI goes through the system proxy */
+    unsigned long long sig; /* of server + model: vectors of another one are not comparable */
+} KvConf;
+static KvConf g_kv_want;   /* copied from the settings on the UI thread; guarded by g_kb_cs */
+static float *g_vec;       /* g_vec_nc rows of g_vec_dim, one per chunk of g_vec_kb (guarded by g_kb_cs) */
+static const Kb *g_vec_kb; /* the index they belong to; compared only */
+static int g_vec_nc, g_vec_dim, g_vec_full; /* full: every chunk has a vector */
+static unsigned long long g_vec_sig;
+#define KV_RETRY_MS 120000 /* after a failure: until the next try, doubled each time up to half an hour */
+static volatile LONG g_kv_wait; /* ms from g_kv_failed until a rescan tries again, 0 = the last scan was fine */
+static DWORD g_kv_failed;
+static volatile LONG g_kv_reset; /* a query vector had another length than the cached ones: embed everything again */
+
+/* UI thread: the settings as they are now */
+static void kv_conf(KvConf *c)
+{
+    const char *u = G.kbemburl[0] ? G.kbemburl : G.url;
+    int same = !G.kbemburl[0] || !strcmp(G.kbemburl, G.url);
+    SB s = {0};
+    memset(c, 0, sizeof *c);
+    c->on = G.kb && G.kbemb && u[0];
+    if (!c->on)
+        return;
+    snprintf(c->url, sizeof c->url, "%s", u);
+    snprintf(c->model, sizeof c->model, "%s", G.kbembmodel);
+    if (same)
+        snprintf(c->key, sizeof c->key, "%s", G.key);
+    else if (!keymap_get(G.keys, u, c->key, sizeof c->key))
+        c->key[0] = 0;
+    c->compat = same ? G.provider : url_public(u) ? PROV_OPENAI : PROV_LLAMA;
+    snprintf(c->ep, sizeof c->ep, "%s", (same && G.provider == PROV_OPENAI) || strstr(u, "/v1") ? "/embeddings" : "/v1/embeddings");
+    sb_printf(&s, "%s|%s", c->url, c->model);
+    c->sig = kv_hash(s.p, s.n);
+    free(s.p);
+}
+/* the vectors of n texts, each cut to at most `cut` bytes (unit length, malloc'd). Any thread. */
+static int kv_request(const KvConf *c, char *const *text, int n, size_t cut, float **out, int *dim, DWORD ms, char *err, size_t es)
+{
+    SB b = {0};
+    char *safe, *r;
+    int ok;
+    sb_puts(&b, "{");
+    if (c->model[0])
+    {
+        sb_puts(&b, "\"model\":");
+        sb_json(&b, c->model);
+        sb_puts(&b, ",");
+    }
+    sb_puts(&b, "\"input\":[");
+    for (int i = 0; i < n; i++)
+    {
+        char *t = xstrndup(text[i], kv_cut(text[i], cut));
+        if (i)
+            sb_putc(&b, ',');
+        sb_json(&b, t);
+        free(t);
+    }
+    sb_puts(&b, "]}");
+    safe = priv_out_once(c->url, c->model, b.p); /* privacy_ui.h: a server on the internet gets masked text */
+    r = http_req_cfg(c->url, c->key, c->compat, L"POST", c->ep, safe ? safe : b.p, ms, err, es);
+    free(safe);
+    free(b.p);
+    if (!r)
+        return 0;
+    ok = kv_parse(r, n, out, dim);
+    free(r);
+    if (!ok)
+        snprintf(err, es, "the server's answer holds no embeddings (is it an embedding model?)");
+    return ok;
+}
+
 /* status text from the scan thread: shown by the UI thread (WM_APP_KB) */
 static void kb_post(const char *fmt, ...)
 {
@@ -194,6 +270,182 @@ static KbEnt *kb_manifest(const wchar_t *dir, const char *root8, int *n)
     }
     return v;
 }
+static int kv_still(const wchar_t *root, const KvConf *c)
+{
+    int ok;
+    EnterCriticalSection(&g_kb_cs);
+    ok = !_wcsicmp(g_kb_want, root) && g_kv_want.on && g_kv_want.sig == c->sig;
+    LeaveCriticalSection(&g_kb_cs);
+    return ok;
+}
+static void kv_cache_save(const KvSet *s, const wchar_t *file)
+{
+    size_t len;
+    char *b = kv_save(s, &len);
+    if (b)
+        write_atomic(file, b, len);
+    free(b);
+}
+/* the server took the request and refused this text (too long, odd characters); everything else - no connection, a
+   wrong key, no such model, overload - would hit the next text too */
+static int kv_refused(const char *err)
+{
+    int st = strncmp(err, "HTTP ", 5) ? 0 : atoi(err + 5);
+    return st == 400 || st == 413 || st == 422 || st == 500 || !strncmp(err, "the server's answer", 19);
+}
+/* passages without a cached vector are sent to the embeddings server, then the vectors of the installed index `kb`
+   are installed. hash / todo: one per chunk; todo[i] is the passage text when it has no cached vector (taken).
+   A passage the server refuses gets a vector of zeros (never found by meaning, the word search still has it); three
+   in a row mean that the server is the problem. */
+static void kv_embed(const wchar_t *root, const Kb *kb, int nc, const unsigned long long *hash, char **todo,
+                     KvSet *cache, const wchar_t *file, const KvConf *c)
+{
+    static char last_err[200]; /* the same failure is reported once, not at every rescan */
+    int need = 0, done = 0, saved = 0, at = 0, good = 0, row = 0, nskip = 0, stop = 0;
+    int *skip = (int *)malloc((size_t)(nc ? nc : 1) * sizeof(int));
+    DWORD tp = GetTickCount();
+    char err[200] = "";
+    float *m = NULL;
+    for (int i = 0; i < nc; i++)
+        need += todo[i] != NULL;
+    while (skip && !stop && done < need && kv_still(root, c))
+    {
+        char *text[16];
+        int idx[16], n = 0, dim = 0;
+        float *out[16];
+        while (n < 16 && at < nc)
+        {
+            if (todo[at])
+                idx[n] = at, text[n++] = todo[at];
+            at++;
+        }
+        if (!n)
+            break;
+        if (kv_request(c, text, n, KV_MAXTEXT, out, &dim, 180000, err, sizeof err))
+        {
+            for (int i = 0; i < n; i++)
+            {
+                stop |= !kv_add(cache, hash[idx[i]], out[i], dim);
+                free(out[i]);
+            }
+            good += n;
+            row = 0;
+        }
+        else
+        { /* one input longer than the model takes fails the whole batch: one at a time, shorter when refused */
+            stop = !kv_refused(err);
+            for (int i = 0; i < n && !stop && kv_still(root, c); i++)
+            {
+                int ok = 0;
+                for (size_t cut = KV_MAXTEXT; cut >= 750 && !ok && !stop; cut /= 2)
+                    if (kv_request(c, &text[i], 1, cut, out, &dim, 180000, err, sizeof err))
+                    {
+                        ok = 1;
+                        stop = !kv_add(cache, hash[idx[i]], out[0], dim);
+                        free(out[0]);
+                    }
+                    else
+                        stop = !kv_refused(err);
+                if (ok)
+                    good++, row = 0;
+                else if (!stop)
+                {
+                    skip[nskip++] = idx[i];
+                    stop = ++row == 3;
+                }
+            }
+            if (!stop)
+                err[0] = 0;
+        }
+        if (stop)
+        {
+            if (cache->dim && dim && dim != cache->dim)
+            { /* another model behind the same address: the old vectors cannot be compared with its vectors */
+                snprintf(err, sizeof err, "the server uses another embedding model now, the passages are read again");
+                kv_free(cache);
+                DeleteFileW(file);
+                nskip = 0;
+            }
+            break;
+        }
+        done += n;
+        if (done - saved >= 256 && done - saved >= cache->n / 4) /* the whole file is written: not too often */
+        {
+            saved = done;
+            kv_cache_save(cache, file);
+        }
+        if (GetTickCount() - tp > 400)
+        {
+            tp = GetTickCount();
+            kb_post("Meaning search: %d of %d passages ...", done, need);
+        }
+    }
+    if (good && row < 3 && nskip)
+    {
+        float *zero = (float *)calloc((size_t)cache->dim, sizeof(float));
+        for (int i = 0; zero && i < nskip; i++)
+            kv_add(cache, hash[skip[i]], zero, cache->dim);
+        free(zero);
+    }
+    else if (nskip && !err[0])
+        snprintf(err, sizeof err, "the server refused the passages");
+    free(skip);
+    kv_sort(cache);
+    if (cache->n > 2 * nc + 1000)
+    {
+        kv_drop_stale(cache, hash, nc);
+        saved = -1;
+    }
+    if (cache->n && (need || saved < 0))
+        kv_cache_save(cache, file);
+    if (err[0])
+    {
+        g_kv_failed = GetTickCount();
+        InterlockedExchange(&g_kv_wait, !g_kv_wait ? KV_RETRY_MS : g_kv_wait < 900000 ? g_kv_wait * 2 : 1800000);
+        if (strcmp(err, last_err))
+            kb_post("Meaning search: %.200s - the word search is used.", err);
+        snprintf(last_err, sizeof last_err, "%s", err);
+    }
+    else
+    {
+        InterlockedExchange(&g_kv_wait, 0);
+        last_err[0] = 0;
+    }
+    if (!cache->dim || !kv_still(root, c))
+        return;
+    m = (float *)calloc((size_t)nc * (size_t)cache->dim, sizeof(float));
+    if (m)
+    {
+        int have = 0;
+        float *old = NULL;
+        for (int i = 0; i < nc; i++)
+        {
+            const float *v = kv_find(cache, hash[i]);
+            if (v)
+            {
+                memcpy(m + (size_t)i * (size_t)cache->dim, v, (size_t)cache->dim * sizeof(float));
+                have++;
+            }
+        }
+        EnterCriticalSection(&g_kb_cs);
+        if (g_kb == kb)
+        {
+            old = g_vec;
+            g_vec = m;
+            g_vec_kb = kb;
+            g_vec_nc = nc;
+            g_vec_dim = cache->dim;
+            g_vec_sig = c->sig;
+            g_vec_full = have == nc;
+            m = NULL;
+        }
+        LeaveCriticalSection(&g_kb_cs);
+        free(old);
+        free(m);
+        if (need && have == nc)
+            kb_post("Meaning search ready: %d passages.", nc);
+    }
+}
 /* the folder is still the one to index (not switched, feature not turned off) */
 static int kb_wanted(const wchar_t *root)
 {
@@ -213,6 +465,7 @@ static void kb_scan(const wchar_t *root)
     unsigned char *seen;
     Kb *nk = (Kb *)calloc(1, sizeof(Kb)), *old;
     SB man = {0};
+    KvConf kc;
     DWORD t0 = GetTickCount(), tp = t0;
     data_path(L"kb", dir);
     CreateDirectoryW(dir, NULL);
@@ -238,8 +491,18 @@ static void kb_scan(const wchar_t *root)
         for (int i = 0; i < ne; i++)
             gone += !seen[i];
         EnterCriticalSection(&g_kb_cs);
-        keep = g_kb && !_wcsicmp(g_kb_root, root) && !changed && !gone;
+        kc = g_kv_want;
+        keep = g_kb && !_wcsicmp(g_kb_root, root) && !changed && !gone &&
+               (!kc.on || (g_vec_kb == g_kb && g_vec_sig == kc.sig && g_vec_full) ||
+                (g_kv_wait && GetTickCount() - g_kv_failed < (DWORD)g_kv_wait)); /* the server failed a moment ago */
         LeaveCriticalSection(&g_kb_cs);
+        if (kc.on && InterlockedExchange(&g_kv_reset, 0))
+        {
+            _snwprintf(p, MAX_PATH, L"%ls\\vec-%016llx.bin", dir, kc.sig);
+            p[MAX_PATH - 1] = 0;
+            DeleteFileW(p);
+            keep = 0;
+        }
         if (keep)
             goto out;
     }
@@ -259,6 +522,12 @@ static void kb_scan(const wchar_t *root)
         { /* unchanged: the cached text (state 1: nothing to index) */
             if (!e->st && !(text = (char *)read_file(p, &len)))
                 e = NULL; /* the cache file is gone: read the file again */
+            else if (text && G.ocr && doc_kind(fs[i].rel) == 1 && strstr(text, PDF_SCANNED) && !strstr(text, PDF_OCR_NOTE))
+            { /* cached before OCR could read it */
+                free(text);
+                text = NULL;
+                e = NULL;
+            }
         }
         else
             e = NULL;
@@ -311,12 +580,40 @@ static void kb_scan(const wchar_t *root)
     {
         int nd = nk->nd, nc = nk->nc;
         double mb = nk->bytes / 1048576.0;
+        unsigned long long *hash = NULL;
+        char **todo = NULL;
+        KvSet cache = {0};
+        wchar_t vf[MAX_PATH];
+        const Kb *installed = nk;
+        if (kc.on && nc)
+        { /* copied now: after the install the index is the UI thread's to replace */
+            size_t len = 0;
+            char *b;
+            _snwprintf(vf, MAX_PATH, L"%ls\\vec-%016llx.bin", dir, kc.sig);
+            vf[MAX_PATH - 1] = 0;
+            b = (char *)read_file_max(vf, &len, 1ULL << 30);
+            if (b)
+                kv_load(&cache, b, len);
+            free(b);
+            hash = (unsigned long long *)calloc((size_t)nc, sizeof *hash);
+            todo = (char **)calloc((size_t)nc, sizeof *todo);
+            for (int i = 0; hash && todo && i < nc; i++)
+            {
+                char *t = kb_passage(nk, i);
+                hash[i] = kv_hash(t, strlen(t));
+                if (kv_find(&cache, hash[i]))
+                    free(t);
+                else
+                    todo[i] = t;
+            }
+        }
         old = NULL;
         EnterCriticalSection(&g_kb_cs);
         if (!_wcsicmp(g_kb_want, root))
         { /* still wanted: install it */
             old = g_kb;
             g_kb = nk;
+            g_vec_kb = NULL; /* the next index can get the address of the freed one */
             wcscpy(g_kb_root, root);
             nk = NULL;
         }
@@ -325,6 +622,13 @@ static void kb_scan(const wchar_t *root)
         if (!nk)
             kb_post("Knowledge folder: %d documents, %d passages (%.1f MB of text)%s%s", nd, nc, mb,
                     bad ? ", some documents unreadable" : "", nf >= KB_MAXFILES ? ", file limit reached (20000)" : "");
+        if (!nk && hash && todo)
+            kv_embed(root, installed, nc, hash, todo, &cache, vf, &kc);
+        for (int i = 0; todo && i < nc; i++)
+            free(todo[i]);
+        free(todo);
+        free(hash);
+        kv_free(&cache);
     }
 out:
     kb_free(nk);
@@ -377,8 +681,11 @@ static void kb_scan_async(void)
         set_status("Knowledge folder not found - check Settings > Knowledge folder");
         return;
     }
+    KvConf kc;
+    kv_conf(&kc);
     EnterCriticalSection(&g_kb_cs);
     wcscpy(g_kb_want, r);
+    g_kv_want = kc;
     LeaveCriticalSection(&g_kb_cs);
     InterlockedExchange(&g_kb_again, 1);
     if (!InterlockedExchange(&g_kb_running, 1))
@@ -390,10 +697,24 @@ static void kb_scan_async(void)
             InterlockedExchange(&g_kb_running, 0);
     }
 }
+static DWORD g_kv_qfail; /* tick of the last message whose vector could not be got (UI thread), 0 = none */
 /* Settings OK: index the (new) folder, or drop the index when the feature is off */
 static void kb_settings_apply(void)
 {
     kb_lock_init();
+    InterlockedExchange(&g_kv_wait, 0); /* try the server again now */
+    g_kv_qfail = 0;
+    if (!G.kb || !G.kbdir[0] || !G.kbemb)
+    {
+        float *v;
+        EnterCriticalSection(&g_kb_cs);
+        v = g_vec;
+        g_vec = NULL;
+        g_vec_kb = NULL;
+        g_vec_nc = g_vec_full = 0;
+        LeaveCriticalSection(&g_kb_cs);
+        free(v);
+    }
     if (G.kb && G.kbdir[0])
         kb_scan_async();
     else
@@ -435,7 +756,7 @@ static int kb_attach(Conv *cv, int u, const char *text)
     int nh[2] = {0, 0}, n = 0, top = G.kbtop > 0 ? (G.kbtop < KB_MAXHITS ? G.kbtop : KB_MAXHITS) : 4, used[2 * KB_MAXHITS], nu = 0;
     const char *prev = NULL;
     char *both = NULL;
-    if (!G.kb || !G.kbdir[0] || !text || !*text || *text == '/' || !cv || u < 0 || u >= cv->cnt)
+    if (!G.kb || !G.kbdir[0] || !text || !*text || (*text == '/' && !g_send_literal) || !cv || u < 0 || u >= cv->cnt)
         return 0;
     kb_lock_init();
     if (!g_kb_running && (!g_kb_done || GetTickCount() - g_kb_done > KB_RESCAN_MS))
@@ -445,6 +766,7 @@ static int kb_attach(Conv *cv, int u, const char *text)
     for (int p = cv->n[u].parent; p >= 0 && !prev; p = cv->n[p].parent)
         if (cv->n[p].role == ROLE_USER && cv->n[p].content && cv->n[p].content[0] && cv->n[p].content[0] != '/')
             prev = cv->n[p].content;
+    g_send_note[0] = 0;
     if (prev)
     { /* the current message first: its words come first within the query's word limit */
         SB q = {0};
@@ -452,6 +774,29 @@ static int kb_attach(Conv *cv, int u, const char *text)
         sb_puts(&q, "\n");
         sb_add(&q, prev, strlen(prev) < 4000 ? strlen(prev) : 4000);
         both = q.p;
+    }
+    KvConf kc;
+    float *qv = NULL;
+    int qdim = 0, rescan = 0;
+    kv_conf(&kc);
+    if (kc.on)
+    { /* the message's vector, asked for now (a short wait); a follow-up is embedded with the message before it */
+        int ready;
+        EnterCriticalSection(&g_kb_cs);
+        ready = g_vec && g_vec_kb == g_kb && g_vec_sig == kc.sig && !_wcsicmp(g_kb_root, r);
+        LeaveCriticalSection(&g_kb_cs);
+        if (ready && g_kv_qfail && GetTickCount() - g_kv_qfail < 60000) /* a send must not wait for it every time */
+            snprintf(g_send_note, sizeof g_send_note, "Meaning search: the server failed a moment ago, word search used.");
+        else if (ready)
+        {
+            char *q = (char *)(both && kb_is_followup(text) ? both : text), err[120] = "";
+            g_kv_qfail = 0;
+            if (!kv_request(&kc, &q, 1, KV_MAXTEXT, &qv, &qdim, 8000, err, sizeof err))
+            {
+                g_kv_qfail = GetTickCount() | 1;
+                snprintf(g_send_note, sizeof g_send_note, "Meaning search failed (%s): word search used.", err);
+            }
+        }
     }
     EnterCriticalSection(&g_kb_cs);
     if (g_kb && !_wcsicmp(g_kb_root, r))
@@ -466,10 +811,28 @@ static int kb_attach(Conv *cv, int u, const char *text)
                     break;
                 nh[1] = kb_search(g_kb, both, h[1], KB_MAXHITS, KB_MINCOV2);
             }
-            for (int i = 0; i < nh[s] && n < top; i++)
+            int found[2 * KB_MAXHITS], nfound = nh[s];
+            for (int i = 0; i < nh[s]; i++)
+                found[i] = h[s][i].chunk;
+            if (!s && qv && g_vec && g_vec_kb == g_kb && g_vec_dim == qdim && g_vec_nc == g_kb->nc)
+            { /* the passages found by meaning join the ones found by words */
+                int lex[KB_MAXHITS], sem[KB_MAXHITS], ns;
+                double best = 0;
+                memcpy(lex, found, sizeof(int) * (size_t)nh[0]);
+                ns = kv_top(g_vec, g_vec_nc, qdim, qv, (G.kbsim > 0 ? G.kbsim : 50) / 100.0, sem, KB_MAXHITS, &best);
+                nfound = kv_merge(lex, nh[0], sem, ns, found, 2 * KB_MAXHITS);
+                snprintf(g_send_note, sizeof g_send_note, "Knowledge by meaning: best similarity %d%%.", (int)(best * 100 + 0.5));
+            }
+            else if (!s && qv && g_vec && g_vec_kb == g_kb && g_vec_dim != qdim)
+            {
+                snprintf(g_send_note, sizeof g_send_note, "The embeddings server uses another model now: reading the passages again.");
+                InterlockedExchange(&g_kv_reset, 1);
+                rescan = 1;
+            }
+            for (int i = 0; i < nfound && n < top; i++)
             {
                 char name[300], *ps;
-                int c = h[s][i].chunk, dup = 0;
+                int c = found[i], dup = 0;
                 for (int j = 0; j < nu && !dup; j++)
                     dup = used[j] == c;
                 if (dup)
@@ -486,6 +849,9 @@ static int kb_attach(Conv *cv, int u, const char *text)
         }
     }
     LeaveCriticalSection(&g_kb_cs);
+    if (rescan)
+        kb_scan_async();
+    free(qv);
     free(both);
     return n;
 }

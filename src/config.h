@@ -20,6 +20,10 @@ typedef struct
     int kb;                                  /* 1 = attach matching passages from the knowledge folder (kb_ui.h) */
     char kbdir[512];                         /* the knowledge folder (relative = exe folder) */
     int kbtop;                               /* most passages per message, 0 = 4 */
+    int kbemb;                               /* 1 = also search the knowledge folder by meaning (embeddings, kb_vec.h) */
+    int kbsim;                               /* least similarity of a passage found by meaning, percent; 0 = 50 */
+    char kbemburl[256];                      /* embeddings server ("" = the chat's server) */
+    char kbembmodel[128];                    /* embedding model name ("" = not sent: llama-server has one) */
     char remind[1024];                       /* appended to the latest user message at send time, kept with it (Node.remind) */
     char verify[512];                        /* command run after a tool round that changed files */
     char rbud[24];                           /* reasoning budget override (reasoning_budget_tokens), empty = not sent */
@@ -43,6 +47,7 @@ typedef struct
     char effort[16];                         /* reasoning effort picked in the Think menu ("" = the model's default; request.h) */
     int copilot;                             /* 1 = copilot mode: tray icon, global hotkey, floating panel */
     char cphk[48];                           /* copilot hotkey, e.g. "Ctrl+Shift+Space" */
+    char selhk[48];                          /* copilot: hotkey for actions on selected text ("" = off; selact.h) */
     int cpx, cpy, cpw, cpup;                 /* copilot panel: left, anchored edge y, width (0 = not placed yet), 1 = grows upwards */
     int provider;                            /* PROV_*: 0 llama.cpp (llama-server), 1 OpenAI-compatible API, 2 Ollama */
     char urls[2048];                         /* OpenAI-compatible base URLs offered in Settings, "a|b|c", last used first */
@@ -54,6 +59,9 @@ typedef struct
     int loop_pct;                            /* handoff to a new session at this % of the context (30-90) */
     int loop_max;                            /* most sessions of one task, then the loop stops */
     int updcheck;                            /* 1 = ask GitHub for a newer release at start (update.h) */
+    int ocr;                                 /* 1 = read scanned PDFs with Windows OCR (ocr_ui.h) */
+    char ocrlang[32];                        /* its language ("hu", "en-US"), "" = the user's Windows languages */
+    int pcheck;                              /* 1 = ask about / mask identifiers and secrets sent to the internet (privacy.h) */
     char updskip[32];                        /* version the user chose to skip ("4.4.0"): no reminder at start */
     int ptc;                                 /* 1 = parallel_tool_calls: several tool calls in one reply (llama-server,
                                                 when its template supports them; request.h g_ptc_caps) */
@@ -98,6 +106,10 @@ static const Field FIELDS[] = {
     FLD("kb", "Use the knowledge folder", 3, kb, NULL, NULL),
     FLD("kbdir", "Knowledge folder", 0, kbdir, NULL, NULL),
     FLD("kbtop", "Passages per message", 2, kbtop, NULL, NULL),
+    FLD("kbemb", "Search by meaning too", 3, kbemb, NULL, NULL),
+    FLD("kbemburl", "Embeddings server", 0, kbemburl, NULL, NULL),
+    FLD("kbembmodel", "Embedding model", 0, kbembmodel, NULL, NULL),
+    FLD("kbsim", "Least similarity (%)", 2, kbsim, NULL, NULL),
     FLD("autoappr", "Auto-approve ALL tool calls (unsafe)", 3, autoappr, NULL, NULL),
     FLD("toolmax", "Max tool rounds per message", 0, toolmax, NULL, NULL),
     FLD("loop", "LlamaC Loop (long tasks in fresh sessions)", 3, loop, NULL, NULL),
@@ -139,11 +151,15 @@ static const Field FIELDS[] = {
     FLD("effort", NULL, 0, effort, NULL, NULL),   /* no settings control: the Think button's menu */
     FLD("copilot", "Copilot mode (tray icon + floating panel)", 3, copilot, NULL, NULL),
     FLD("cphk", "Copilot hotkey", 0, cphk, NULL, NULL),
+    FLD("selhk", "Selected-text hotkey", 0, selhk, NULL, NULL),
     FLD("cpx", NULL, 2, cpx, NULL, NULL), /* no settings control: where the panel was left */
     FLD("cpy", NULL, 2, cpy, NULL, NULL),
     FLD("cpw", NULL, 2, cpw, NULL, NULL),
     FLD("cpup", NULL, 2, cpup, NULL, NULL),
     FLD("updcheck", "Check for updates at start", 3, updcheck, NULL, NULL),
+    FLD("pcheck", "Check data sent to internet servers", 3, pcheck, NULL, NULL),
+    FLD("ocr", "Read scanned PDFs (OCR)", 3, ocr, NULL, NULL),
+    FLD("ocrlang", "OCR language", 0, ocrlang, NULL, NULL),
     FLD("updskip", NULL, 0, updskip, NULL, NULL), /* no settings control: "Skip this version" in the update dialog */
     FLD("ptc", "Several tool calls per reply", 3, ptc, NULL, NULL),
     FLD("mcplazy", "Load large MCP servers on demand", 3, mcplazy, NULL, NULL),
@@ -196,6 +212,7 @@ static void cfg_defaults(Cfg *g)
     g->smooth = 1;
     g->kb = 1;
     g->kbtop = 4;
+    g->kbsim = 50;
     g->mem_on = 1;
     g->agentsmd = 1;
     g->workrules = 1;
@@ -210,8 +227,11 @@ static void cfg_defaults(Cfg *g)
     g->loop_max = 20;
     g->kvmax = 10;
     g->updcheck = 1;
+    g->pcheck = 1;
+    g->ocr = 1;
     g->mcplazy = 1;
     strcpy(g->cphk, "Ctrl+Shift+Space");
+    strcpy(g->selhk, "Win+Alt+E");
 }
 /* default_generation_settings.params from GET /props -> out[NFIELDS] ("" = unknown) */
 static void srv_parse(J *props, char out[][32])
@@ -471,6 +491,8 @@ static void cfg_clamp(Cfg *g)
         g->kbtop = 0;
     if (g->kbtop > 12)
         g->kbtop = 12; /* KB_MAXHITS (kb_ui.h) */
+    if (g->kbsim < 0 || g->kbsim > 95)
+        g->kbsim = g->kbsim < 0 ? 0 : 95;
     if (g->keepthink < 0)
         g->keepthink = 0;
     if (g->keepthink > 2)
@@ -506,7 +528,18 @@ static int cfg_int_ok(const char *s)
    is http, as url_parse reads it) and the host is not this PC or a private network: loopback, 10/8, 172.16/12,
    192.168/16, 169.254/16, 100.64/10 (carrier / VPN), 0.0.0.0, IPv6 ::1, fe80::/10, fc00::/7, a name without a dot
    (a LAN machine), localhost, .local, .lan, .internal, .home.arpa. */
+static int url_public(const char *url);
 static int url_key_exposed(const char *url)
+{
+    size_t n;
+    while (*url == ' ')
+        url++;
+    for (n = 0; n < 8 && tolower((unsigned char)url[n]) == "https://"[n]; n++)
+        ;
+    return n != 8 && url_public(url);
+}
+/* is the URL's host outside this PC and the private networks (the list above)? */
+static int url_public(const char *url)
 {
     static const char *const LOCAL[] = {".localhost", ".local", ".lan", ".internal", ".home.arpa", NULL};
     char host[256];
@@ -516,10 +549,6 @@ static int url_key_exposed(const char *url)
     char x;
     while (*url == ' ')
         url++;
-    for (n = 0; n < 8 && tolower((unsigned char)url[n]) == "https://"[n]; n++)
-        ;
-    if (n == 8)
-        return 0;
     p = strstr(url, "://");
     p = p ? p + 3 : url;
     e = p + strcspn(p, "/?#");

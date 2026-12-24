@@ -201,7 +201,10 @@ static void set_busy(int b)
     SetWindowTextW(B(IDC_SEND), b ? L"Stop" : L"Send");
     InvalidateRect(B(IDC_SEND), NULL, FALSE);
     if (b)
+    {
+        SendMessageW(hChat, EM_HIDESELECTION, TRUE, 0); /* a search hit may be shown (render.h chat_find_jump) */
         act_kick();
+    }
     else
     {
         prompt_sync(0); /* the shown chat may have changed while the reply was worked on */
@@ -724,6 +727,8 @@ static void ag_shared_owner(const Conv *c)
         snprintf(owner, sizeof owner, "%s", c->id);
     }
 }
+static int g_send_literal; /* the next do_send takes a leading '/' as text: no skill, no /agent (selact.h) */
+static char g_send_note[200]; /* added to the next "Generating..." status (kb_ui.h: the search by meaning) */
 static void start_gen_px(int parent, int cont, const char *prefill)
 {
     int lim = ctx_lim(), est;
@@ -777,6 +782,15 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     g_req_notools = g_loop_phase == 1; /* LlamaC Loop handoff notes: tool_choice "none" */
     j->body = build_request(cur, &G);
     g_req_notools = 0;
+    int masked = 0;
+    {
+        char *safe = priv_out(G.url, j->body, &masked); /* privacy_ui.h: the stored chat is not changed */
+        if (safe)
+        {
+            free(j->body);
+            j->body = safe;
+        }
+    }
     /* a request with images / audio is not used for calibration: their tokens are in prompt_n but their base64 is
        not in the character count (measured: one 1280x800 image moved 2.48 to 1.80 chars per token) */
     g_job_chars = g_req_media ? 0 : g_req_chars;
@@ -817,7 +831,15 @@ static void start_gen_px(int parent, int cont, const char *prefill)
     cur->mod = now_ms();
     render_all();
     if (!g_req_fit_elided && !g_req_fit_clipped && !g_req_fit_dropped)
-        set_status(cont ? "Generating (after tool results)..." : "Generating...");
+    {
+        char st[400], m[80] = "";
+        if (masked)
+            snprintf(m, sizeof m, " %d private value(s) masked in what was sent.", masked);
+        snprintf(st, sizeof st, "%s%s%s%s", cont ? "Generating (after tool results)..." : "Generating...", m,
+                 g_send_note[0] ? " " : "", g_send_note);
+        set_status(st);
+    }
+    g_send_note[0] = 0;
     HANDLE h = CreateThread(NULL, 0, worker, j, 0, NULL);
     if (h)
         CloseHandle(h);
@@ -877,6 +899,7 @@ static void queue_att_to_pend(void)
 static int skill_attach(Node *u, const char *text); /* skills.h: "/name" attaches a skill */
 static int agent_cmd_check(const char *text, char *kind, size_t kn, const char **task); /* main_window.h: "/agent" */
 static void agent_cmd_start(int u, const char *kind, const char *task);
+static int g_send_plain; /* the next do_send sends the text alone: no reminder, no knowledge passages (selact.h) */
 static int g_send_mid; /* the next do_send joins a running task between tool rounds (main_window.h MSG_TOOLSDONE) */
 /* what the last do_send did with the text: SEND_REFUSED = not sent, the text is still in the box and g_send_why says
    why ("/agent" without a task, the agent not available); SEND_AGENT = a "/agent" call started */
@@ -1008,7 +1031,7 @@ static void do_send(void)
     }
     char akind[16];
     const char *atask = NULL;
-    int acmd = agent_cmd_check(t, akind, sizeof akind, &atask); /* "/agent kind task": run the agent call directly */
+    int acmd = g_send_literal ? 0 : agent_cmd_check(t, akind, sizeof akind, &atask); /* "/agent kind task": run the agent call directly */
     if (acmd < 0)
     {
         g_send_res = SEND_REFUSED;
@@ -1024,8 +1047,22 @@ static void do_send(void)
         att_add(&cur->n[u], pend[i].kind, pend[i].name, pend[i].data, pend[i].mime);
     if (!acmd)
     {
-        skill_attach(&cur->n[u], t);
-        kb_attach(cur, u, t);
+        if (!g_send_literal)
+            skill_attach(&cur->n[u], t);
+        if (!g_send_plain)
+            kb_attach(cur, u, t);
+        else
+            cur->n[u].remind = xstrdup(""); /* set, so the request does not stamp the Reminder on it */
+    }
+    if (!g_ev_on && !priv_confirm(cur, u))
+    { /* cancelled: the node goes (it is the newest one), the text and the files stay where they were */
+        node_drop_last(cur);
+        g_send_note[0] = 0; /* a note of the search for this message */
+        g_send_res = SEND_REFUSED;
+        snprintf(g_send_why, sizeof g_send_why, "Not sent: the message is still in the box.");
+        set_status(g_send_why);
+        free(txt);
+        return;
     }
     if (!strcmp(cur->name, "New chat"))
     {
@@ -1188,6 +1225,35 @@ static void act_nav(int dir)
     set_status("No branches yet (edit a message or regenerate to create one)");
 }
 static void clip_put(const char *utf8, const char *okmsg);
+/* adds the formatted form of a markdown text to the open clipboard ("HTML Format", its byte offsets in a header):
+   Word, Outlook and other editors paste it, plain-text programs take the CF_UNICODETEXT next to it */
+static void clip_add_html(const char *md)
+{
+    static const char HEAD[] = "Version:0.9\r\nStartHTML:%010u\r\nEndHTML:%010u\r\nStartFragment:%010u\r\nEndFragment:%010u\r\n";
+    static const char A[] = "<html><head><meta charset=\"utf-8\"></head><body><!--StartFragment-->", Z[] = "<!--EndFragment--></body></html>";
+    char *h = mdd_html(md), head[128];
+    UINT cf = RegisterClipboardFormatW(L"HTML Format");
+    unsigned hl = (unsigned)snprintf(head, sizeof head, HEAD, 0u, 0u, 0u, 0u), frag, fend;
+    SB s = {0};
+    HGLOBAL g;
+    frag = hl + (unsigned)(sizeof A - 1);
+    fend = frag + (unsigned)strlen(h);
+    snprintf(head, sizeof head, HEAD, hl, fend + (unsigned)(sizeof Z - 1), frag, fend);
+    sb_puts(&s, head);
+    sb_puts(&s, A);
+    sb_puts(&s, h);
+    sb_puts(&s, Z);
+    g = cf ? GlobalAlloc(GMEM_MOVEABLE, s.n + 1) : NULL;
+    if (g)
+    {
+        memcpy(GlobalLock(g), s.p, s.n + 1);
+        GlobalUnlock(g);
+        if (!SetClipboardData(cf, g))
+            GlobalFree(g);
+    }
+    free(h);
+    free(s.p);
+}
 static void act_copy(void)
 {
     if (!cur)
@@ -1195,7 +1261,13 @@ static void act_copy(void)
     for (int i = cur->leaf; i >= 0 && cur->n[i].role != ROLE_ROOT; i = cur->n[i].parent)
         if (cur->n[i].role == ROLE_ASSIST)
         {
-            clip_put(cur->n[i].content ? cur->n[i].content : "", "Copied last response"); /* CRLF line breaks, like every other copy */
+            const char *md = cur->n[i].content ? cur->n[i].content : "";
+            clip_put(md, "Copied last response (formatted for Word / Outlook, Markdown elsewhere)"); /* CRLF line breaks, like every other copy */
+            if (*md && OpenClipboard(hMain))
+            { /* clip_put emptied it and put the text: this adds the second format */
+                clip_add_html(md);
+                CloseClipboard();
+            }
             return;
         }
 }
@@ -1515,23 +1587,118 @@ static void clip_put(const char *utf8, const char *okmsg)
     free(w);
     free(s.p);
 }
+/* the shown branch as a document: who said what, no tool output or reasoning */
+static void chat_markdown(const Conv *c, SB *o)
+{
+    int *p, n = conv_path((Conv *)c, &p);
+    sb_printf(o, "# %s\n", c->name);
+    for (int i = 0; i < n; i++)
+    {
+        const Node *m = &c->n[p[i]];
+        const char *who = m->role == ROLE_USER ? "You" : m->role == ROLE_ASSIST ? "Assistant" : NULL;
+        if (!who || m->loop || (!(m->content && *m->content) && !m->na))
+            continue;
+        if (m->role == ROLE_ASSIST && m->model && *m->model)
+            sb_printf(o, "\n## %s (%s)\n\n", who, m->model);
+        else
+            sb_printf(o, "\n## %s\n\n", who);
+        if (m->content && *m->content)
+        {
+            sb_puts(o, m->content);
+            sb_putc(o, '\n');
+            mdd_close_fence(m->content, o);
+        }
+        for (int a = 0; a < m->na; a++)
+            sb_printf(o, "\n*Attached: %s*\n", m->att[a].name);
+    }
+    free(p);
+}
+/* writes the markdown text to f, as it is or (docx) as a Word document; 1 = written */
+static int save_markdown(const wchar_t *f, const char *md, int docx)
+{
+    if (!docx)
+        return write_atomic(f, md, strlen(md));
+    MdDoc d;
+    size_t len = 0;
+    char *z;
+    int ok;
+    memset(&d, 0, sizeof d);
+    d.docx = 1;
+    mdd_add(&d, md);
+    z = mdd_docx(&d, &len);
+    ok = write_atomic(f, z, len);
+    free(z);
+    return ok;
+}
+static void save_failed_status(void)
+{
+    char st[200];
+    snprintf(st, sizeof st, "Could not write the file (Windows error %lu): nothing was saved.", GetLastError());
+    set_status(st);
+}
+/* "Save last answer": the newest reply as a Word or Markdown file */
+static void act_save_answer(void)
+{
+    wchar_t f[MAX_PATH] = L"answer.docx";
+    OPENFILENAMEW o;
+    const char *md = NULL;
+    if (!cur)
+        return;
+    for (int i = cur->leaf; i >= 0 && cur->n[i].role != ROLE_ROOT && !md; i = cur->n[i].parent)
+        if (cur->n[i].role == ROLE_ASSIST && cur->n[i].content && *cur->n[i].content)
+            md = cur->n[i].content;
+    if (!md)
+    {
+        set_status("No answer to save yet");
+        return;
+    }
+    memset(&o, 0, sizeof o);
+    o.lStructSize = sizeof o;
+    o.hwndOwner = hMain;
+    o.lpstrFile = f;
+    o.nMaxFile = MAX_PATH;
+    o.lpstrFilter = L"Word document (*.docx)\0*.docx\0Markdown (*.md)\0*.md\0";
+    o.lpstrDefExt = L"docx";
+    o.Flags = OFN_OVERWRITEPROMPT;
+    {
+        char *text = xstrdup(md); /* the dialog pumps messages: the chat may change meanwhile */
+        if (GetSaveFileNameW(&o))
+        {
+            if (save_markdown(f, text, o.nFilterIndex != 2))
+                set_status("Answer saved");
+            else
+                save_failed_status();
+        }
+        free(text);
+    }
+}
 static void act_export(void)
 {
     if (!cur)
         return;
-    wchar_t f[MAX_PATH] = L"conversation.json";
+    wchar_t f[MAX_PATH] = L"conversation";
     OPENFILENAMEW o;
     memset(&o, 0, sizeof o);
     o.lStructSize = sizeof o;
     o.hwndOwner = hMain;
     o.lpstrFile = f;
     o.nMaxFile = MAX_PATH;
-    o.lpstrFilter = L"JSON\0*.json\0";
-    o.lpstrDefExt = L"json";
+    o.lpstrFilter = L"Chat, can be imported again (*.json)\0*.json\0Word document (*.docx)\0*.docx\0Markdown (*.md)\0*.md\0";
+    o.lpstrDefExt = L"json"; /* a name without extension gets the chosen type's */
     o.Flags = OFN_OVERWRITEPROMPT;
     if (!GetSaveFileNameW(&o))
         return;
     SB s = {0};
+    if (o.nFilterIndex == 2 || o.nFilterIndex == 3)
+    {
+        chat_markdown(cur, &s);
+        if (save_markdown(f, sbs(&s), o.nFilterIndex == 2))
+            set_status(o.nFilterIndex == 2 ? "Exported as a Word document" : "Exported as Markdown");
+        else
+            save_failed_status();
+        free(s.p);
+        return;
+    }
     sb_putc(&s, '[');
     conv_json(&s, cur);
     sb_putc(&s, ']');

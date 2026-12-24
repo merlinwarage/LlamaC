@@ -222,6 +222,32 @@ static void att_add(Node *n, int kind, const char *name, const char *data, const
     a->mime = xstrdup(mime ? mime : "");
     a->elided = a->elnew = 0;
 }
+/* takes the newest node out again (it has no replies yet) */
+static void node_drop_last(Conv *c)
+{
+    Node *n;
+    if (c->cnt <= 0 || c->n[c->cnt - 1].nk)
+        return;
+    n = &c->n[--c->cnt];
+    if (n->parent >= 0)
+    {
+        Node *p = &c->n[n->parent];
+        if (p->nk && p->kids[p->nk - 1] == c->cnt)
+            p->nk--;
+    }
+    free(n->content);
+    free(n->reasoning);
+    free(n->kids);
+    free(n->remind);
+    free(n->root);
+    for (int k = 0; k < n->na; k++)
+    {
+        free(n->att[k].name);
+        free(n->att[k].data);
+        free(n->att[k].mime);
+    }
+    free(n->att);
+}
 static Conv *conv_new(void)
 {
     Conv *c = (Conv *)calloc(1, sizeof(Conv));

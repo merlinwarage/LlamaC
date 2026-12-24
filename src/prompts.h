@@ -281,4 +281,13 @@ static const char *CQ_SYS_REPORT =
                 "before you use it. If a real problem holds, write the corrected answer in full: it replaces your " \
                 "answer above. If nothing in it holds, reply with exactly: " CRIT_NOCHANGE
 
+/* ---------- actions on selected text (selact.h): the first line of the user message, the text follows ---------- */
+#define SEL_FIX "Correct the spelling and grammar of the text below. Keep its language, meaning and tone. Reply with the corrected text only."
+#define SEL_EN "Translate the text below into English. Reply with the translation only."
+#define SEL_HU "Translate the text below into Hungarian. Reply with the translation only."
+#define SEL_SUM "Summarize the text below in a few short points, in the language of the text."
+#define SEL_EXPLAIN "Explain the text below in simple words, in the language of the text."
+#define SEL_FORMAL "Rewrite the text below in a clear, formal business style, in the same language. Reply with the rewritten text only."
+#define SEL_REPLY "Draft a reply to the message below, in its language. Reply with the draft only."
+
 #endif /* LLAMAC_PROMPTS_H */

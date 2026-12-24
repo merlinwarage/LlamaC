@@ -22,7 +22,8 @@ The complete description of how LlamaC works: every setting, the exact behaviour
 - **Reasoning sent back.** During tool calls the model gets its own earlier reasoning back (`reasoning_content`), so it keeps its plan from one tool round to the next. **Settings > Reasoning back**: 1 = auto (default): every reply when llama-server's `/props` reports that the chat template keeps old reasoning (`supports_preserve_reasoning`, e.g. Qwen4), otherwise the current turn only. With such a template, reasoning left out later changes the prompt and the server reprocesses the whole previous turn (measured on Qwen4: 4257 tokens / 13 s vs 28 tokens). 2 = every reply always, 0 = never. Old reasoning uses more context and is left out first when a request would not fit. llama-server only; the chat template decides what it uses.
 - **Copilot mode.** LlamaC can live in the tray: a global hotkey opens a small floating panel with the input box that shows the latest exchange. See [Copilot mode](#copilot-mode).
 - **Token confidence.** Words the model was unsure about are shaded. Click one to see the alternatives and continue from another choice.
-- **Search** across chat titles and contents.
+- **Search** across chat titles and contents. Case and accents don't matter: a plain letter typed in the box also matches its accented forms, a typed accented letter matches only itself. Clicking a chat in the results selects the first hit in the chat view and scrolls to it.
+- **Office-friendly output.** **Copy** puts the reply on the clipboard as Markdown text and as HTML, so Word and Outlook keep headings, lists and tables. The cog menu's **Save last answer...** writes `.docx` or `.md`; **Export this chat...** offers WebUI JSON, `.docx` or `.md` (only JSON can be imported again). The `.docx` writer is built in; Office is not needed.
 - **WebUI-compatible import/export** of chats as JSON.
 - **Chat list scrolling.** The wheel and the scroll bar arrows move the list at once (by the system's wheel lines, summed for touchpads) instead of Windows' list box animation, which blocked the window for 150-310 ms per notch (measured with 300 chats; painting the visible rows takes ~1 ms). The list stays where you scrolled when it updates after a reply or tool round; it follows the open chat only when you open another one, or when the open chat was on screen and moves (it goes to the top after a reply).
 - **Opening big chats.** The chat view is built with its display frozen and laid out once at the end: a 0.9 MB chat with 241 messages opens in ~1.8 s instead of 8-10 s, with the same look.
@@ -38,7 +39,7 @@ The complete description of how LlamaC works: every setting, the exact behaviour
 
 - **Tool calling.** Built-in file tools and MCP servers (stdio and HTTP), with a per-call approval card. See [Tools](#tools-file-access-and-mcp).
 - **Long-term memory.** Facts the model saves are stored locally and injected into every chat. See [Memory](#long-term-memory).
-- **Knowledge folder.** Point LlamaC at a folder of documents; passages that match your message are attached to it automatically. No embedding model, works with any model. See [Knowledge folder](#knowledge-folder).
+- **Knowledge folder.** Point LlamaC at a folder of documents; passages that match your message are attached to it automatically. Works with any model; an embedding model is optional, for search by meaning. See [Knowledge folder](#knowledge-folder).
 - **Context management for small models.** Old tool results are shortened before anything is summarized, every request is fitted into the context, and a gauge shows how full it is. See [Context compression](#context-compression) and [Getting the most from small models](#getting-the-most-from-small-models).
 - **LlamaC Loop.** Tasks far larger than the context window: near the limit the model writes handoff notes and the work continues in a new chat with an empty context. Your messages, the plan, the files touched and the recent commands are carried over exactly. See [LlamaC Loop](#llamac-loop-long-tasks-in-fresh-sessions).
 - **File checkpoints.** Files changed by tools are saved first. Going back to an earlier message can restore them.
@@ -46,6 +47,7 @@ The complete description of how LlamaC works: every setting, the exact behaviour
 - **Guides** let you keep longer instructions in separate Markdown files and load them only when needed.
 - **Skills** in the Agent Skills format (`SKILL.md` folders) from the project and from `%USERPROFILE%\.agents\skills`: tick the ones the model may use, or type `/name` to use one once. See [Skills](#skills).
 - **AGENTS.md** from the root folder and from `%USERPROFILE%\.agents` is added to the system prompt when it exists. See [AGENTS.md](#agentsmd).
+- **Check before sending** to a server on the internet: identifiers and secrets are found by pattern and can be masked. See [Check before sending](#check-before-sending).
 
 ### Rendering and attachments
 
@@ -61,7 +63,7 @@ The complete description of how LlamaC works: every setting, the exact behaviour
   `type` is `bar` (also `column`, `stacked_bar`), `line` (also `area`) or `pie` (also `donut`); without it, `bar`. Each series has one value per label (`null` is a gap in a line), at most 8 series (one palette colour each, never repeated) and 500 labels; a pie takes one series of values that are not negative, and more than 8 slices fold into "Other". A short `unit` (4 bytes at most, e.g. `%`, `EUR`, `h`) follows the values; a longer one becomes the axis title. Also accepted, because models write them: one top-level `values` array, `[{"label": "A", "value": 30}, ...]`, and the Chart.js shape (`data.labels`, `data.datasets[].label / data`, `options.plugins.title.text`). Numbers written as strings (`"12.5"`) count.
 - **Clickable links.** `[text](url)` links and bare `http(s)://` URLs open in your default browser. Only `http`, `https` and `mailto` links are opened.
 - **Attachments.** Images, audio (`.mp3`, `.wav`), text files and **PDF / DOCX / XLSX** (attached as their text), via the button, drag and drop onto the window, the input box or the chat view, a long paste that becomes an attachment, or **Ctrl+V of a screenshot or of files copied in Explorer**. While attachments are waiting, the **+** button lists them, so you can remove one or all before sending.
-- **Documents.** PDF, DOCX and XLSX are read as text, by the file tools and as attachments, with no other software installed.
+- **Documents.** PDF, DOCX and XLSX are read as text, by the file tools and as attachments, with no other software installed. Scanned PDFs are recognised with Windows OCR. See [Scanned PDFs](#scanned-pdfs).
 
 ### Configuration and portability
 
@@ -133,11 +135,32 @@ Under **Settings > Connection**, set **Provider** to **OpenAI-compatible API**. 
 
 Use a cloud API only for content you are allowed to share with that provider.
 
+### Check before sending
+
+**Settings > Connection > Check data sent to internet servers** (`pcheck`, on by default) applies when the Server URL's host is on the internet (not this PC or a private network, as defined under *Switching between servers* above), and to Ollama models whose name ends in `-cloud` or `:cloud`. It works with every provider.
+
+**What is recognised:**
+
+- Hungarian TAJ numbers (check digit verified) and tax ID numbers (check digit verified), ID card numbers.
+- IBANs and payment card numbers (check digits verified).
+- E-mail addresses (`example.*` and `users.noreply` addresses are skipped).
+- Phone numbers written internationally (`+...`) or in the Hungarian `06` form.
+- Private key blocks, API keys and tokens of known shapes, `Bearer` tokens, and passwords, passphrases, keys and tokens written as `password=...`, `"api_key": "..."` or similar. What looks like source code, a path, a label or a type name (`"token": "string"`) is left alone.
+
+**How it works:**
+
+- Before a message is sent, the branch of the chat (messages, reasoning, tool calls and text attachments) is scanned. Values not yet decided are listed, and you choose **Mask and send**, **Send unchanged** or **Cancel**. The choice applies to that value until LlamaC exits.
+- Every request body is masked again as it goes out, except for values you chose to send unchanged. This covers what arrives without a send: tool results, the system prompt, memory, compression, `summarize_file`, sub-agents and embeddings. The status line says how many values were masked.
+- The server gets placeholders such as `[PRIVATE_EMAIL_1]`. Replies and tool-call arguments are restored before they are shown, saved or run, so the chat file holds the real values. While a reply streams, the placeholders are visible until it ends. A placeholder the model wrote without its brackets or with escaped ones is restored too; for keys and passwords the brackets are needed, because `PRIVATE_KEY_1` is also a likely variable name.
+- In tool-call arguments a masked bare number becomes a string, so the arguments stay valid JSON.
+
+**Limits:** it finds patterns, not meaning. Names, addresses, health details and other free-text personal data are not found. Images and audio are not checked, and neither is anything sent by MCP servers, commands or web requests made by tools. It does not replace deciding what may go to a provider.
+
 ## Settings
 
 **Connection** has the **Provider** (llama.cpp, OpenAI-compatible API, or Ollama), the server URL, the API key (stored encrypted for your Windows account) and the **Model**, which is normally picked from the list in the main window.
 
-Settings is one scrolling page of sections: **Connection**, **Prompts**, **Sampling**, **Request & template**, **Context & compression**, **Knowledge folder**, **Tools & memory**, **LlamaC Loop**, **Display**, **Copilot** and **Updates**. The list on the left highlights the section in view; click one to glide there (Up / Down / Home / End work when the list has the focus). Each setting is a card with a short description; hover the card or its control for the full explanation of what it does and what an empty value or `0` means. On/off settings are switches, and a click anywhere on the card flips them. Folder fields (KV slot folder, knowledge folder) have a **Browse...** button that opens a folder picker. Nothing is applied until **OK**.
+Settings is one scrolling page of sections: **Connection**, **Prompts**, **Sampling**, **Request & template**, **Context & compression**, **Knowledge folder**, **Scanned documents**, **Tools & memory**, **LlamaC Loop**, **Display**, **Copilot** and **Updates**. The list on the left highlights the section in view; click one to glide there (Up / Down / Home / End work when the list has the focus). Each setting is a card with a short description; hover the card or its control for the full explanation of what it does and what an empty value or `0` means. On/off settings are switches, and a click anywhere on the card flips them. Folder fields (KV slot folder, knowledge folder) have a **Browse...** button that opens a folder picker. Nothing is applied until **OK**.
 
 **Search**: the box above the section list (`Ctrl+F` anywhere in Settings) filters the page as you type. A setting stays when every word you type occurs in its name, description, tooltip or settings-file key, or in the name of its section (so `sampling` keeps the whole Sampling section). The list then shows only the sections that still have settings. `Enter` moves to the first setting found, `Esc` clears the search (a second `Esc` closes Settings).
 
@@ -176,6 +199,16 @@ Turn on **Copilot mode** under **Settings > Copilot** to keep LlamaC in the tray
 - Turning **Copilot mode** on and pressing **OK** switches to the panel at once. After **Open app**, the **Copilot** button in the main window's header (shown only in copilot mode) brings the panel back, as the hotkey does.
 - Closing or minimizing the main window keeps LlamaC in the tray. To quit, use **Exit** in the tray icon's menu (right-click).
 - Hotkey format: modifiers `Ctrl`, `Alt`, `Shift`, `Win` plus a key (`A`-`Z`, `0`-`9`, `F1`-`F24`, `Space`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, `Pause`), for example `Win+Alt+L` or `F9`. If another program already uses it, the status line says so. Avoid `Ctrl+Alt` combinations on keyboards with AltGr.
+
+### Actions on selected text
+
+With Copilot mode on, a second hotkey (**Selected-text hotkey**, `selhk`, default `Win+Alt+E`; empty = off) works on the text selected in another program.
+
+- LlamaC waits for the hotkey's modifier keys to be released, sends `Ctrl+Insert` to the program (not `Ctrl+C`, which would interrupt a running program in a terminal), reads the text and puts the previous clipboard contents back. Windows clipboard history, when on, keeps its own copy. Programs running as administrator do not accept the keystroke. At most 200,000 characters are taken.
+- A menu appears at the mouse pointer: **Fix spelling and grammar**, **Translate to English**, **Translate to Hungarian**, **Summarize**, **Explain**, **Make it formal**, **Draft a reply**, **With a saved prompt**, **Ask about it...**.
+- Each action starts a new chat and shows it in the panel. The ready-made actions send a fixed instruction and the text, with tools set to None and without a saved prompt, reminder or knowledge passages. A saved prompt brings its own tool set. **Ask about it...** attaches the text and waits for your question. What you had typed or attached stays in the input box, also when you cancel the check before sending. Selected text that starts with `/` is sent as text, not run as a command. While a LlamaC dialog is open the hotkey does nothing.
+- **Paste back** (panel header) puts the last answer on the clipboard, brings the program forward and sends `Ctrl+V`. Into a terminal window nothing is pasted (pasted lines would run): paste it yourself. The answer is pasted as the model wrote it, Markdown included, and stays on the clipboard.
+- The check before sending applies to these chats too.
 
 ## Tools: file access and MCP
 
@@ -250,7 +283,7 @@ File tools work only inside the **root folder**, chosen with the folder button l
     - **Word:** paragraphs, with headings as `#`, list items as `-`, and table cells separated by `|`.
     - **Excel:** every sheet, one line per row (`12: A12 | B12 | ...`).
 
-    Not supported: scanned PDFs (no text layer; llamac says so), encrypted PDFs, and the old `.doc` / `.xls` formats.
+    Scanned PDFs are recognised with [Windows OCR](#scanned-pdfs) when it is on. Not supported: encrypted PDFs, and the old `.doc` / `.xls` formats.
 
 - `write_file` with `append` writes the new lines with the file's own line breaks (CRLF or LF, taken from its start), and the result says when it converted them. When the file does not end with a line break and the content does not start with one, the text continues the file's last line (nothing is inserted: a file written in parts may be split mid-line) and the result says so. `edit_file` and `multi_edit` write `new_text` with the line break used where `old_text` matched (a one-line `old_text` replaced by several lines no longer puts LF lines into a CRLF file). `read_file` with `line_numbers` shows CRLF lines without the `\r`.
 - `multi_edit` applies all its edits in memory first. If one does not match, nothing is written and the error names that edit. The approval card shows the diff of all edits together.
@@ -398,7 +431,7 @@ llamac keeps a small local memory so the model remembers you across chats.
 
 ## Knowledge folder
 
-Set a folder under **Settings > Knowledge folder** (**Use the knowledge folder** is on by default). When you send a message, llamac searches the folder's documents for passages that match it and attaches the best ones to the message, shown as `knowledge: file, line` under it. No embedding model or second server is needed, so it works with any model, also one without tool support.
+Set a folder under **Settings > Knowledge folder** (**Use the knowledge folder** is on by default). When you send a message, llamac searches the folder's documents for passages that match it and attaches the best ones to the message, shown as `knowledge: file, line` under it. By default no embedding model or second server is needed, so it works with any model, also one without tool support.
 
 - **What is read:** PDF, DOCX and XLSX (as text, like attachments) and any other non-binary file, in all subfolders. Hidden files, folders starting with a dot, `node_modules`, Office lock files (`~$...`), files over 50 MB and files beyond the first 20,000 are skipped.
 - **Indexing** runs in the background: at start, after **OK** in Settings, and at most once a minute when you send (files added since then count from the next message on). The extracted text is cached in `data\kb\`, so only new and changed files are read again. The status bar shows the progress and the result.
@@ -407,7 +440,27 @@ Set a folder under **Settings > Knowledge folder** (**Use the knowledge folder**
 - **Passages per message** (default 4, at most 12): each is about 1200 characters, roughly 300 tokens, cut at paragraphs and headings; the heading above a passage is included.
 - Passages are stored with the message, so a regenerate sends the same text and the server's prompt cache stays valid. Messages starting with `/` (skills) are not searched.
 - Indexing also builds a word index in memory (about a quarter of the text size; built in about 8 ms per MB of text, in the background). A search with it takes about 1 ms per MB of text on one core (measured: 105 MB in 84-122 ms, 12 MB in 9 ms), without it (a folder of mostly unique tokens such as hex or base64) about 3.5 ms per MB. The hits are the same either way.
-- It matches words, not meaning: "vacation" does not find a document that only says "annual leave".
+- The word search matches words, not meaning: "vacation" does not find a document that only says "annual leave". Search by meaning, below, does.
+
+### Search by meaning
+
+**Search by meaning too** (`kbemb`, off by default) compares passages with the message through an embedding model, in addition to the word search.
+
+- **Server:** **Embeddings server** (`kbemburl`), empty = the chat server. The request goes to `<URL>/embeddings` for a base URL with a version path, else `<URL>/v1/embeddings`, with the API key saved for that address. **Embedding model** (`kbembmodel`) is required by Ollama and APIs; llama-server serves the model it was started with (start it with `--embeddings`).
+- **Indexing:** every passage (at most 6,000 bytes of each) is embedded in the background, 16 per request; a refused batch is retried one by one with shorter cuts. A passage refused at every length is left to the word search; three in a row stop the indexing. After a failure the next try comes in 2 minutes at the earliest, then the wait doubles up to 30 minutes; **OK** in Settings tries at once. The vectors are cached in `data\kb\vec-*.bin`, so only new or changed passages are sent again. When the server returns vectors of another length, everything is embedded again; another model with the same length cannot be noticed, so change **Embedding model** too, or delete the `vec-*.bin` files.
+- **Search:** the message is embedded (8 s timeout). Passages whose cosine similarity is at least **Least similarity** (`kbsim`, default 50%) and within 10 points of the best are merged with the word search hits by reciprocal rank fusion. The status line shows the best similarity. When the server fails, the word search alone is used and the status line says why; it is not asked again for a minute, so messages are not held up.
+- **Privacy:** the whole folder's text goes to the embeddings server. When that server is on the internet, Settings asks on **OK** before this starts, and the values found by [Check before sending](#check-before-sending) are masked.
+- The right threshold depends on the embedding model. Tested against a mock embeddings server only, not a real llama-server, Ollama or cloud embedding model.
+
+### Scanned PDFs
+
+A PDF with almost no text is taken to be scanned and is recognised with the PDF renderer and OCR engine built into Windows 10 and later (**Settings > Scanned documents**: `ocr`, on by default; `ocrlang`, e.g. `hu` or `en-US`, empty = the Windows user languages). No third-party code, and nothing leaves the PC. It applies to attachments, the file tools and the knowledge folder.
+
+- At most 50 pages; a note says when there were more. About half a second a page (one test on one machine).
+- The OCR language needs the Windows language feature with optical character recognition; without it the Windows user languages are used and the text says so.
+- The last 4 results are kept in memory, so reading a long scanned PDF in parts does not repeat the recognition.
+- A PDF that has text pages and scanned pages is read as text only.
+- Recognition makes mistakes, also with accented letters: verify names and numbers against the original.
 
 ## Context compression
 
@@ -535,6 +588,7 @@ Then rebuild.
 | `Shift+F10`                   | Menu for the selected chat in the list (right-click works too)                                                  |
 | `Ctrl+Shift+Space` (default)  | Copilot mode: show / hide the floating panel (set under Settings)                                               |
 | `Esc` in the copilot panel    | Hide the panel                                                                                                  |
+| `Win+Alt+E` (default)         | Copilot mode: actions on the text selected in another program                                                   |
 | `Ctrl+F` in Settings          | Search settings (`Enter`: first match, `Esc`: clear the search)                                                 |
 
 ## Project layout
@@ -553,6 +607,7 @@ src/
   json.h            tiny JSON DOM parser
   provider.h        what differs between llama.cpp, OpenAI-compatible APIs and Ollama
   config.h          settings struct, field table, serialisation
+  privacy.h         finds identifiers and secrets by pattern, masks and restores them (portable)
   prompts.h         texts llamac writes into the model's context (summary, system parts, loop, sub-agents)
   chat_tree.h       conversation tree, attachments
   regex.h           linear-time regex and glob matcher (grep, glob, find_symbol)
@@ -560,11 +615,14 @@ src/
   inflate.h         DEFLATE decoder for ZIP and PDF streams
   docs.h            text from PDF, DOCX and XLSX
   kb.h              knowledge folder: chunking, trigram search, follow-up detection
+  kb_vec.h          knowledge folder: embedding cache, similarity, merging with the word search (portable)
   tools_core.h      JSON dump, streamed tool_calls accumulator, UTF-8 sanitiser, tool-call repair and diagnostics
   request.h         request body and /apply-template builders
   chat_io.h         WebUI-compatible import/export
   win_base.h        Windows includes, control IDs, global state
   win_util.h        UTF-8/16, file I/O, base64
+  privacy_ui.h      when the privacy check applies, the question before a send
+  pdfocr.h          Windows PDF rendering and OCR, called from C
   theme.h           colours, DWM frame, owner-drawn controls
   richtext.h        RichEdit output primitives, scroll keeping, smooth follow (glide)
   highlight.h       syntax highlighter
@@ -590,11 +648,13 @@ src/
   research.h        agent tool: sub-agents (research, review, check) with their own context
   tools_dlg.h       Built-in tools dialog (shared check-list window)
   skills.h          Agent Skills: discovery, use_skill tool, Skills dialog, /name
+  ocr_ui.h          OCR of scanned PDFs: hook into docs.h, waiting
   kb_ui.h           knowledge folder: indexing thread, text cache, passages attached on send
   presets.h         saved prompts, the prompt of each chat (P button), global values
   settings_ui.h     settings dialog, its search, and the prompt editor
   askview.h         the approval / question card above the input box (tool approvals, ask_user)
   copilot.h         copilot mode: tray icon, global hotkey, floating panel
+  selact.h          actions on text selected in another program, paste back
   update.h          app update: check at start, download, swap llamac.exe, restart
   conv_ui.h         chat list mouse and keys, selecting several chats, deleting, list menu
   planview.h        the plan card above the input box (latest update_plan checklist)
@@ -603,6 +663,7 @@ src/
   compact.h         chat compression (tool-result stubs, streaming summary)
   loop.h            LlamaC Loop, portable: handoff note, plan / files / commands from the tool log
   update_core.h     app update, portable: version compare, release JSON, SHA-256, zip checks
+  md_doc.h          Markdown to HTML (clipboard) and .docx (portable)
   chart_core.h      charts, portable: ```chart JSON -> layout (ticks, labels, bars, lines, donut) as drawing ops
   loop_ui.h         LlamaC Loop: handoff trigger, new session, plan nudges
   ctxview.h         "What is in the context" window
@@ -617,13 +678,16 @@ tests/
   loop_tests.c      LlamaC Loop: what is carried over, plan, note round trip, copied ranges, chat file fields
   update_tests.c    app update: versions, release JSON, SHA-256, CRC-32, zip and program checks
   chart_tests.c     charts: spec shapes and errors, ticks, number labels, layout inside the picture
+  privacy_tests.c   what is recognised and what is not, masking and restoring, JSON bodies
+  mddoc_tests.c     HTML and .docx output
+  kbvec_tests.c     embedding replies, cache file, ranking and merging
   toolcall_tests.c  tool calls: JSON error position, argument repair, name suggestions, calls in text, repeated calls,
                     MCP servers on demand (which ones, tool query, arguments checked against the schema)
   eval/             fixed tasks run through the real app (run_eval.py, see "Measuring changes")
   make_doc_fixtures.py  writes the test documents (Python standard library only)
 ```
 
-The portable modules (`util`, `json`, `config`, `chat_tree`, `regex`, `textops`, `inflate`, `docs`, `kb`, `tools_core`, `request`, `chat_io`, `loop`, `update_core`, `chart_core`) use no Windows APIs. The tests build with `cl /nologo /W3 /utf-8 tests\textops_tests.c` (likewise `request_tests.c`, `docs_tests.c`, `skills_tests.c`, `kb_tests.c`, `loop_tests.c`, `update_tests.c`, `chart_tests.c` and `toolcall_tests.c`) and need no Windows UI. `kb_tests.exe file...` also times a search over the given files. `docs_tests` needs `python tests\make_doc_fixtures.py <folder>` first. It also checks `<folder>\browser.pdf` if present, a page printed with `msedge --headless --print-to-pdf`.
+The portable modules (`util`, `json`, `config`, `chat_tree`, `regex`, `textops`, `inflate`, `docs`, `kb`, `tools_core`, `request`, `chat_io`, `loop`, `update_core`, `chart_core`, `privacy`, `md_doc`, `kb_vec`) use no Windows APIs. The tests build with `cl /nologo /W3 /utf-8 tests\textops_tests.c` (likewise `request_tests.c`, `docs_tests.c`, `skills_tests.c`, `kb_tests.c`, `loop_tests.c`, `update_tests.c`, `chart_tests.c`, `privacy_tests.c`, `mddoc_tests.c`, `kbvec_tests.c` and `toolcall_tests.c`) and need no Windows UI. `kb_tests.exe file...` also times a search over the given files. `docs_tests` needs `python tests\make_doc_fixtures.py <folder>` first. It also checks `<folder>\browser.pdf` if present, a page printed with `msedge --headless --print-to-pdf`.
 
 For developers: building with `/DLLAMAC_TOOLTEST` adds `llamac.exe --tool <name> <args.json> <out.txt>`. It runs one built-in tool with the saved settings, without approval dialogs, and writes the result to a file. Release builds do not contain it.
 
@@ -654,6 +718,7 @@ Each run gets its own folder (under `%TEMP%\llamac-eval` unless `--out` is given
 | `POST /apply-template`                  | Renders the chat template without running inference                                                                               |
 | `POST /tokenize`                        | Token counts in the context window                                                                                                |
 | `POST /slots/0?action=save` / `restore` | KV cache per chat (optional, needs `--slot-save-path`)                                                                            |
+| `POST /v1/embeddings`                   | Search by meaning in the knowledge folder (optional; may be another server, any provider)                                         |
 
 Only parameters you set in the client are included in the request. When tools are enabled, the request also carries the `tools` array, and tool results are sent back as `tool` messages.
 
@@ -682,7 +747,9 @@ Token counts come from the `usage` chunk at the end of the stream, instead of ll
 - The **Verify command** runs without asking after file changes, because you typed it yourself. Choose it with care.
 - With a **KV slot folder** set, llamac deletes files in that folder, but only ones named `llamac-*.bin`.
 - File checkpoints (`data\checkpoints\`) keep earlier versions of changed files. Delete a chat to remove its checkpoints.
-- With a **knowledge folder**, passages of its documents are sent to the server with your messages and saved in the chat files, and their extracted text is cached in `data\kb\`. Choose a folder whose contents may go to that server.
+- With a **knowledge folder**, passages of its documents are sent to the server with your messages and saved in the chat files, and their extracted text is cached in `data\kb\`. Choose a folder whose contents may go to that server. With **Search by meaning too**, the whole folder's text goes to the embeddings server.
+- **Check before sending** is pattern matching. It reduces accidents; it does not make a server on the internet safe for personal or confidential data.
+- **Actions on selected text** read the selection of another program only when you press the hotkey.
 - The update check contacts `api.github.com` at every start unless **Check for updates at start** is off. An update is checked against the SHA-256 that GitHub lists for the file, over HTTPS; the exe is not code-signed, so this trusts GitHub and the repository owner.
 - With **Provider** set to a cloud API, everything in a chat leaves your computer: messages, attachments, knowledge passages, file contents read by tools, tool results and screenshots. The API key is stored encrypted with Windows DPAPI for your account, but it is shown in plain text in the Settings dialog.
 
@@ -691,9 +758,9 @@ Token counts come from the `usage` chunk at the end of the stream, instead of ll
 - Windows only (Win32, WinHTTP, RichEdit, DWM).
 - Tools need a model with tool-calling support and `llama-server --jinja`.
 - MCP support covers tools only (no resources, prompts or sampling), and server-initiated requests other than `ping` are declined.
-- PDF, DOCX and XLSX are read as text only: no OCR for scanned PDFs, no images, no layout beyond lines, paragraphs, table cells and rows. Encrypted PDFs and the old `.doc` / `.xls` formats are not supported.
+- PDF, DOCX and XLSX are read as text only (scanned PDFs through OCR, at most 50 pages): no images, no layout beyond lines, paragraphs, table cells and rows. Encrypted PDFs and the old `.doc` / `.xls` formats are not supported.
 - Token confidence works only in requests without tools (a llama-server restriction).
 - Attachments are limited to 100 MB per file and 16 per message (the 17th is not added; the status line says so). Text attachments are read as UTF-8; a UTF-16 file (with BOM) or a file that is not valid UTF-8 is converted (the latter from the Windows code page), a file with NUL bytes is treated as binary. A chat file (attachments are stored in it as base64) is loaded up to 1 GB (`CHAT_MAX_BYTES`, storage.h); a larger one is still saved, with a status warning, but not loaded. Chat files that cannot be loaded (too large, damaged JSON) are listed in a warning at start-up and left unchanged.
 - Markdown rendering is a lightweight subset, not a full CommonMark implementation. Code fences follow CommonMark: backticks or tildes, closed only by the same character at least as often, with nothing after it. Their indentation is not checked.
-- The knowledge folder matches words, not meaning, and recognises a follow-up only by words such as _it_ or _that_; a follow-up without one ("Part-timers?") is searched on its own.
+- Without **Search by meaning too** the knowledge folder matches words, not meaning. It recognises a follow-up only by words such as _it_ or _that_; a follow-up without one ("Part-timers?") is searched on its own.
 - OpenAI-compatible APIs get only the standard Chat Completions fields; llama-server features (token shading, KV cache per chat, Template viewer, Think off, extra samplers) are off there. Anthropic's native Messages API is not supported, only its OpenAI-compatible endpoint, which does not return Claude's thinking.

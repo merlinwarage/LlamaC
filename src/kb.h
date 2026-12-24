@@ -102,8 +102,8 @@ static unsigned kb_fold(unsigned c)
         return 0; /* punctuation, symbols, arrows, box drawing, CJK punctuation, private use, BOM */
     return c;
 }
-/* decodes the UTF-8 character at s[*i] (moving *i past it) and folds it */
-static unsigned kb_next(const char *s, size_t n, size_t *i)
+/* decodes the UTF-8 character at s[*i] (moving *i past it); a broken byte is 0 */
+static unsigned u_dec(const char *s, size_t n, size_t *i)
 {
     const unsigned char *p = (const unsigned char *)s + *i;
     unsigned c = p[0];
@@ -131,7 +131,85 @@ static unsigned kb_next(const char *s, size_t n, size_t *i)
     else if (c >= 0x80)
         c = 0; /* a stray continuation byte */
     *i += l;
-    return kb_fold(c);
+    return c;
+}
+/* decodes the UTF-8 character at s[*i] (moving *i past it) and folds it */
+static unsigned kb_next(const char *s, size_t n, size_t *i) { return kb_fold(u_dec(s, n, i)); }
+
+/* ---------- finding a typed text (chat search) ----------
+   Case is ignored for Latin, Greek and Cyrillic letters. A plain letter in the typed text also finds its accented
+   forms ("arajanlat" finds the accented Hungarian word); a typed accented letter finds only itself. Everything else
+   (spaces, punctuation) must match as typed. */
+static unsigned u_lower(unsigned c)
+{
+    if (c < 0x80)
+        return c >= 'A' && c <= 'Z' ? c + 32 : c;
+    if ((c >= 0xC0 && c <= 0xDE && c != 0xD7) || (c >= 0x391 && c <= 0x3A9) || (c >= 0x410 && c <= 0x42F))
+        return c + 0x20;
+    if (c >= 0x400 && c <= 0x40F)
+        return c + 0x50;
+    if (c == 0x130)
+        return 'i';
+    if (c == 0x178)
+        return 0xFF;
+    if ((c >= 0x100 && c <= 0x137) || (c >= 0x14A && c <= 0x177))
+        return c | 1; /* pairs: even upper, odd lower */
+    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E))
+        return (c & 1) ? c + 1 : c; /* pairs: odd upper */
+    return c;
+}
+#define UF_MAX 256
+typedef struct
+{
+    unsigned q[UF_MAX];
+    int n;
+    unsigned char first[256]; /* bytes a match can start with: the others are skipped without decoding */
+} UFind;
+static void ufind_init(UFind *f, const char *needle)
+{
+    size_t i = 0, n = strlen(needle);
+    f->n = 0;
+    while (i < n && f->n < UF_MAX)
+        f->q[f->n++] = u_lower(u_dec(needle, n, &i));
+    for (unsigned c = 0; c < 256; c++) /* a letter also finds its accented forms, 0 (a broken byte) other broken ones */
+        f->first[c] = f->n && (c < 0x80 ? u_lower(c) == f->q[0]
+                                        : !f->q[0] || (c >= 0xC0 && (f->q[0] >= 0x80 || (f->q[0] >= 'a' && f->q[0] <= 'z'))));
+}
+static int u_same(unsigned q, unsigned h)
+{
+    h = u_lower(h);
+    return h == q || (q >= 'a' && q <= 'z' && h >= 0xC0 && kb_fold(h) == q);
+}
+/* the first match in hay[0, n): 1 and its byte offset and length; an empty needle never matches */
+static int ufind(const UFind *f, const char *hay, size_t n, size_t *at, size_t *len)
+{
+    size_t i = 0;
+    if (!f->n)
+        return 0;
+    while (i < n)
+    {
+        size_t start, j;
+        int k = 1;
+        while (i < n && !f->first[(unsigned char)hay[i]])
+            i++;
+        if (i >= n)
+            break;
+        start = i;
+        if (!u_same(f->q[0], u_dec(hay, n, &i)))
+            continue;
+        for (j = i; k < f->n && j < n; k++)
+            if (!u_same(f->q[k], u_dec(hay, n, &j)))
+                break;
+        if (k == f->n)
+        {
+            if (at)
+                *at = start;
+            if (len)
+                *len = j - start;
+            return 1;
+        }
+    }
+    return 0;
 }
 static unsigned kb_h3(unsigned a, unsigned b, unsigned c)
 {

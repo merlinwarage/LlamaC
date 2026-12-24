@@ -14,6 +14,7 @@
 #define CP_EDGE 6   /* left / right border that resizes the width */
 #define CP_MINW 460 /* narrowest panel */
 #define CP_HK_ID 1  /* RegisterHotKey id on hMain */
+#define CP_SELHK_ID 2 /* ... of the actions on selected text (selact.h) */
 #define CP_TIMER 1  /* panel timer: grows the chat area with the answer */
 
 static int g_cp_chatH;    /* height of the chat area; 0 = collapsed (header + composer only) */
@@ -22,6 +23,10 @@ static int g_cp_exnode = -1;
 static int g_cp_sizing; /* the user is moving / resizing the panel */
 static int g_cp_tray;   /* tray icon added */
 static int g_cp_hk;     /* hotkey registered */
+static int g_cp_selhk;  /* selected-text hotkey registered */
+static int g_cp_pastevis; /* the Paste back button is shown */
+static int sel_paste_ready(void); /* selact.h */
+static void sel_paste(void);
 static int g_cp_exit;   /* Exit from the tray menu: WM_CLOSE really closes */
 static UINT g_msgTaskbar; /* "TaskbarCreated": Explorer restarted, the tray icon must be added again */
 static RECT cp_rcTools, cp_rcBox;
@@ -89,6 +94,25 @@ static int cp_hk_parse(const char *s, UINT *mods, UINT *vk)
     if (!*mods && !(*vk >= VK_F1 && *vk <= VK_F24) && *vk != VK_PAUSE)
         return 0; /* a bare letter or Space would stop working everywhere else */
     return 1;
+}
+static void selhk_apply(void)
+{
+    UINT mods, vk;
+    char msg[200];
+    if (g_cp_selhk)
+    {
+        UnregisterHotKey(hMain, CP_SELHK_ID);
+        g_cp_selhk = 0;
+    }
+    if (!G.copilot || !G.selhk[0])
+        return;
+    if (cp_hk_parse(G.selhk, &mods, &vk) && RegisterHotKey(hMain, CP_SELHK_ID, mods | MOD_NOREPEAT, vk))
+        g_cp_selhk = 1;
+    else
+    {
+        snprintf(msg, sizeof msg, "Selected-text hotkey %.60s is not valid or taken by another program - see Settings > Copilot.", G.selhk);
+        set_status(msg);
+    }
 }
 static void cp_hk_apply(void)
 {
@@ -255,10 +279,12 @@ static void cp_layout(void)
     GetClientRect(hPanel, &rc);
     W = rc.right;
     cw = W - 2 * CP_PAD;
-    { /* header: [LlamaC  status ...........] [Copy] [New] [Open app] [Hide] */
-        const int ids[] = {IDC_CP_HIDE, IDC_CP_OPEN, IDC_CP_NEW, IDC_CP_COPY};
+    { /* header: [LlamaC  status ...........] [Paste back] [Copy] [New] [Open app] [Hide] */
+        const int ids[] = {IDC_CP_HIDE, IDC_CP_OPEN, IDC_CP_NEW, IDC_CP_COPY, IDC_CP_PASTE};
         x = W - 8;
-        for (int i = 0; i < 4; i++)
+        g_cp_pastevis = sel_paste_ready();
+        ShowWindow(GetDlgItem(hPanel, IDC_CP_PASTE), g_cp_pastevis ? SW_SHOWNA : SW_HIDE);
+        for (int i = 0; i < 4 + g_cp_pastevis; i++)
         {
             HWND b = GetDlgItem(hPanel, ids[i]);
             int bw = cp_btn_w(b);
@@ -338,6 +364,8 @@ static void cp_fit(void)
     int want = 0, ex = cur ? cp_last_user(cur) : -1;
     if (!g_cp_on || !hPanel || g_cp_sizing)
         return;
+    if (sel_paste_ready() != g_cp_pastevis)
+        cp_layout();
     if (cur && cur->leaf != cur->root)
     {
         RECT wk;
@@ -491,6 +519,9 @@ static LRESULT CALLBACK PanelProc(HWND h, UINT m, WPARAM w, LPARAM l)
         case IDC_CP_COPY:
             act_copy();
             return 0;
+        case IDC_CP_PASTE:
+            sel_paste();
+            return 0;
         case IDC_CP_NEW:
             new_chat();
             return 0;
@@ -531,6 +562,7 @@ static void cp_create(void)
     hPanel = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"LCPanel", L"LlamaC", WS_POPUP | WS_CLIPCHILDREN, 0, 0, 680, 120, NULL, NULL, hi, NULL);
     if (!hPanel)
         return;
+    main_tip(mkbtn(hPanel, L"Paste back", IDC_CP_PASTE), "Put the answer into the program the selected text came from");
     main_tip(mkbtn(hPanel, L"Copy", IDC_CP_COPY), "Copy the last reply");
     main_tip(mkbtn(hPanel, L"New", IDC_CP_NEW), "New chat: clears the panel (Ctrl+Shift+N)");
     main_tip(mkbtn(hPanel, L"Open app", IDC_CP_OPEN), "Open the LlamaC window with the whole conversation");
@@ -636,6 +668,7 @@ static void cp_apply(void)
     }
     cp_tray(G.copilot);
     cp_hk_apply();
+    selhk_apply();
     if (!G.copilot)
     {
         if (g_cp_on)

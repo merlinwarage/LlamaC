@@ -104,10 +104,14 @@ static int rs_stream(const char *body, RsOut *o, const char *what, char *err, si
     Conn cc; /* one copy of server, key and type for the whole request (Settings may change meanwhile) */
     err[0] = 0;
     conn_get(&cc);
+    char *safe = priv_out(cc.url, body, NULL); /* privacy_ui.h */
+    if (safe)
+        body = safe;
     if (!url_parse(cc.url, conn_ep_chat(&cc), &u))
     {
         snprintf(err, es, "invalid server URL");
         conn_wipe(&cc);
+        free(safe);
         return 0;
     }
     ses = WinHttpOpen(L"llamac/1.0", http_access(cc.compat), NULL, NULL, 0);
@@ -248,6 +252,7 @@ done:
     conn_wipe(&cc);
     free(hd);
     free(buf.p);
+    free(safe);
     if (g_stop && !err[0])
         snprintf(err, es, "stopped by the user");
     return ok;
@@ -450,6 +455,13 @@ static char *agent_call(J *a)
         if (!final && !strcmp(o.fin, "length"))
             tcs_drop_cut(&o.tc); /* a call cut at the token limit never runs */
         calls = final ? NULL : tcs_build(&o.tc);
+        /* a masked request: the sub-agent's tools and its report get the real values back (privacy_ui.h) */
+        priv_restore_json(&calls);
+        if (priv_restore(&o.content.p))
+        {
+            o.content.n = strlen(o.content.p);
+            o.content.cap = o.content.n + 1;
+        }
         content = sbs(&o.content);
         content = loop_notes(content); /* reasoning_format none: inline thinking, up to the LAST </think> */
         if (!calls)

@@ -987,6 +987,7 @@ static void rd_begin(RdJob *j)
     int *p = NULL, n = 0, start = 0, base = 0;
     memset(j, 0, sizeof *j);
     j->key = rd_key();
+    SendMessageW(hChat, EM_HIDESELECTION, TRUE, 0); /* chat_find_jump showed its hit; rendering selects too */
     prompt_sync(0); /* every way of showing another chat ends here */
     g_pend.n = 0;
     if (g_pend.p)
@@ -1086,6 +1087,58 @@ static void rd_node(RdJob *j)
     g_rdn = i + 1;
     j->i = i + 1;
 }
+/* The sidebar search has text: show its first hit in the chat (selected, a quarter down the view). Looks at the text
+   as shown, so a hit inside a folded block or another branch of the chat is not reached. */
+static int g_find_jump; /* a chat was picked while searching: jump once its rendering is done (rd_end) */
+static void chat_find_jump(void)
+{
+    char *q = get_text(hSearch), *u;
+    GETTEXTLENGTHEX gl_ = {GTL_NUMCHARS | GTL_PRECISE, 1200};
+    GETTEXTEX gt;
+    UFind f;
+    size_t at, len;
+    wchar_t *w;
+    LONG n;
+    g_find_jump = 0;
+    n = (LONG)SendMessageW(hChat, EM_GETTEXTLENGTHEX, (WPARAM)&gl_, 0);
+    if (!q[0] || n <= 0 || !(w = (wchar_t *)malloc(((size_t)n + 2) * sizeof(wchar_t))))
+    {
+        free(q);
+        return;
+    }
+    memset(&gt, 0, sizeof gt);
+    gt.cb = (DWORD)(((size_t)n + 1) * sizeof(wchar_t));
+    gt.flags = GT_DEFAULT; /* a paragraph end is one character, as in the control's positions */
+    gt.codepage = 1200;
+    w[0] = 0;
+    SendMessageW(hChat, EM_GETTEXTEX, (WPARAM)&gt, (LPARAM)w);
+    u = u_from(w);
+    ufind_init(&f, q);
+    if (ufind(&f, u, strlen(u), &at, &len))
+    {
+        CHARRANGE cr;
+        POINT sp, pt;
+        RECT rc;
+        cr.cpMin = MultiByteToWideChar(CP_UTF8, 0, u, (int)at, NULL, 0);
+        cr.cpMax = cr.cpMin + MultiByteToWideChar(CP_UTF8, 0, u + at, (int)len, NULL, 0);
+        g_follow = 0;
+        g_scroll_prog++;
+        if (!busy) /* visible while the focus stays in the list or search box; not while a reply is written */
+            SendMessageW(hChat, EM_HIDESELECTION, FALSE, 0);
+        SendMessageW(hChat, EM_EXSETSEL, 0, (LPARAM)&cr);
+        SendMessageW(hChat, EM_GETSCROLLPOS, 0, (LPARAM)&sp);
+        SendMessageW(hChat, EM_POSFROMCHAR, (WPARAM)&pt, cr.cpMin);
+        GetClientRect(hChat, &rc);
+        sp.y += pt.y - rc.bottom / 4;
+        if (sp.y < 0)
+            sp.y = 0;
+        SendMessageW(hChat, EM_SETSCROLLPOS, 0, (LPARAM)&sp);
+        g_scroll_prog--;
+    }
+    free(u);
+    free(w);
+    free(q);
+}
 static void rd_end(RdJob *j)
 {
     g_rd_conv = j->conv;
@@ -1107,6 +1160,8 @@ static void rd_end(RdJob *j)
     InvalidateRect(hChat, NULL, TRUE);
     InvalidateRect(hMain, &rcHead, FALSE);
     plan_refresh();
+    if (g_find_jump)
+        chat_find_jump();
 }
 
 /* ---------- chat switch in slices ----------

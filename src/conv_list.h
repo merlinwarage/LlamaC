@@ -61,10 +61,12 @@ static int cmp_mod(const void *a, const void *b)
 }
 static int conv_match(Conv *c, const char *q)
 {
-    if (StrStrIA(c->name, q))
+    UFind f;
+    ufind_init(&f, q);
+    if (ufind(&f, c->name, strlen(c->name), NULL, NULL))
         return 1;
     for (int i = 0; i < c->cnt; i++)
-        if (StrStrIA(c->n[i].content, q))
+        if (c->n[i].content && ufind(&f, c->n[i].content, strlen(c->n[i].content), NULL, NULL))
             return 1;
     return 0;
 }

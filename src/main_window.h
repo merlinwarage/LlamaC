@@ -490,6 +490,7 @@ static void act_cog(void)
     AppendMenuW(m, MF_STRING, IDC_SET, L"Settings...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (cur ? 0 : MF_GRAYED), IDC_EXP, L"Export this chat...");
+    AppendMenuW(m, MF_STRING | (cur ? 0 : MF_GRAYED), IDC_SAVEANS, L"Save last answer...");
     AppendMenuW(m, MF_STRING | (busy ? MF_GRAYED : 0), IDC_IMP, busy ? L"Import chats...  (after the reply)" : L"Import chats...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (cur && !cfg_compat(&G) ? 0 : MF_GRAYED), IDC_TEMPLATE,
@@ -501,6 +502,8 @@ static void act_cog(void)
         show_settings();
     else if (cmd == IDC_EXP)
         act_export();
+    else if (cmd == IDC_SAVEANS)
+        act_save_answer();
     else if (cmd == IDC_IMP)
         act_import();
     else if (cmd == IDC_TEMPLATE)
@@ -931,6 +934,18 @@ static void msg_done(HWND h)
     if (genConv && genNode < genConv->cnt)
     {
         Node *n = &genConv->n[genNode];
+        { /* a masked request: the reply names placeholders; the chat (and the tools) get the real values */
+            int back = priv_restore(&n->content);
+            back |= priv_restore(&n->reasoning);
+            back |= priv_restore_json(&n->tcalls);
+            if (back)
+            {
+                for (int k = 0; k < n->ntk; k++)
+                    free(n->tk[k].alts); /* token offsets no longer fit */
+                n->ntk = 0;
+                rd_from_node(genNode);
+            }
+        }
         done_measure(n);
         cont = done_tool_calls(n, &rlim);
         /* thought, then ended the turn: no answer, no tool call (also none in the text). Not after an error (msg_error;
@@ -1380,6 +1395,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_HOTKEY:
         if (w == CP_HK_ID)
             cp_toggle(1);
+        else if (w == CP_SELHK_ID)
+            sel_hotkey();
         return 0;
     case WM_APP_TRAY:
         if (LOWORD(l) == WM_LBUTTONUP)
@@ -1703,9 +1720,12 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (id == IDC_LIST && nt == LBN_SELCHANGE)
         {
             int s = (int)SendMessageW(hList, LB_GETCURSEL, 0, 0);
-            if (s >= 0 && s < nmap && convs[lmap[s]] != cur)
+            if (s >= 0 && s < nmap && convs[lmap[s]] == cur && GetWindowTextLengthW(hSearch) > 0)
+                chat_find_jump(); /* the shown chat clicked again while searching */
+            else if (s >= 0 && s < nmap && convs[lmap[s]] != cur)
             {
                 cur = convs[lmap[s]];
+                g_find_jump = GetWindowTextLengthW(hSearch) > 0;
                 if (GetCapture() != hList) /* a click: after the button is up (ListSub), rows moving under a held
                                               button would let the list pick the row that moved under it */
                     lx_follow(); /* its row grows, the one left shrinks (conv_list.h) */
@@ -2000,6 +2020,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show)
     g_pred_load = ms_pred_load; /* the reply reserve's recent reply lengths are saved per model (request.h) */
     g_pred_save = ms_pred_save;
     load_all();
+    g_pdf_ocr = ocr_pdf_text; /* scanned PDFs (docs.h calls it) */
     prompts_init(); /* saved prompts; the global values of what a prompt can set */
     set_theme();
 #ifdef LLAMAC_TOOLTEST

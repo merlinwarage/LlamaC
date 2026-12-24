@@ -1609,13 +1609,37 @@ static int doc_kind(const char *name)
         return 3;
     return 0;
 }
+/* set by the app (ocr_ui.h): the text of a PDF whose pages are pictures; NULL = no OCR (err says why, "" = off) */
+static char *(*g_pdf_ocr)(const unsigned char *pdf, size_t len, char *err, size_t es);
+#define PDF_SCANNED "[Almost no text found on " /* pdf_text's note on a PDF of pictures */
+#define PDF_OCR_NOTE "[OCR: "                  /* why it was not recognised: not tried again for the same file */
 /* text of a PDF / DOCX / XLSX file; NULL with the reason in err */
 static char *doc_text(const char *name, const unsigned char *buf, size_t len, char *err, size_t es)
 {
     int k = doc_kind(name);
     err[0] = 0;
     if (k == 1)
-        return pdf_text(buf, len, err, es);
+    {
+        char *t = pdf_text(buf, len, err, es), why[300] = "";
+        if (t && g_pdf_ocr && strstr(t, PDF_SCANNED))
+        {
+            char *o = g_pdf_ocr(buf, len, why, sizeof why);
+            if (o)
+            {
+                free(t);
+                return o;
+            }
+            if (why[0])
+            {
+                SB s = {0};
+                sb_puts(&s, t);
+                sb_printf(&s, PDF_OCR_NOTE "%s]\n", why);
+                free(t);
+                t = s.p;
+            }
+        }
+        return t;
+    }
     if (k == 2 || k == 3)
     {
         if (len < 4 || zr32(buf) != 0x04034b50)

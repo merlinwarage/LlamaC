@@ -57,7 +57,9 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 - Attach images, audio, text files, PDF, Word and Excel documents by drag and drop, by pasting, or with the **+** button.
 - Code blocks are syntax-highlighted, with **Copy** and **Download** links under them.
 - When an answer compares numbers, shows a trend or splits a whole into parts, the model can draw a **bar, line or pie chart** right in the reply, in light or dark to match the theme. Under each chart, **Copy data** and **Save image** (PNG). You can also ask for one: "show this as a chart". Turn it off in Settings (Display, **Charts in replies**).
-- Search your chats, and import or export them in the llama.cpp WebUI format (cog menu at the top right).
+- Search your chats. Accents and upper or lower case don't matter (`arajanlat` finds `Árajánlat`), and clicking a chat in the results jumps to the match.
+- Paste an answer into Word or Outlook with **Copy**: headings, lists and tables stay. You can also save an answer or a whole chat as a Word (`.docx`) or Markdown file (cog menu at the top right).
+- Import and export chats in the llama.cpp WebUI format (same menu).
 - Optionally shade the words the model was unsure about, and continue from one of its alternatives.
 
 ### Agent work
@@ -73,7 +75,8 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 ### Memory and knowledge
 
 - Long-term memory keeps facts about you across chats.
-- Point LlamaC at a folder of documents, and passages that match your message are attached to it. This works with any model and needs no extra setup.
+- Point LlamaC at a folder of documents, and passages that match your message are attached to it. This works with any model and needs no extra setup. With an embedding model it can also search by meaning.
+- Scanned PDFs are read with the text recognition built into Windows, on your PC.
 
 ### Made for small local models
 
@@ -84,6 +87,8 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 ### Everyday use
 
 - **Copilot mode:** a hotkey opens a small chat panel over any program.
+- **Actions on selected text:** select text in any program, press a hotkey, and translate, correct, summarize or answer it.
+- **Check before sending:** when a message holds something like a TAJ number, an e-mail address or a password and goes to a server on the internet, LlamaC asks first and can mask it.
 - Dark and light themes, searchable settings, and saved prompts you pick per chat (for example Coding, Code review, Translator).
 - Portable: your chats and settings are stored next to the exe.
 - Usage at a glance: the open chat's row in the chat list shows how long the model has worked on it and the tokens sent and generated (a LlamaC Loop task: all its sessions together); the time counts up while a reply runs. Hover another chat to see when it was created, its last message, its work time, tokens and the first model used. Chats made with earlier versions have no counts.
@@ -127,6 +132,13 @@ In **Settings > Connection**, set **Provider** to **OpenAI-compatible API**. The
 
 > **Your data goes to the provider.** With a cloud API, everything in the chat is sent to that company: your messages and attachments, document passages, the contents of files the tools read, and screenshots. Use a cloud API only for content you are allowed to share with it.
 
+**Check before sending** (on by default). Before a message goes to a server on the internet, or to one of Ollama's cloud models, LlamaC looks for TAJ and tax ID numbers, ID card numbers, bank account numbers (IBAN), payment cards, e-mail addresses, phone numbers, private keys, API keys and passwords. If it finds any, you choose:
+
+- **Mask and send:** the server gets placeholders such as `[PRIVATE_EMAIL_1]`. Your chat keeps the real values, and they are put back into the reply.
+- **Send unchanged**, or **Cancel**: the message stays in the input box.
+
+Your choice for a value lasts until LlamaC closes. Values that arrive later, for example from a file a tool reads, are masked without asking. **This is an aid, not a guarantee.** It recognises patterns only: names, addresses and health details are not found, images and audio are not checked, and neither is what MCP servers or commands send. Turn it off with **Check data sent to internet servers** in Settings > Connection.
+
 More: [OpenAI-compatible APIs in the reference](docs/reference.md#openai-compatible-apis-openai-gemini-claude).
 
 ## Tools: letting the model work with files
@@ -169,7 +181,7 @@ With tools on, the model decides by itself when to read a file, search, make a c
 - **Undo:** before a file is changed, its old version is saved. When you go back to an earlier message with **Edit last**, LlamaC offers to restore the files.
 - **Verify command:** for example `build.bat` or `npm test`. It runs after each change, and the model sees the result, including build errors.
 - **Working rules** (on by default) give the model short instructions for careful file work: read first, check changes, keep a plan, report at the end.
-- **Documents:** PDF, Word and Excel files are read as text, with no other software needed. Scanned PDFs have no text to read.
+- **Documents:** PDF, Word and Excel files are read as text, with no other software needed. Scanned PDFs are read with [text recognition](#memory-and-your-documents).
 
 The full list of tools and how each one behaves: [Tools in the reference](docs/reference.md#tools-file-access-and-mcp).
 
@@ -226,8 +238,18 @@ The **MCP** button in the input box starts and stops single servers, and shows t
 **Knowledge folder** (Settings > Knowledge folder): choose a folder of documents (PDF, Word, Excel, text). When you send a message, LlamaC searches the folder and attaches the best matching passages to it, shown as `knowledge: file, line` under your message. A short follow-up such as "and what if that fails?" is searched together with your previous message.
 
 - It indexes in the background and re-reads only files that changed.
-- It matches words, not meaning: "vacation" doesn't find a document that only says "annual leave".
+- On its own it matches words: "vacation" doesn't find a document that only says "annual leave". Search by meaning (below) does.
 - It works with any model, also one without tool support.
+
+**Search by meaning** (optional, off by default) also finds passages that say the same thing in other words or in another language. Turn on **Search by meaning too** in Settings > Knowledge folder, and give it an embedding model:
+
+- **llama.cpp:** start a second `llama-server` with an embedding model and `--embeddings`, and enter its address as **Embeddings server**.
+- **Ollama:** pull an embedding model (for example `ollama pull bge-m3`) and enter its name as **Embedding model**.
+- **Cloud API:** enter a model such as `text-embedding-3-small`. If your provider has no embedding models (Anthropic has none), enter another server as **Embeddings server**.
+
+Every passage of the folder is sent to the embeddings server. If that server is on the internet, your documents leave your network: LlamaC asks you to confirm this in Settings. The status line shows the best similarity of each search; raise **Least similarity** if unrelated passages appear, lower it if expected ones are missing.
+
+**Scanned PDFs** (pages that are pictures) are read with the text recognition built into Windows, for attachments, the file tools and the knowledge folder. It runs on your PC and reads at most the first 50 pages. Check names and numbers against the original, because recognition makes mistakes. Set **OCR language** in Settings > Scanned documents (for example `hu`); Windows must have that language with optical character recognition installed, otherwise your Windows languages are used and the text says so. A PDF that mixes text pages and scanned pages is read as text only.
 
 ## Long chats and long tasks
 
@@ -268,6 +290,14 @@ Turn on **Copilot mode** (Settings > Copilot) to keep LlamaC in the tray and ask
 - Drag it by its header, and resize it at its left or right edge. It remembers where you left it.
 - Closing the main window keeps LlamaC in the tray. To quit, right-click the tray icon and choose **Exit**.
 
+**Actions on selected text.** With Copilot mode on, select text in any program and press `Win+Alt+E`. Choose **Fix spelling and grammar**, **Translate to English** or **Hungarian**, **Summarize**, **Explain**, **Make it formal**, **Draft a reply**, one of your saved prompts, or **Ask about it...** to type your own question.
+
+- The answer appears in the panel. **Paste back** puts it in place of the selection. In a terminal window it only goes to the clipboard, so you paste it yourself.
+- LlamaC copies the selection through the clipboard and then puts your clipboard back. Windows clipboard history, if it is on, still keeps a copy. **Paste back** leaves the answer on the clipboard.
+- It does not work with programs that run as administrator.
+- The ready-made actions use no tools, saved prompt, reminder or knowledge folder.
+- Change the hotkey in Settings > Copilot, or empty it to turn this off.
+
 ## Settings
 
 Settings is one scrolling page. The list on the left jumps to a section, and the search box (`Ctrl+F`) filters the page as you type. Hover any setting to see a full explanation of what it does.
@@ -294,6 +324,7 @@ LlamaC checks GitHub for a new release when it starts (you can turn this off in 
 | `Enter` while the model works | Queue your message: the model reads it at its next step      |
 | `Ctrl+V`                      | Paste text, a screenshot, or files copied in Explorer        |
 | `Ctrl+Shift+Space`            | Copilot mode: show or hide the panel (change it in Settings) |
+| `Win+Alt+E`                   | Copilot mode: actions on the selected text                   |
 | `Ctrl+F` in Settings          | Search settings                                              |
 | `Alt+Y` / `Alt+A` / `Alt+N`   | Approval card: allow once / always allow / deny (`Esc` too)  |
 | `Alt+1` ... `Alt+8`           | Question card: pick that answer                              |
@@ -307,11 +338,16 @@ LlamaC checks GitHub for a new release when it starts (you can turn this off in 
 - **Other people's instructions:** a project's AGENTS.md and skills come with the project. Read them before you trust them.
 - **Screenshots** are off by default and ask every time.
 - **Cloud APIs** receive everything in the chat (see [Using a cloud API](#using-a-cloud-api)). API keys are stored encrypted for your Windows account.
+- **The check before sending** catches common identifiers and secrets, not everything. Don't rely on it for data you are not allowed to share.
+- **Search by meaning** sends the whole knowledge folder to the embeddings server.
 - **The update check** contacts GitHub at every start, unless you turn it off.
 
 ## Troubleshooting
 
 - **"Server not reachable":** LlamaC keeps trying again by itself (after 3, 6, 12, 24 s, then every 30 s) and connects as soon as the server answers. A message you send meanwhile stays in the input box. If the server was restarted with another model or context size, LlamaC notices before your next message and uses the new values.
+- **"Meaning search failed":** the word search was used instead. Check the embeddings server address and the model name; `llama-server` needs `--embeddings`.
+- **The selected-text hotkey does nothing:** turn on Copilot mode. If the status line says the hotkey is taken, choose another in Settings > Copilot.
+- **A scanned PDF gives no text:** add the document's language in Windows (Settings > Time & language), including optical character recognition.
 - **The model never uses tools:** start llama-server with `--jinja`, and use a model that supports tool calling.
 - **"The reply ran out of context":** the model thought or wrote for longer than the free context allowed. LlamaC compresses the chat if it can and keeps more room for this model's replies. Press **Regenerate**. If you set **Compress at %**, a lower value (or 0, auto) leaves more room. A lower thinking effort also helps.
 - **The reply stops after the thinking, with no answer:** the model ended its turn while still thinking. Sometimes it writes the tool call it meant to make into its thinking, where it does nothing. The status line says so. Regenerate the reply, or send "continue". If it happens often, try a lower thinking effort or another model.
@@ -326,7 +362,7 @@ LlamaC checks GitHub for a new release when it starts (you can turn this off in 
 - Windows 10 and 11 only.
 - Tools need a model with tool-calling support, and `llama-server --jinja`.
 - MCP support covers tools only.
-- Documents are read as text: no OCR for scanned PDFs, no encrypted PDFs, and no old `.doc` or `.xls` files.
+- Documents are read as text: no encrypted PDFs, and no old `.doc` or `.xls` files. Text recognition of scanned PDFs covers at most 50 pages.
 - A message can have up to 16 attachments, each up to 100 MB. A chat with all its attachments can be up to 1 GB; LlamaC warns you when a chat gets bigger, and at start-up it names any chat file it could not load.
 - Markdown support covers what models usually write, not every detail of the standard.
 - Claude works only through Anthropic's OpenAI-compatible endpoint, which doesn't return Claude's thinking.

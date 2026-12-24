@@ -151,17 +151,23 @@ static char *llm_stream(const char *body, volatile HINTERNET *hslot, volatile LO
     HINTERNET ses = NULL, con = NULL, req = NULL;
     wchar_t *hd = NULL;
     DWORD status = 0, sz = sizeof status, got, last = GetTickCount();
-    DWORD blen = (DWORD)strlen(body);
+    DWORD blen;
+    char *safe = NULL;
     char tmp[8192], *out = NULL;
     long ntok = 0, nreason = 0, pn = 0, cn = 0;
     char fin[32] = "";
     Conn cc; /* one copy of server, key and type for the whole request (Settings may change meanwhile) */
     err[0] = 0;
     conn_get(&cc);
+    safe = priv_out(cc.url, body, NULL); /* privacy_ui.h */
+    if (safe)
+        body = safe;
+    blen = (DWORD)strlen(body);
     if (!url_parse(cc.url, conn_ep_chat(&cc), &u))
     {
         snprintf(err, es, "invalid server URL");
         conn_wipe(&cc);
+        free(safe);
         return NULL;
     }
     ses = WinHttpOpen(L"llamac/1.0", http_access(cc.compat), NULL, NULL, 0);
@@ -299,6 +305,7 @@ done:
     {
         snprintf(err, es, "cancelled");
         free(content.p);
+        free(safe);
         return NULL;
     }
     {
@@ -308,11 +315,15 @@ done:
         while (*s && isspace((unsigned char)*s))
             s++;
         if (*s && !err[0])
+        {
             out = xstrdup(s);
+            priv_restore(&out);
+        }
         else if (!err[0])
             snprintf(err, es, nreason ? "the model used its whole token budget on reasoning (finish_reason %s)" : "the model returned an empty summary (finish_reason %s)", fin[0] ? fin : "?");
     }
     free(content.p);
+    free(safe);
     return out;
 }
 static char *compact_summarize(const char *transcript, char *err, size_t es)

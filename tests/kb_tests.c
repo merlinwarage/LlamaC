@@ -84,6 +84,26 @@ int main(int argc, char **argv)
     CHECK(kb_fold(0xC1) == 'a' && kb_fold(0xE9) == 'e' && kb_fold(0xF6) == 'o' && kb_fold(0xFC) == 'u'); /* Á é ö ü */
     CHECK(kb_fold(0x150) == 'o' && kb_fold(0x151) == 'o' && kb_fold(0x170) == 'u' && kb_fold(0x171) == 'u'); /* Ő ő Ű ű */
     CHECK(kb_fold(0x160) == 's' && kb_fold(0x17E) == 'z' && kb_fold(0x142) == 'l');                       /* Š ž ł */
+    { /* finding a typed text (chat search) */
+        UFind f;
+        size_t at, len;
+#define FINDS(needle, hay) (ufind_init(&f, needle), ufind(&f, hay, strlen(hay), &at, &len))
+        CHECK(FINDS("árajánlat", "Árajánlat kérése"));
+        CHECK(at == 0 && len == strlen("Árajánlat"));
+        CHECK(FINDS("őszi", "Őszi ütemterv"));
+        CHECK(FINDS("ŰRLAP", "egy űrlap"));
+        CHECK(FINDS("arajanlat", "Az árajánlat"));
+        CHECK(at == 3 && len == strlen("árajánlat"));
+        CHECK(!FINDS("árajánlat", "arajanlat")); /* a typed accent is meant */
+        CHECK(!FINDS("kör", "kór"));
+        CHECK(FINDS("a.b (c)", "x A.B (C) y"));
+        CHECK(!FINDS("a b", "a-b"));
+        CHECK(FINDS("łódź", "ŁÓDŹ") && FINDS("ωμέγα", "ΩΜέγα") && FINDS("мир", "МИР"));
+        CHECK(!FINDS("", "abc") && !FINDS("abcd", "abc") && !FINDS("x", ""));
+        CHECK(!FINDS("é", "\xC3")); /* a cut character */
+        CHECK(FINDS("1)", "a(b) 11)") && at == 6 && FINDS("i", "x\xC4\xB0") && at == 1); /* capital dotted I */
+#undef FINDS
+    }
     {
         int ok = 1;
         for (unsigned c = 0; c < 128; c++)

@@ -281,6 +281,11 @@ static const SItem SLAY[] = {
     {"key", "API key", "Kept per server URL, stored encrypted for your Windows account.",
      "Sent as 'Authorization: Bearer <key>'. llama-server: only when started with --api-key. Cloud APIs: the API key from the provider's console. "
      "A key is kept per Server URL: picking another URL (or switching Provider) shows that URL's key, or an empty box. Stored encrypted for your Windows account."},
+    {"pcheck", "Check data sent to internet servers", "Asks before identifiers or secrets leave your network, and can mask them.",
+     "Applies when the server address is on the internet (and to Ollama's cloud models); a server on this PC or your network is never checked. "
+     "Recognised by pattern: TAJ and tax ID numbers, ID card numbers, IBANs, payment cards, e-mail addresses, phone numbers, private keys, API keys and passwords written as password=... "
+     "When you send, you choose: mask them or send them unchanged. What arrives later without a send (tool results, helper agents) is masked. Your chat keeps the real values. "
+     "It is an aid, not a guarantee: names, addresses, health details, images and audio are not checked, and neither is what MCP servers or commands send."},
     {"model", "Model", "Normally picked in the main window. Type one if the server does not list its models.",
      "Model name sent with each request. Normally chosen in the list at the top of the main window; type one here when the server does not list its models (the name from the provider's docs, e.g. gpt-4.1 or claude-opus-5-5)."},
 
@@ -346,6 +351,23 @@ static const SItem SLAY[] = {
     {"kbtop", "Passages per message", "About 300 tokens each. 0 = 4, at most 12.",
      "Most passages attached to one message, each about 1200 characters (roughly 300 tokens). Fewer = less context used. 0 = 4, at most 12."},
 
+    {"kbemb", "Search by meaning too", "Finds passages that say the same in other words or another language. Needs an embedding model.",
+     "Besides the word search, passages are compared by meaning with an embedding model, so a question finds synonyms and text in another language. "
+     "llama.cpp: a llama-server started with --embeddings and an embedding model (usually a second one next to the chat server). Ollama: pull an embedding model, e.g. bge-m3 or nomic-embed-text. OpenAI-compatible APIs: a model such as text-embedding-3-small. "
+     "Every passage of the folder is sent to the embeddings server once: with a server on the internet your documents leave the network. When that server cannot be reached, the word search alone is used."},
+    {"kbemburl", "Embeddings server", "Empty = the chat server above.",
+     "Address of the server with the embedding model, e.g. http://127.0.0.1:8081. Empty = the Server URL of the Connection section. An API key saved for this address is used (enter it once as Server URL to save one)."},
+    {"kbembmodel", "Embedding model", "Its name, e.g. bge-m3. llama-server needs none.",
+     "The model name sent with embedding requests. Required by Ollama and by APIs; llama-server serves the one it was started with. Changing it reads the folder's passages again."},
+    {"kbsim", "Least similarity (%)", "A passage below this is not attached by meaning. 50 suits many models.",
+     "How similar a passage must be to the message to be attached by meaning (cosine similarity in percent). The right value depends on the model: raise it when unrelated passages appear, lower it when expected ones are missing. The status line shows the best similarity of each search."},
+
+    {"#", "Scanned documents", "PDFs whose pages are pictures.", NULL, 0xE8A5},
+    {"ocr", "Read scanned PDFs (OCR)", "Windows recognises the text on this PC. Nothing is sent anywhere for it.",
+     "A PDF without text (a scan) is read with Windows' own text recognition, for attachments, the file tools and the knowledge folder. It runs on this PC, about half a second a page, at most 50 pages. Recognised text can contain errors: check names and numbers against the original. PDFs that mix text pages and scanned pages are read as text only."},
+    {"ocrlang", "OCR language", "e.g. hu or en-US. Empty = your Windows languages.",
+     "The language of the scanned documents. It needs the matching Windows language feature (Settings > Time & language > Language & region: add the language with optical character recognition). Empty = the first of your Windows languages that has it."},
+
     {"#", "Tools & memory", "What the model may do on its own.", NULL, 0xE90F},
     {"tools", "Enable tools", "Files, memory and MCP servers. Read-only tools run without asking.",
      "Lets the model call tools: file tools (need a root folder: the folder button left of the model list), memory and MCP servers. Read-only tools run without asking."},
@@ -406,6 +428,10 @@ static const SItem SLAY[] = {
      "LlamaC lives in the tray. The hotkey (or a click on the tray icon) shows a small floating panel with the input box; it shows only the latest exchange and grows with the answer. Open app in the panel or the tray menu brings back this window. Closing this window keeps LlamaC in the tray; Exit is in the tray menu."},
     {"cphk", "Hotkey", "e.g. Ctrl+Shift+Space, Win+Alt+L or F9.",
      "Shows / hides the copilot panel from anywhere, e.g. Ctrl+Shift+Space, Win+Alt+L or F9. Modifiers: Ctrl, Alt, Shift, Win; keys: A-Z, 0-9, F1-F24, Space, Insert, Home, End, PageUp, PageDown, Pause. Avoid Ctrl+Alt combinations on keyboards with AltGr."},
+
+    {"selhk", "Selected-text hotkey", "Actions on text selected in any program. Empty = off.",
+     "With Copilot mode on: select text in any program and press this hotkey to get a menu (fix spelling and grammar, translate, summarize, explain, formal rewrite, draft a reply, a saved prompt, or your own question). The answer appears in the panel; Paste back puts it where the selection was. "
+     "The text is copied with Ctrl+Insert and your clipboard is restored afterwards (Windows clipboard history, when on, still keeps a copy). Programs running as administrator cannot be copied from. These chats use no tools, saved prompt, reminder or knowledge folder, except when you pick a saved prompt."},
 
     {"#", "Updates", "New versions from the LlamaC releases on GitHub.", NULL, 0xE777},
     {"updcheck", "Check for updates at start", "Asks GitHub in the background. Nothing is downloaded until you choose Update.",
@@ -1693,6 +1719,19 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             int keycut = key_clean(n->key); /* invisible characters copied with a key made every request fail */
             if (n->provider == PROV_OLLAMA)
                 ollama_url_clean(n->url); /* ".../v1" from Ollama's OpenAI docs: the paths add it */
+            /* meaning search newly sends the whole knowledge folder to a server on the internet: ask */
+            {
+                const char *eu = n->kbemburl[0] ? n->kbemburl : n->url, *old = G.kbemburl[0] ? G.kbemburl : G.url;
+                if (n->kb && n->kbemb && n->kbdir[0] && url_public(eu) && (!G.kbemb || !G.kb || strcmp(eu, old) || strcmp(n->kbdir, G.kbdir)))
+                {
+                    wchar_t *u = w_from(eu), msg[900];
+                    _snwprintf(msg, 900, L"Meaning search sends the text of every document in the knowledge folder to this server on the internet:\n\n%ls\n\nUse it only for documents you are allowed to share with that provider. Continue?", u);
+                    msg[899] = 0;
+                    free(u);
+                    if (MessageBoxW(h, msg, L"LlamaC", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
+                        n->kbemb = 0;
+                }
+            }
             if (n->key[0] && (strcmp(n->url, G.url) || strcmp(n->key, G.key)) && url_key_exposed(n->url))
             { /* any provider: a key sent over http:// to a public host can be read on the way (asked when the URL
                  or the key changes; this PC and private networks are not asked) */
@@ -1836,7 +1875,7 @@ static int set_ctl_w(const SItem *it, const Field *f)
         return 300;
     if (!strcmp(f->key, "rfmt"))
         return 160;
-    if (!strcmp(f->key, "cphk"))
+    if (!strcmp(f->key, "cphk") || !strcmp(f->key, "selhk"))
         return 220;
     if (f->kind == 1 || f->kind == 2)
         return 120;

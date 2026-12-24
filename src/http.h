@@ -113,10 +113,14 @@ static char *http_req_cfg(const char *url, const char *key, int compat, const wc
     SB out = {0};
     int ok = 0;
     wchar_t *hd = auth_headers(key, body != NULL);
+    char *safe = priv_out(url, body, NULL); /* privacy_ui.h */
+    if (safe)
+        body = safe;
     DWORD bl = body ? (DWORD)strlen(body) : 0;
     if (!ses)
     {
         free(hd);
+        free(safe);
         return NULL;
     }
     WinHttpSetTimeouts(ses, 1500, 1500, 5000, (int)recv_ms);
@@ -176,10 +180,17 @@ static char *http_req_cfg(const char *url, const char *key, int compat, const wc
     if (!ok)
     {
         free(out.p);
+        free(safe);
         return NULL;
     }
     if (!out.p)
+    {
+        free(safe);
         return xstrdup("");
+    }
+    if (safe)
+        priv_restore_json(&out.p);
+    free(safe);
     return out.p;
 }
 /* the server in the settings (UI thread) */
