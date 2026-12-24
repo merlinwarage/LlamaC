@@ -150,10 +150,11 @@ static void draw_dock_btn_dc(DRAWITEMSTRUCT *d)
     FillRect(dc, &r, pb);
     DeleteObject(pb);
     SetBkMode(dc, TRANSPARENT);
-    if (id == IDC_SEND)
-    { /* accent square with an arrow; red with a stop square while generating */
+    if (id == IDC_SEND || id == IDC_STOP)
+    { /* accent square with an arrow; red with a stop square while generating (Send queues while a message is written) */
         RECT g = r;
-        bg = busy ? RGB(220, 38, 38) : cAccent;
+        int stop = id == IDC_STOP || (busy && !SM_TWO(g_send_mode));
+        bg = stop ? RGB(220, 38, 38) : cAccent;
         if (hot)
             bg = adj(bg, 22);
         if (pressed)
@@ -161,7 +162,7 @@ static void draw_dock_btn_dc(DRAWITEMSTRUCT *d)
         rrect(dc, &r, 14, bg, bg);
         SelectObject(dc, hFontSym);
         SetTextColor(dc, RGB(255, 255, 255));
-        DrawTextW(dc, busy ? L"\x25A0" : L"\x27A4", -1, &g, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(dc, stop ? L"\x25A0" : L"\x27A4", -1, &g, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         return;
     }
     if (hot || pressed)
@@ -217,7 +218,7 @@ static void draw_btn(DRAWITEMSTRUCT *d)
     HDC dc = d->hDC;
     RECT r = d->rcItem;
     int pressed = (d->itemState & ODS_SELECTED) != 0, hot = (d->hwndItem == hHot);
-    if ((GetParent(d->hwndItem) == hMain || (hPanel && GetParent(d->hwndItem) == hPanel)) && (id == IDC_SEND || is_tool_glyph(id) || is_action(id)))
+    if ((GetParent(d->hwndItem) == hMain || (hPanel && GetParent(d->hwndItem) == hPanel)) && (id == IDC_SEND || id == IDC_STOP || is_tool_glyph(id) || is_action(id)))
     {
         draw_dock_btn(d);
         return;

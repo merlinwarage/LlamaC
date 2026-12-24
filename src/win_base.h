@@ -112,7 +112,8 @@ enum
     IDC_ROOTBTN,   /* 164: main window header, the file tools root folder (left of the model list) */
     IDC_KANBAN,    /* 165: main window header, "Kanban": starts kanban.exe (only when it is next to llamac.exe) */
     IDC_SAVEANS,   /* 166: cog menu, "Save last answer" */
-    IDC_CP_PASTE   /* 167: copilot panel header, "Paste back" (selact.h) */
+    IDC_CP_PASTE,  /* 167: copilot panel header, "Paste back" (selact.h) */
+    IDC_STOP       /* 168: composer, Stop next to Send while a message is being written (queueview.h) */
 };
 #define WM_APP_MSG (WM_APP + 1)
 #define WM_APP_INIT (WM_APP + 2)
@@ -121,6 +122,7 @@ enum
 #define WM_APP_MODELS (WM_APP + 6) /* model list / props fetched: lParam = ModelsJob (malloc'd), http.h */
 #define WM_APP_KB (WM_APP + 5)   /* knowledge folder scan: lParam = status text (malloc'd), kb_ui.h */
 #define WM_APP_CHATS (WM_APP + 8) /* storage.h chat loader: lParam = ChatBatch (malloc'd), conv_ui.h chats_take */
+#define WM_APP_SENDST (WM_APP + 9) /* what the Send button does may have changed (queueview.h send_btn_update) */
 #define WM_APP_UPDATE (WM_APP + 7) /* update.h: wParam 0 = check done (UpdJob), 1 = download done (UpdDl); malloc'd */
 
 /* WM_APP_MSG: worker and tool threads post a Msg (worker.h post_msg), main_window.h app_msg handles it on the UI
@@ -175,6 +177,16 @@ static int nmap;
 static Att pend[16];
 static int npend;
 static volatile LONG busy, g_stop;
+/* what the Send button does (queueview.h send_mode) */
+enum
+{
+    SM_SEND,
+    SM_STOP,
+    SM_QUEUE,
+    SM_ANSWER
+};
+#define SM_TWO(m) ((m) >= SM_QUEUE) /* Stop has its own button next to Send */
+static int g_send_mode;
 static int g_ev_on; /* evalrun.h: an automatic test run (--run, developer builds), no dialogs */
 static volatile HINTERNET g_req;
 static Conv *genConv;

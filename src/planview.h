@@ -107,6 +107,8 @@ static void plan_refresh(void)
     int turn = 0, h0 = g_pv_h, v0 = g_pv_vis, newconv;
     unsigned long long sig = 1469598103934665603ULL;
     const char *tc;
+    if (hQueue && g_qn)
+        InvalidateRect(hQueue, NULL, FALSE); /* its rows name the chat when another one is shown */
     if (!hPlan)
         return;
     tc = cur && cur->leaf >= 0 && cur->leaf < cur->cnt ? cur->n[cur->leaf].tcalls : NULL;

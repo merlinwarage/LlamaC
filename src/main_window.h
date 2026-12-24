@@ -53,6 +53,11 @@ static LRESULT CALLBACK InputProc(HWND h, UINT m, WPARAM w, LPARAM l)
         cp_hide();
         return 0;
     }
+    if (m == WM_KEYDOWN && w == VK_UP && g_qn && GetWindowTextLengthW(h) == 0)
+    { /* Up in the empty box: the newest queued message comes back for editing */
+        queue_take(g_qn - 1);
+        return 0;
+    }
     if (m == WM_CHAR && w == 27 && g_cp_on)
         return 0; /* no beep for the Esc above */
     if (m == WM_CHAR)
@@ -214,19 +219,26 @@ static void layout(void)
     { /* at the bottom of the chat area, in the column: the approval / question card (askview.h) right above the dock,
          the plan card (planview.h) above it */
         int ah = ak_measure(cw + 12, g_ydock - 60 - CHAT_TOP_GAP - 140), agap = ah ? ah + 12 : 0, ph = pv_height();
-        if (ph && g_ydock - ph - agap - 70 - CHAT_TOP_GAP < 120)
+        int qh = qv_measure(g_ydock - 60 - CHAT_TOP_GAP - agap - 120), top = agap + (qh ? qh + 12 : 0); /* the queue between them */
+        if (ph && g_ydock - ph - top - 70 - CHAT_TOP_GAP < 120)
             ph = 0; /* a very low window: no room */
-        MoveWindow(hChat, x0, 60 + CHAT_TOP_GAP, Wr, g_ydock - 60 - CHAT_TOP_GAP - (ph ? ph + 12 : 0) - agap, TRUE); /* a gap below the header line */
+        MoveWindow(hChat, x0, 60 + CHAT_TOP_GAP, Wr, g_ydock - 60 - CHAT_TOP_GAP - (ph ? ph + 12 : 0) - top, TRUE); /* a gap below the header line */
         if (hAsk)
         {
             if (ah)
                 MoveWindow(hAsk, left - 6, g_ydock - ah - 8, cw + 12, ah, TRUE);
             ShowWindow(hAsk, ah ? SW_SHOWNA : SW_HIDE);
         }
+        if (hQueue)
+        {
+            if (qh)
+                MoveWindow(hQueue, left - 6, g_ydock - top + 4, cw + 12, qh, TRUE);
+            ShowWindow(hQueue, qh ? SW_SHOWNA : SW_HIDE);
+        }
         if (hPlan)
         {
             if (ph)
-                MoveWindow(hPlan, left - 6, g_ydock - agap - ph - 8, cw + 12, ph, TRUE);
+                MoveWindow(hPlan, left - 6, g_ydock - top - ph - 8, cw + 12, ph, TRUE);
             ShowWindow(hPlan, ph ? SW_SHOWNA : SW_HIDE);
         }
     }
@@ -260,14 +272,16 @@ static void layout(void)
     { /* composer row: [+ | Think | P | T | S | M] [input .........] [Send] - all DOCK_H tall; the input grows upwards.
          Left to right in override order: the prompt may set the tool set, the Tools button overrides it for the chat;
          the three tool buttons stay last, so nb 3 (tools off) hides them as one group. copilot.h cp_move: the same. */
-        int nb = G.tools_on ? 6 : 3, gw = nb * 42 + 2;
+        int nb = G.tools_on ? 6 : 3, gw = nb * 42 + 2, sw2 = SM_TWO(g_send_mode) ? DOCK_H + 8 : 0;
         const int gids[] = {IDC_ATTACH, IDC_THINKBTN, IDC_PROMPTBTN, IDC_TOOLSBTN, IDC_SKILLSBTN, IDC_MCPBTN};
         SetRect(&rcTools, left, yRow, left + gw, yRow + DOCK_H);
         for (int i = 0; i < nb; i++)
             MoveWindow(B(gids[i]), left + 3 + i * 42, yRow + 4, 38, DOCK_H - 8, TRUE);
-        SetRect(&rcBox, left + gw + 8, yBox, left + cw - DOCK_H - 8, yBox + boxH);
+        SetRect(&rcBox, left + gw + 8, yBox, left + cw - DOCK_H - 8 - sw2, yBox + boxH);
         MoveWindow(hInput, rcBox.left + 14, yBox + 13, rcBox.right - rcBox.left - 28, boxH - 24, TRUE);
         MoveWindow(B(IDC_SEND), left + cw - DOCK_H, yRow, DOCK_H, DOCK_H, TRUE);
+        MoveWindow(B(IDC_STOP), left + cw - 2 * DOCK_H - 8, yRow, DOCK_H, DOCK_H, TRUE); /* while a message is written during a reply */
+        ShowWindow(B(IDC_STOP), sw2 ? SW_SHOWNA : SW_HIDE);
     }
     MoveWindow(hStatus, left + 4, yStatus + 1, cw - 190, 18, TRUE);
     SetRect(&rcGauge, left + cw - 176, yStatus + 1, left + cw, yStatus + 19);
@@ -517,15 +531,17 @@ static void act_cog(void)
    pacing, fade and live markdown) */
 static int msg_flushes(int kind) { return kind != MSG_STATS && kind < MSG_UNCERTAIN; }
 
-/* stopped: the queued message goes back to the input box */
-static void queue_restore(void)
+static int g_run_err; /* the run's last request failed (app_msg) */
+/* nothing runs any more: the next queued message goes out; after Stop or a failed request all of them go back into the
+   box instead (sending the next one would most likely fail too) */
+static void queue_idle(void)
 {
-    wchar_t *qw = w_from(g_queue_text);
-    SetWindowTextW(hInput, qw);
-    free(qw);
-    queue_att_to_pend();
-    free(g_queue_text);
-    g_queue_text = NULL;
+    if (busy || !g_qn || g_compacting)
+        return;
+    if (g_stop || g_run_err)
+        queue_restore();
+    else
+        queue_flush(NULL);
 }
 
 /* MSG_CONTENT / MSG_REASONING of the reply being generated */
@@ -860,7 +876,7 @@ static char g_crit_note[200]; /* why it was skipped: the status line after msg_d
 static int crit_due(const Node *n, int rlim)
 {
     return G.critique && !g_stop && !rlim && genConv && n->role == ROLE_ASSIST && !n->trunc && *crit_answer(n->content) &&
-           !g_queue_text && !g_loop_phase && !crit_in_turn(genConv, genNode);
+           queue_for(genConv) < 0 && !g_loop_phase && !crit_in_turn(genConv, genNode);
 }
 /* the self-check can run now; else *why says why (G is the working chat's while busy: prompt_sync waits). Tool set
    None sends no "tools", and some APIs refuse tool calls in the history without them. */
@@ -984,13 +1000,7 @@ static void msg_done(HWND h)
     }
     done_status(cont, think_only);
     done_overflow_retry();
-    if (!busy)
-    {
-        if (g_stop && g_queue_text)
-            queue_restore();
-        else
-            queue_flush();
-    }
+    queue_idle();
     InvalidateRect(hMain, &rcGauge, FALSE);
 }
 
@@ -1143,8 +1153,7 @@ static void msg_tools_done(void)
         refresh_list();
         render_all();
         save_all();
-        if (g_queue_text)
-            queue_restore();
+        queue_restore();
     }
     else if (genConv->leaf >= 0 && genConv->n[genConv->leaf].role == ROLE_TOOL && crit_id(genConv->n[genConv->leaf].tcid) &&
              (!strncmp(genConv->n[genConv->leaf].content, "Error", 5) || crit_verdict_ok(genConv->n[genConv->leaf].content)))
@@ -1162,16 +1171,16 @@ static void msg_tools_done(void)
         render_all();
         save_all();
         set_status(st);
-        queue_flush();
+        queue_idle();
     }
-    else if (g_queue_text && cur == genConv && !g_compacting && !g_loop_phase)
+    else if (queue_for(genConv) >= 0 && !g_compacting && !g_loop_phase)
     { /* a message queued while the model worked: it joins the task now, between two tool rounds, as a
          user message after the tool results (instead of waiting for the end of the whole task) */
         Conv *wc = genConv; /* the working chat */
         save_all();
         set_busy(0);
         g_send_mid = 1;
-        sr = queue_flush(); /* do_send: the user node under the last tool result, then the next generation */
+        sr = queue_flush(wc); /* do_send: the user node under the last tool result, then the next generation */
         g_send_mid = 0;
         if (!busy && wc == cur) /* nothing was sent (empty, or refused: it is back in the box): the task goes on */
         {
@@ -1284,7 +1293,7 @@ static void msg_compacted(const char *text)
         g_clast_fail = 0;
         set_status(g_compact_early ? "Early compression cancelled: your message went first." : "Compression cancelled.");
         compact_resume(1);
-        queue_flush();
+        queue_idle();
         return;
     }
     {
@@ -1305,21 +1314,20 @@ static void msg_compacted(const char *text)
             set_status(sb2);
         }
         compact_resume(0);
-        queue_flush();
+        queue_idle();
         InvalidateRect(hMain, &rcGauge, FALSE);
     }
 }
 
 /* ----- the end of a long run, told when LlamaC is not in front ----- */
 #define RUN_NOTE_MS 15000 /* shorter runs: the user is most likely still looking */
-static int g_run_err;     /* the run's last request failed */
 /* after every message handled: the run is over when nothing is generated, run or queued any more */
 static void run_ended(void)
 {
     ULONGLONG ms;
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
-    if (busy || !g_run_t0 || g_queue_text)
+    if (busy || !g_run_t0 || g_qn)
         return;
     ms = g_run_t1 - g_run_t0; /* until it became idle: this may be a later message (a run that ended outside app_msg) */
     g_run_t0 = 0;
@@ -1409,7 +1417,10 @@ static void app_msg(HWND h, Msg *g)
     if (kind == MSG_ERROR)
         g_run_err = 1;
     if (kind > MSG_STATS)
+    {
+        queue_idle(); /* also after an end that did not look at the queue, or a queued message that was refused */
         run_ended();
+    }
     if (kind == MSG_DONE)
         g_run_err = 0; /* sent again (a prompt too long): that reply counts */
 }
@@ -1457,6 +1468,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         SendMessageW(hChat, EM_SETUNDOLIMIT, 0, 0);
         plan_create(h);
         ak_create(h);
+        queue_create(h);
         hInput = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, 0, 0, 10, 10, h, (HMENU)(INT_PTR)IDC_INPUT, hi, NULL);
         oldInput = (WNDPROC)SetWindowLongPtrW(hInput, GWLP_WNDPROC, (LONG_PTR)InputProc);
         ShowScrollBar(hInput, SB_VERT, FALSE); /* until the text is longer than the box (input_autosize) */
@@ -1512,6 +1524,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         mkbtn(h, L"\x273B", IDC_THINKBTN);
         mkbtn(h, L"P", IDC_PROMPTBTN);
         mkbtn(h, L"Send", IDC_SEND);
+        ShowWindow(mkbtn(h, L"Stop", IDC_STOP), SW_HIDE);
         hFontS = CreateFontW(-13, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
         hFontI = CreateFontW(-17, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
         hFontXS = CreateFontW(-10, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
@@ -1541,7 +1554,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         main_tip(B(IDC_KANBAN), "Open the Kanban board (kanban.exe next to llamac.exe)");
         root_btn_update();
         main_tip(B(IDC_ATTACH), "Attach files: images, audio, text, PDF, DOCX, XLSX. You can also drop files here or paste with Ctrl+V. With attachments waiting, a click lists them: remove one or all, or add more.");
-        main_tip(B(IDC_SEND), "Send (Enter). Shift+Enter starts a new line. While the model works this is Stop, and Enter queues your message.");
+        main_tip(B(IDC_SEND), "Send (Enter). Shift+Enter starts a new line."); /* send_btn_update changes it */
+        main_tip(B(IDC_STOP), "Stop the model. Queued messages go back into the input box.");
         main_tip(B(IDC_DELC), "Delete this chat (Ctrl+Shift+D). To delete several: Ctrl+click or Shift+click them in the list "
                               "(Ctrl+A: all), then press Delete or this button. The x on a row deletes that chat.");
         main_tip(B(IDC_PREV), "Previous branch of this conversation");
@@ -1570,6 +1584,11 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     case WM_APP_ASK: /* a tool thread waits for an approval or an answer, or stopped waiting (askview.h) */
         ak_sync();
+        send_btn_kick();
+        return 0;
+    case WM_APP_SENDST:
+        if (send_btn_update())
+            input_autosize(); /* the box got wider or narrower */
         return 0;
     case WM_APP_KB:
         set_status((const char *)l);
@@ -1779,6 +1798,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         {
             if (nt == EN_CHANGE)
             {
+                send_btn_update(); /* first: Stop next to Send changes the box's width, so its lines */
                 input_autosize();
                 skac_update(); /* "/name" skill suggestions */
             }
@@ -1915,7 +1935,11 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             act_copy();
             break;
         case IDC_SEND:
-            do_send();
+            send_click();
+            break;
+        case IDC_STOP:
+            act_stop();
+            SetFocus(hInput);
             break;
         case IDC_FIND:
             if (g_cp_on)

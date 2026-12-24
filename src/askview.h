@@ -537,6 +537,25 @@ static void ak_paint(HWND h)
 }
 
 /* ---------- keys ---------- */
+/* the text in the input box is the answer to the question; 0 = the box is empty */
+static int ak_send_typed(void)
+{
+    char *t = get_text(hInput), *s = t, *e;
+    int sent;
+    while (*s == ' ' || *s == '\r' || *s == '\n' || *s == '\t')
+        s++;
+    e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\r' || e[-1] == '\n' || e[-1] == '\t'))
+        *--e = 0;
+    sent = *s != 0;
+    if (sent)
+    {
+        SetWindowTextW(hInput, L"");
+        ak_answer(AK_TYPED, s);
+    }
+    free(t);
+    return sent;
+}
 /* InputProc (main_window.h), after the "/name" popup: Enter answers a question (typed text, else the marked answer),
    Up / Down in an empty box mark another answer, Esc denies / closes */
 static int ak_input_key(UINT m, WPARAM w)
@@ -561,21 +580,9 @@ static int ak_input_key(UINT m, WPARAM w)
         return 0;
     if (w == VK_RETURN && !(GetKeyState(VK_SHIFT) & 0x8000))
     {
-        char *t = get_text(hInput), *s = t, *e;
         g_av_eat = '\r';
-        while (*s == ' ' || *s == '\r' || *s == '\n' || *s == '\t')
-            s++;
-        e = s + strlen(s);
-        while (e > s && (e[-1] == ' ' || e[-1] == '\r' || e[-1] == '\n' || e[-1] == '\t'))
-            *--e = 0;
-        if (*s)
-        {
-            SetWindowTextW(hInput, L"");
-            ak_answer(AK_TYPED, s);
-        }
-        else if (g_av_nopt)
+        if (!ak_send_typed() && g_av_nopt)
             ak_pick(g_av_sel);
-        free(t);
         return 1;
     }
     if ((w == VK_UP || w == VK_DOWN) && g_av_nopt && GetWindowTextLengthW(hInput) == 0)

@@ -205,7 +205,7 @@ static void set_busy(int b)
     else if (!b)
         g_run_t1 = now;
     busy = b;
-    SetWindowTextW(B(IDC_SEND), b ? L"Stop" : L"Send");
+    send_btn_kick(); /* Send / Stop / Queue */
     InvalidateRect(B(IDC_SEND), NULL, FALSE);
     if (b)
     {
@@ -557,10 +557,34 @@ static void kv_forget(const char *id)
     g_kv_ids = o;
     kv_save_list();
 }
-/* a message sent while the model is busy waits here and is sent when the reply is complete */
-static char *g_queue_text;
-static Att g_queue_att[16];
-static int g_queue_natt;
+/* messages sent while the model is busy wait here: each joins the task after a tool round, or is sent when the reply is
+   complete (queue_flush: one at a time) */
+typedef struct
+{
+    char *text;
+    Att att[16];
+    int natt;
+    Conv *cv; /* the chat it was written in */
+} QItem;
+#define QMAX 8
+static QItem g_q[QMAX]; /* oldest first */
+static int g_qn;
+static void queue_changed(void); /* queueview.h: the card above the composer */
+/* the first queued message of chat c (NULL: of any chat), -1 = none */
+static int queue_for(const Conv *c)
+{
+    for (int i = 0; i < g_qn; i++)
+        if (!c || g_q[i].cv == c)
+            return i;
+    return -1;
+}
+/* LlamaC Loop: the task goes on in another session, so do the messages queued for it */
+static void queue_move(const Conv *from, Conv *to)
+{
+    for (int i = 0; i < g_qn; i++)
+        if (g_q[i].cv == from)
+            g_q[i].cv = to;
+}
 /* The last measured generation: its timings (g_last_prompt_n + g_last_pred_n) cover the path up to and
    including g_meas_node. Invalidated after a compression, which changes the prompt. */
 static Conv *g_meas_conv;
@@ -861,47 +885,133 @@ static void start_gen_px(int parent, int cont, const char *prefill)
 }
 static void start_gen_ex(int parent, int cont) { start_gen_px(parent, cont, NULL); }
 static void start_gen(int parent) { start_gen_ex(parent, 0); }
-/* Enter while the model is busy: keep the message (and the attachments) until the reply is complete */
+static void do_send(void);
+static int g_srv_wait, g_send_nocheck; /* described at do_send */
+static void queue_drop(int i) /* the slot only: its text and files went elsewhere */
+{
+    memmove(&g_q[i], &g_q[i + 1], (size_t)(g_qn - i - 1) * sizeof(QItem));
+    g_qn--;
+}
+static void queue_free(int i)
+{
+    free(g_q[i].text);
+    for (int k = 0; k < g_q[i].natt; k++)
+    {
+        free(g_q[i].att[k].name);
+        free(g_q[i].att[k].data);
+        free(g_q[i].att[k].mime);
+    }
+    queue_drop(i);
+}
+/* Enter (or Send) while the model is busy: keep the message and its attachments until the model can take them */
 static void act_queue(void)
 {
-    char *t = get_text(hInput);
-    char *s = t;
-    while (*s == ' ' || *s == '\r' || *s == '\n' || *s == '\t')
-        s++;
+    char *t, *s, st[160];
+    QItem *q;
+    if (!busy)
+    { /* the reply ended between the key and this message: nothing would ever send it from the queue */
+        do_send();
+        return;
+    }
+    if (g_srv_wait)
+        return; /* Enter again while the server is checked: the text in the box is already being sent */
+    t = get_text(hInput);
+    s = t + strspn(t, " \r\n\t");
     if (!*s && !npend)
     {
         free(t);
         return;
     }
-    free(g_queue_text);
-    g_queue_text = t;
-    for (int i = 0; i < g_queue_natt; i++)
+    if (g_qn >= QMAX)
     {
-        free(g_queue_att[i].name);
-        free(g_queue_att[i].data);
-        free(g_queue_att[i].mime);
+        free(t);
+        snprintf(st, sizeof st, "%d messages are queued already: this one stays in the box.", QMAX);
+        set_status(st);
+        return;
     }
-    memcpy(g_queue_att, pend, sizeof(Att) * (size_t)npend); /* the queue takes over the attachments */
-    g_queue_natt = npend;
+    q = &g_q[g_qn++];
+    q->text = t;
+    memcpy(q->att, pend, sizeof(Att) * (size_t)npend); /* the queue takes over the attachments */
+    q->natt = npend;
+    q->cv = cur ? cur : genConv;
     npend = 0;
     attach_badge_refresh();
     SetWindowTextW(hInput, L"");
-    set_status("Queued: the model gets it after the current tool round, or when the reply is complete (Stop puts it back in the box).");
+    set_status("Queued. Stop puts queued messages back into the box.");
+    queue_changed();
 }
-static void do_send(void);
-/* the queued attachments go (back) into pend; what does not fit (16) is freed, not leaked */
-static void queue_att_to_pend(void)
+/* the message's attachments go (back) into pend; what does not fit (16) is freed, not leaked. Returns how many */
+static int queue_att_to_pend(QItem *q)
 {
-    for (int i = 0; i < g_queue_natt; i++)
+    int lost = 0;
+    for (int i = 0; i < q->natt; i++)
         if (npend < 16)
-            pend[npend++] = g_queue_att[i];
+            pend[npend++] = q->att[i];
         else
         {
-            free(g_queue_att[i].name);
-            free(g_queue_att[i].data);
-            free(g_queue_att[i].mime);
+            free(q->att[i].name);
+            free(q->att[i].data);
+            free(q->att[i].mime);
+            lost++;
         }
-    g_queue_natt = 0;
+    q->natt = 0;
+    return lost;
+}
+/* queued message(s) back into the input box, in front of what was typed there meanwhile; the caret goes to the end */
+static void queue_to_box(int from, int n)
+{
+    char *have = get_text(hInput), st[160];
+    SB b = {0};
+    int lost = 0;
+    wchar_t *w;
+    for (int i = 0; i < n; i++)
+    {
+        const char *t = g_q[from].text;
+        if (b.n && *t)
+            sb_puts(&b, "\r\n\r\n");
+        sb_puts(&b, t);
+        lost += queue_att_to_pend(&g_q[from]);
+        queue_free(from);
+    }
+    if (have[strspn(have, " \r\n\t")])
+    {
+        if (b.n)
+            sb_puts(&b, "\r\n\r\n");
+        sb_puts(&b, have);
+    }
+    w = w_from(sbs(&b));
+    SetWindowTextW(hInput, w);
+    SendMessageW(hInput, EM_SETSEL, wcslen(w), wcslen(w));
+    SendMessageW(hInput, EM_SCROLLCARET, 0, 0);
+    free(w);
+    free(b.p);
+    free(have);
+    attach_badge_refresh();
+    if (lost)
+    {
+        snprintf(st, sizeof st, "%d file(s) of the queued messages were left out: at most 16 per message.", lost);
+        set_status(st);
+    }
+    queue_changed();
+}
+/* Stop, or a failed request: everything queued goes back into the box, nothing is sent by itself */
+static void queue_restore(void)
+{
+    if (g_qn)
+        queue_to_box(0, g_qn);
+}
+/* the card's Edit, or Up in an empty box: one message back into the box */
+static void queue_take(int i)
+{
+    if (i < 0 || i >= g_qn)
+        return;
+    if (npend + g_q[i].natt > 16)
+    {
+        set_status("Its files do not fit: at most 16 attachments per message. Send or remove the ones waiting first.");
+        return;
+    }
+    queue_to_box(i, 1);
+    SetFocus(hInput);
 }
 static int skill_attach(Node *u, const char *text); /* skills.h: "/name" attaches a skill */
 static int agent_cmd_check(const char *text, char *kind, size_t kn, const char **task); /* main_window.h: "/agent" */
@@ -921,29 +1031,33 @@ static char g_send_why[400];
 /* a send waits for the server check (http.h srv_check_due): Send shows Stop meanwhile; the text stays in the box until
    the check answers, then do_send runs again (g_send_nocheck) - or, when the server cannot be reached, nothing is
    sent and the text stays there */
-static int g_srv_wait, g_send_nocheck;
-static Conv *g_srv_wait_conv;
+static Conv *g_srv_wait_conv; /* g_srv_wait, g_send_nocheck: above, at the queue */
 static int kb_attach(Conv *c, int u, const char *text); /* kb_ui.h: matching passages of the knowledge folder */
-/* called whenever the app becomes idle */
-/* returns g_send_res of the send (SEND_OK when nothing was queued) */
-static int queue_flush(void)
+/* sends the first queued message (of chat c; NULL: of any), in the chat it was written in. Called when the app becomes
+   idle and between tool rounds. Returns g_send_res of the send (SEND_OK when nothing was queued) */
+static int queue_flush(const Conv *c)
 {
+    int qi = queue_for(c);
+    DWORD ca = 0, cb = 0;
     char *keep;
     wchar_t *w;
     Att mine[16]; /* files attached after queueing belong to the next message, not to the queued one */
     int nmine;
-    if (busy || !g_queue_text || g_compacting)
+    if (busy || qi < 0 || g_compacting)
         return SEND_OK;
+    if (g_q[qi].cv && g_q[qi].cv != cur)
+        select_conv(g_q[qi].cv); /* the user looked at another chat meanwhile: it must not get this message */
+    SendMessageW(hInput, EM_GETSEL, (WPARAM)&ca, (LPARAM)&cb);
     keep = get_text(hInput); /* whatever was typed meanwhile stays in the box */
     nmine = npend;
     memcpy(mine, pend, sizeof(Att) * (size_t)npend);
     npend = 0;
-    w = w_from(g_queue_text);
+    w = w_from(g_q[qi].text);
     SetWindowTextW(hInput, w);
     free(w);
-    queue_att_to_pend();
-    free(g_queue_text);
-    g_queue_text = NULL;
+    queue_att_to_pend(&g_q[qi]);
+    queue_free(qi);
+    queue_changed();
     g_send_nocheck = 1; /* the box is put back right after: this send cannot wait (the reply just came anyway) */
     do_send();
     g_send_nocheck = 0;
@@ -981,33 +1095,43 @@ static int queue_flush(void)
     attach_badge_refresh();
     w = w_from(keep);
     SetWindowTextW(hInput, w);
+    SendMessageW(hInput, EM_SETSEL, ca, cb); /* the user may be typing: the caret stays where it was */
+    SendMessageW(hInput, EM_SCROLLCARET, 0, 0);
     free(w);
     free(keep);
     return g_send_res;
+}
+/* the Stop button while something runs */
+static void act_stop(void)
+{
+    if (!busy)
+        return;
+    if (g_srv_wait)
+    { /* while the server is checked: the message was not sent, it is still in the box */
+        g_srv_wait = 0;
+        set_busy(0);
+        set_status("Cancelled: the message is still in the box.");
+        return;
+    }
+    if (g_wait_gen)
+    {
+        g_wait_gen = 0;
+        free(g_wait_prefill);
+        g_wait_prefill = NULL;
+        compact_cancel();
+        set_busy(0);
+        set_status("Cancelled (the compression was stopped too)");
+        queue_restore();
+        return;
+    }
+    stop_gen(); /* the reply's end puts queued messages back into the box (main_window.h queue_idle) */
 }
 static void do_send(void)
 {
     g_send_res = SEND_OK;
     if (busy)
     {
-        if (g_srv_wait)
-        { /* Stop while the server is checked: the message was not sent, it is still in the box */
-            g_srv_wait = 0;
-            set_busy(0);
-            set_status("Cancelled: the message is still in the box.");
-            return;
-        }
-        if (g_wait_gen)
-        {
-            g_wait_gen = 0;
-            free(g_wait_prefill);
-            g_wait_prefill = NULL;
-            compact_cancel();
-            set_busy(0);
-            set_status("Cancelled (the compression was stopped too)");
-            return;
-        }
-        stop_gen();
+        act_stop();
         return;
     }
     if (!cur)

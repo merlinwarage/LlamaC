@@ -53,7 +53,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 - Answers stream in smoothly, and reasoning models show their thinking in a block you can fold.
 - Regenerate or edit any message, then flip between the versions (`‹ 1 / 2 ›`).
 - Correct the model's answer and let it continue from your text.
-- Keep typing while the model works: your message joins the task at its next step.
+- Keep writing while the model works. As soon as you type, the button changes from **Stop** to **Queue**, and a separate red Stop button appears next to it. Queued messages wait in a card at the bottom of the chat, where you can edit or remove them. They go out one at a time: after the model's current step, or when its reply is complete. **Stop** puts them back into the input box.
 - Attach images, audio, text files, PDF, Word and Excel documents by drag and drop, by pasting, or with the **+** button.
 - Code blocks are syntax-highlighted, with **Copy** and **Download** links under them.
 - When an answer compares numbers, shows a trend or splits a whole into parts, the model can draw a **bar, line or pie chart** right in the reply, in light or dark to match the theme. Under each chart, **Copy data** and **Save image** (PNG). You can also ask for one: "show this as a chart". Turn it off in Settings (Display, **Charts in replies**).
@@ -323,6 +323,7 @@ LlamaC checks GitHub for a new release when it starts (you can turn this off in 
 | `Delete`                      | Delete the selected chats in the list                        |
 | `Shift+F10`                   | Menu of the chat in the list (right-click works too)         |
 | `Enter` while the model works | Queue your message: the model reads it at its next step      |
+| `Up` in an empty input box    | Take the last queued message back to edit it                 |
 | `Ctrl+V`                      | Paste text, a screenshot, or files copied in Explorer        |
 | `Ctrl+Shift+Space`            | Copilot mode: show or hide the panel (change it in Settings) |
 | `Win+Alt+E`                   | Copilot mode: actions on the selected text                   |

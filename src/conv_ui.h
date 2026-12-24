@@ -73,10 +73,10 @@ static void chats_take(ChatBatch *b)
     free(b);
 }
 
-/* a chat that may not go now: the reply, the loop or the compression working on it */
+/* a chat that may not go now: the reply, the loop or the compression working on it, or a message queued for it */
 static int conv_in_use(const Conv *c)
 {
-    return busy && (c == genConv || c == g_loop_conv || (g_wait_gen && c == g_wait_conv) || (g_compacting && c == g_clast_conv));
+    return queue_for(c) >= 0 || (busy && (c == genConv || c == g_loop_conv || (g_wait_gen && c == g_wait_conv) || (g_compacting && c == g_clast_conv)));
 }
 /* deletes one chat: its file, checkpoints, KV file and every pointer to it (no question, no list refresh).
    0 = its file could not be deleted (the chat is gone from the list, but comes back at the next start) */

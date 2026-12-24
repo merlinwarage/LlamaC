@@ -220,7 +220,13 @@ static int cp_ask_h(void)
     h = ak_measure(rc.right - 2 * CP_PAD + 8, AK_CP_MAXH);
     return h ? h + CP_GAP : 0;
 }
-static int cp_collapsed_h(void) { return CP_HDR + g_boxH + CP_PAD + cp_ask_h(); }
+/* the queued messages (queueview.h) beyond the question card, + their gap */
+static int cp_queue_h(void)
+{
+    int h = qv_measure(QV_CP_MAXH);
+    return h ? h + CP_GAP : 0;
+}
+static int cp_collapsed_h(void) { return CP_HDR + g_boxH + CP_PAD + cp_ask_h() + cp_queue_h(); }
 static int cp_max_chat(const RECT *wk)
 {
     int m = (wk->bottom - wk->top) * 65 / 100 - cp_collapsed_h();
@@ -290,7 +296,7 @@ static int cp_btn_w(HWND b)
 static void cp_layout(void)
 {
     RECT rc;
-    int W, left = CP_PAD, cw, yBox, x, akg;
+    int W, left = CP_PAD, cw, yBox, x, akg, qg, cards;
     skac_follow(); /* the panel moves or grows: the "/name" popup follows the input box */
     if (!hPanel || !g_cp_on)
         return;
@@ -313,17 +319,19 @@ static void cp_layout(void)
         MoveWindow(hStatus, 82, (CP_HDR - 18) / 2, x - 8 - 82 > 0 ? x - 8 - 82 : 0, 18, FALSE);
     }
     g_colw = W - 2 - 28; /* the same whether collapsed or not: expanding must not force a full re-render */
-    akg = cp_ask_h(); /* the question card sits between the composer and the chat view */
+    akg = cp_ask_h(); /* the question card, then the queue, sit between the composer and the chat view */
+    qg = cp_queue_h();
+    cards = akg + qg;
     if (g_cp_chatH)
     {
-        int chatTop = G.cpup ? CP_HDR : CP_HDR + g_boxH + CP_GAP + akg;
-        yBox = G.cpup ? CP_HDR + g_cp_chatH + CP_GAP + akg : CP_HDR;
+        int chatTop = G.cpup ? CP_HDR : CP_HDR + g_boxH + CP_GAP + cards;
+        yBox = G.cpup ? CP_HDR + g_cp_chatH + CP_GAP + cards : CP_HDR;
         MoveWindow(hChat, 1, chatTop, W - 2, g_cp_chatH, FALSE);
     }
     else
     { /* collapsed: parked below the client area (clipped). ShowWindow(SW_HIDE) would not last: render_all's
          WM_SETREDRAW TRUE sets WS_VISIBLE again */
-        yBox = CP_HDR + (G.cpup ? akg : 0);
+        yBox = CP_HDR + (G.cpup ? cards : 0);
         MoveWindow(hChat, 1, rc.bottom + 4, W - 2, 140, FALSE);
     }
     if (hAsk)
@@ -332,16 +340,24 @@ static void cp_layout(void)
             MoveWindow(hAsk, left - 4, G.cpup ? yBox - akg : yBox + g_boxH + CP_GAP, cw + 8, akg - CP_GAP, FALSE);
         ShowWindow(hAsk, akg ? SW_SHOWNA : SW_HIDE);
     }
+    if (hQueue)
+    {
+        if (qg)
+            MoveWindow(hQueue, left - 4, G.cpup ? yBox - cards : yBox + g_boxH + CP_GAP + akg, cw + 8, qg - CP_GAP, FALSE);
+        ShowWindow(hQueue, qg ? SW_SHOWNA : SW_HIDE);
+    }
     SendMessageW(hChat, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(14, 14));
     { /* composer: the same arrangement as in the main window, the input grows upwards */
-        int nb = G.tools_on ? 6 : 3, gw = nb * 42 + 2, yRow = yBox + g_boxH - DOCK_H;
+        int nb = G.tools_on ? 6 : 3, gw = nb * 42 + 2, yRow = yBox + g_boxH - DOCK_H, sw = SM_TWO(g_send_mode) ? DOCK_H + 8 : 0;
         const int gids[] = {IDC_ATTACH, IDC_THINKBTN, IDC_PROMPTBTN, IDC_TOOLSBTN, IDC_SKILLSBTN, IDC_MCPBTN};
         SetRect(&cp_rcTools, left, yRow, left + gw, yRow + DOCK_H);
         for (int i = 0; i < nb; i++)
             MoveWindow(B(gids[i]), left + 3 + i * 42, yRow + 4, 38, DOCK_H - 8, FALSE);
-        SetRect(&cp_rcBox, left + gw + 8, yBox, left + cw - DOCK_H - 8, yBox + g_boxH);
+        SetRect(&cp_rcBox, left + gw + 8, yBox, left + cw - DOCK_H - 8 - sw, yBox + g_boxH);
         MoveWindow(hInput, cp_rcBox.left + 14, yBox + 13, cp_rcBox.right - cp_rcBox.left - 28, g_boxH - 24, FALSE);
         MoveWindow(B(IDC_SEND), left + cw - DOCK_H, yRow, DOCK_H, DOCK_H, FALSE);
+        MoveWindow(B(IDC_STOP), left + cw - 2 * DOCK_H - 8, yRow, DOCK_H, DOCK_H, FALSE);
+        ShowWindow(B(IDC_STOP), sw ? SW_SHOWNA : SW_HIDE);
     }
     /* the children were moved without repainting (siblings overlap while they move): repaint everything once, like
        layout() in the main window - otherwise stale pieces of moved buttons stay on screen */
@@ -593,7 +609,7 @@ static void cp_create(void)
 /* the controls that move between the main window and the panel */
 static void cp_move(HWND to)
 {
-    HWND c[] = {hChat, hInput, hStatus, B(IDC_ATTACH), B(IDC_PROMPTBTN), B(IDC_THINKBTN), B(IDC_TOOLSBTN), B(IDC_SKILLSBTN), B(IDC_MCPBTN), B(IDC_SEND), hAsk};
+    HWND c[] = {hChat, hInput, hStatus, B(IDC_ATTACH), B(IDC_PROMPTBTN), B(IDC_THINKBTN), B(IDC_TOOLSBTN), B(IDC_SKILLSBTN), B(IDC_MCPBTN), B(IDC_SEND), B(IDC_STOP), hAsk, hQueue};
     for (int i = 0; i < (int)(sizeof c / sizeof c[0]); i++)
         if (c[i])
             SetParent(c[i], to);

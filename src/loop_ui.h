@@ -144,6 +144,7 @@ static void loop_new_session(Conv *old, const char *notes)
     free(doc.p);
     free(us.p);
     convs_add(c);
+    queue_move(old, c);
     if (G.kvslot) /* nobody continues the old session: its KV cache is not saved (hundreds of MB per file) */
         snprintf(g_slot_conv, sizeof g_slot_conv, "%s", c->id);
     g_loop_nudges = 0;
@@ -243,7 +244,7 @@ static int loop_after_reply(Conv *c, int node, int *cont, int rlim)
         g_loop_nudges = 0; /* working */
         return 0;
     }
-    if (g_queue_text) /* the user's queued message goes first */
+    if (queue_for(c) >= 0) /* the user's queued message goes first */
         return 0;
     if (rlim)
     { /* Max tool rounds counts per session: go on in the next one */

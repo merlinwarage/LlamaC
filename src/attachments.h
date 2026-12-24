@@ -9,6 +9,7 @@ static void attach_badge_refresh(void)
     HWND b = B(IDC_ATTACH);
     if (b)
         InvalidateRect(b, NULL, FALSE);
+    send_btn_kick();
 }
 static void pend_clear(void)
 {

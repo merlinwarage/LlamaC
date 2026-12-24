@@ -42,6 +42,9 @@ static void set_status(const char *s)
     SetWindowTextW(hStatus, w);
     free(w);
 }
+/* text, attachments or the working state changed: look at the Send button once the current message is handled (a
+   queued message goes through the input box: updating at once would switch the layout back and forth) */
+static void send_btn_kick(void) { PostMessageW(hMain, WM_APP_SENDST, 0, 0); }
 static long long now_ms(void) { return (long long)time(NULL) * 1000; }
 /* the whole file, NUL-terminated; NULL when it cannot be opened or read, there is no memory, or it is larger than
    max bytes - then *len is its size (> max), so the caller can tell "too large" from "unreadable" (*len 0) */

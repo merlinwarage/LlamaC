@@ -231,7 +231,7 @@ static void ev_tick(void)
                 stop_gen();
             return;
         }
-        if (!busy && !g_wait_gen && !g_queue_text)
+        if (!busy && !g_wait_gen && !g_qn)
         {
             if (++g_ev_idle >= 3 && g_ev_cur < g_ev_nturn)
             { /* the next turn, in the same chat */
