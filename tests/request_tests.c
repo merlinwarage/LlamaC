@@ -1705,6 +1705,39 @@ static void t_settings_checks(void)
     CHECK(!url_key_exposed("http://[::ffff:10.0.0.1]:8080"));
     CHECK(url_key_exposed("http://[::ffff:8.8.8.8]:8080"));
 }
+/* file changes the user undid: said once, with the message sent after it, and the same bytes from then on */
+static void t_undone(Cfg *g)
+{
+    Conv *c = agent_chat(1, 100);
+    char *b, *b2, *b3, *e, *note, *q;
+    size_t ch;
+    g_req_lim = 0;
+    b = build_request(c, g);
+    CHECK(!strstr(b, "The user undid"));
+    add(c, c->leaf, ROLE_USER, "Go on");
+    ch = node_chars(&c->n[c->leaf]);
+    setstr(&c->n[c->leaf].undone, "- src\\app.c\n- new.txt" UNDONE_GONE "\n");
+    CHECK(node_chars(&c->n[c->leaf]) > ch + 200); /* counted when fitting */
+    strcpy(g->remind, "Be brief.");
+    b2 = build_request(c, g);
+    CHECK(valid_json(b2));
+    e = strstr(b, "],\"stream\"");
+    CHECK(e && !strncmp(b2, b, (size_t)(e - b))); /* the cached prefix stays */
+    note = strstr(b2, "<note>The user undid your changes to these files.");
+    q = strstr(b2, "Go on");
+    CHECK(note && q && note > q && strstr(note, "- src\\\\app.c\\n- new.txt (you had created it") && strstr(note, "<reminder>"));
+    add(c, c->leaf, ROLE_ASSIST, "ok");
+    add(c, c->leaf, ROLE_USER, "Next");
+    b3 = build_request(c, g);
+    CHECK(count_of(b3, "The user undid") == 1 && strstr(b3, "Next\\n\\n<reminder>"));
+    e = strstr(b2, "],\"stream\"");
+    CHECK(e && !strncmp(b3, b2, (size_t)(e - b2)));
+    g->remind[0] = 0;
+    free(b);
+    free(b2);
+    free(b3);
+    conv_free(c);
+}
 int main(int argc, char **argv)
 {
     t_effort_levels();
@@ -1719,6 +1752,7 @@ int main(int argc, char **argv)
     t_agents(&g);
     t_reminder(&g);
     t_rootnote(&g);
+    t_undone(&g);
     t_fit(&g);
     t_logprobs(&g);
     t_prefill(&g);

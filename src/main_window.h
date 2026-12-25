@@ -283,8 +283,11 @@ static void layout(void)
         MoveWindow(B(IDC_STOP), left + cw - 2 * DOCK_H - 8, yRow, DOCK_H, DOCK_H, TRUE); /* while a message is written during a reply */
         ShowWindow(B(IDC_STOP), sw2 ? SW_SHOWNA : SW_HIDE);
     }
-    MoveWindow(hStatus, left + 4, yStatus + 1, cw - 190, 18, TRUE);
+    MoveWindow(hStatus, left + 4, yStatus + 1, cw - 190 - (g_fchip > 0 ? FCHIP_W + 8 : 0), 18, TRUE);
     SetRect(&rcGauge, left + cw - 176, yStatus + 1, left + cw, yStatus + 19);
+    SetRectEmpty(&rcFiles);
+    if (g_fchip > 0) /* filesview.h: "N files changed" */
+        SetRect(&rcFiles, rcGauge.left - 8 - FCHIP_W, rcGauge.top, rcGauge.left - 8, rcGauge.bottom);
     rs_place(); /* render.h: the loading overlay stays over the chat */
     RedrawWindow(hMain, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
@@ -390,6 +393,7 @@ static void paint_main(HWND h)
     }
     rrect(dc, &rcBox, 14, cSurf, cBorder);
     paint_gauge(dc);
+    paint_files_chip(dc);
     EndPaint(h, &ps);
 }
 /* the header's cog: Settings, Export, Import, Template (they were four buttons) */
@@ -507,6 +511,7 @@ static void act_cog(void)
     AppendMenuW(m, MF_STRING | (cur ? 0 : MF_GRAYED), IDC_SAVEANS, L"Save last answer...");
     AppendMenuW(m, MF_STRING | (busy ? MF_GRAYED : 0), IDC_IMP, busy ? L"Import chats...  (after the reply)" : L"Import chats...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING | (g_fchip > 0 ? 0 : MF_GRAYED), IDC_FILES, g_fchip > 0 ? L"Files changed in this chat..." : L"Files changed in this chat  (none)");
     AppendMenuW(m, MF_STRING | (cur && !cfg_compat(&G) ? 0 : MF_GRAYED), IDC_TEMPLATE,
                 cfg_compat(&G) ? L"Prompt template  (llama.cpp and Strata only)" : L"Prompt template");
     GetWindowRect(b, &br);
@@ -520,6 +525,8 @@ static void act_cog(void)
         act_save_answer();
     else if (cmd == IDC_IMP)
         act_import();
+    else if (cmd == IDC_FILES)
+        act_files();
     else if (cmd == IDC_TEMPLATE)
         act_template();
 }
@@ -1673,6 +1680,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         POINT pt = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         if (PtInRect(&rcGauge, pt))
             act_context();
+        else if (PtInRect(&rcFiles, pt))
+            act_files();
         return 0;
     }
     case WM_SETCURSOR:
@@ -1680,7 +1689,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         POINT pt;
         GetCursorPos(&pt);
         ScreenToClient(h, &pt);
-        if ((HWND)w == h && PtInRect(&rcGauge, pt))
+        if ((HWND)w == h && (PtInRect(&rcGauge, pt) || PtInRect(&rcFiles, pt)))
         {
             SetCursor(LoadCursorW(NULL, IDC_HAND));
             return TRUE;
@@ -2166,6 +2175,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show)
     {
         if (ak_loop_key(&msg))
             continue; /* Alt+Y / A / N, Alt+1..8, Esc for the approval / question card (askview.h) */
+        if (files_view_key(&msg))
+            continue;
         if (!TranslateAcceleratorW(w, hAcc, &msg))
         {
             TranslateMessage(&msg);

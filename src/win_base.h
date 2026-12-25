@@ -113,7 +113,8 @@ enum
     IDC_KANBAN,    /* 165: main window header, "Kanban": starts kanban.exe (only when it is next to llamac.exe) */
     IDC_SAVEANS,   /* 166: cog menu, "Save last answer" */
     IDC_CP_PASTE,  /* 167: copilot panel header, "Paste back" (selact.h) */
-    IDC_STOP       /* 168: composer, Stop next to Send while a message is being written (queueview.h) */
+    IDC_STOP,      /* 168: composer, Stop next to Send while a message is being written (queueview.h) */
+    IDC_FILES      /* 169: cog menu, "Files changed in this chat" (filesview.h) */
 };
 #define WM_APP_MSG (WM_APP + 1)
 #define WM_APP_INIT (WM_APP + 2)
@@ -195,6 +196,7 @@ static wchar_t dataDir[MAX_PATH];
 static int sbVisible = 1, g_colw = 800;
 static RECT rcSide, rcSearch, rcHead, rcBox, rcTitle;
 static RECT rcGauge; /* context gauge right of the status line (click: context window) */
+static RECT rcFiles; /* "N files changed", left of the gauge (click: filesview.h); empty when the chat changed none */
 static RECT rcTools; /* composer: the + / T / M button group */
 static int g_ydock;  /* y of the divider between the chat and the bottom dock */
 static int g_actdiv[2]; /* x of the dividers in the actions row */

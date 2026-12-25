@@ -1126,6 +1126,15 @@ static void act_stop(void)
     }
     stop_gen(); /* the reply's end puts queued messages back into the box (main_window.h queue_idle) */
 }
+static void undone_fresh(Conv *c); /* filesview.h: takes files changed again out of the pending undo note */
+/* going back before a message that told the model about undone file changes: the next one has to tell it again */
+static void undone_again(const Node *m)
+{
+    if (m->role != ROLE_USER || !m->undone || !*m->undone)
+        return;
+    undone_add(&cur->undone, m->undone); /* a copy: the old branch keeps its message as it was sent */
+    cur->dirty = 1;
+}
 static void do_send(void)
 {
     g_send_res = SEND_OK;
@@ -1195,6 +1204,13 @@ static void do_send(void)
         free(txt);
         return;
     }
+    undone_fresh(cur);
+    if (cur->undone)
+    { /* file changes the user undid since the last message: this one tells the model, and keeps saying it */
+        free(cur->n[u].undone);
+        cur->n[u].undone = cur->undone;
+        cur->undone = NULL;
+    }
     if (!strcmp(cur->name, "New chat"))
     {
         const char *src = *t ? t : (npend ? pend[0].name : "Chat");
@@ -1258,25 +1274,29 @@ static void act_regen(void)
     else if (l->role == ROLE_USER || l->role == ROLE_TOOL)
         start_gen(cur->leaf);
 }
-/* the question before a restore: the files (changed by somebody else first, at most 12), what happens to them.
+/* a path as shown and as the model's tools name it: relative to the root folder when it is inside */
+static const char *root_rel(const char *p)
+{
+    size_t rl = strlen(G.fsroot);
+    if (rl && !_strnicmp(p, G.fsroot, rl) && (p[rl] == '\\' || G.fsroot[rl - 1] == '\\'))
+        p += rl + (p[rl] == '\\');
+    return p;
+}
+/* the files of a question before a restore (changed by somebody else first, at most 12) and what that means.
    Returns 1 when some hold (or may hold) changes the model did not make */
-static int restore_question(SB *s, const CpFile *f, int n, const char *keep)
+static int restore_list(SB *s, const CpFile *f, int n)
 {
     static const int order[] = {CP_CHANGED, CP_UNKNOWN, CP_SAME};
-    size_t rl = strlen(G.fsroot);
     int nc[3] = {0}, shown = 0;
     for (int i = 0; i < n; i++)
         nc[f[i].state]++;
-    sb_printf(s, "The model changed %d file(s) after this message:\n", n);
     for (int k = 0; k < 3; k++)
         for (int i = 0; i < n && shown < 12; i++)
         {
-            const char *p = f[i].path;
+            const char *p = root_rel(f[i].path);
             size_t L;
             if (f[i].state != order[k])
                 continue;
-            if (rl && !_strnicmp(p, G.fsroot, rl) && (p[rl] == '\\' || G.fsroot[rl - 1] == '\\'))
-                p += rl + (p[rl] == '\\'); /* relative to the root folder */
             L = strlen(p);
             sb_puts(s, "\n  ");
             if (L > 70)
@@ -1296,8 +1316,16 @@ static int restore_question(SB *s, const CpFile *f, int n, const char *keep)
         sb_printf(s, "\n\n%d of them changed after the model's edit (by you or another program). Restoring undoes those changes too.", nc[CP_CHANGED]);
     if (nc[CP_UNKNOWN])
         sb_printf(s, "\n\nFor %d of them LlamaC cannot tell whether somebody else changed them too.", nc[CP_UNKNOWN]);
-    sb_printf(s, "\n\nRestore them to how they were before that message?\n\nYes: the current versions are copied first, to\n%s\nNo: the files stay as they are.", keep);
     return nc[CP_CHANGED] || nc[CP_UNKNOWN];
+}
+/* the question of Edit last; returns what restore_list does */
+static int restore_question(SB *s, const CpFile *f, int n, const char *keep)
+{
+    int warn;
+    sb_printf(s, "The model changed %d file(s) after this message:\n", n);
+    warn = restore_list(s, f, n);
+    sb_printf(s, "\n\nRestore them to how they were before that message?\n\nYes: the current versions are copied first, to\n%s\nNo: the files stay as they are.", keep);
+    return warn;
 }
 static void act_edit(void)
 {
@@ -1327,7 +1355,20 @@ static void act_edit(void)
         if (nids)
         {
             CpFile *fl;
-            int nf = cp_plan(cur->id, ids, nids, &fl), warn;
+            CpPick pk = {ids, nids, 0, 0};
+            const char *id1 = cur->id; /* this chat only: going back within a session of a LlamaC Loop task */
+            CpSet cs = {&id1, 1};
+            int nf, warn;
+            char *in = (char *)calloc((size_t)cur->cnt + 1, 1);
+            for (int i = at < 0 ? np : at; i < np && in; i++)
+                in[pp[i]] = 1;
+            for (int i = 0; i < cur->cnt && in && !pk.since; i++)
+                if (!in[i] && cur->n[i].role == ROLE_TOOL && cur->n[i].tcid)
+                    for (int k = 0; k < nids && !pk.since; k++)
+                        if (!strcmp(ids[k], cur->n[i].tcid)) /* the server uses its call ids again: only what came after */
+                            pk.since = cur->n[u].ts / 1000;  /* the message, not the same ids of earlier replies */
+            free(in);
+            nf = cp_plan(&cs, &pk, &fl);
             if (nf > 0)
             {
                 wchar_t keep[MAX_PATH], *q;
@@ -1339,7 +1380,7 @@ static void act_edit(void)
                 q = w_from(sbs(&s));
                 if (MessageBoxW(hMain, q, L"llamac - restore files", MB_YESNO | (warn ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES)
                 {
-                    int done = 0, saved = 0, bad = cp_restore(cur->id, ids, nids, keep, &done, &saved);
+                    int done = 0, saved = 0, bad = cp_restore(&cs, &pk, keep, &done, &saved);
                     sb_printf(&rst, "Restored %d file change(s)", done);
                     if (bad)
                         sb_printf(&rst, ", %d FAILED (file open or read-only?)", bad);
@@ -1363,6 +1404,7 @@ static void act_edit(void)
     pend_clear();
     for (int k = 0; k < m->na; k++)
         pend_add(m->att[k].kind, m->att[k].name, m->att[k].data, m->att[k].mime);
+    undone_again(m);
     cur->leaf = m->parent;
     render_all();
     SetWindowTextW(hInput, w);
@@ -1379,6 +1421,7 @@ static void act_delmsg(void)
         return;
     int l = cur->leaf, p = cur->n[l].parent;
     Node *pn = &cur->n[p];
+    undone_again(&cur->n[l]);
     for (int k = 0; k < pn->nk; k++)
         if (pn->kids[k] == l)
         {

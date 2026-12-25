@@ -107,7 +107,9 @@ static void loop_new_session(Conv *old, const char *notes)
     int part = loop_part(old) + 1, s, u;
     char title[300], msg[1200], stx[200];
     Conv *c;
+    undone_fresh(old);
     loop_scan(old, &st);
+    loop_undone(&st, old->undone); /* undone, and the model was not told yet: the new session's first message does */
     { /* saved notes in full: ~0.1 bytes per token of context (~3%); older ones by their first line + read_note */
         size_t fcap = (size_t)ctx_lim() / 10;
         loop_doc(&st, notes, part, &doc, &us, fcap < 2000 ? 2000 : fcap);
@@ -139,6 +141,8 @@ static void loop_new_session(Conv *old, const char *notes)
     if (c->loop_stall) /* the session before saved nothing: say how much to read at once */
         snprintf(msg + strlen(msg), sizeof msg - strlen(msg), LOOP_STALL, loop_lines(ctx_lim()));
     setstr(&c->n[u].content, msg);
+    if (old->undone)
+        c->n[u].undone = xstrdup(old->undone);
     c->n[u].loop = 1;
     c->leaf = u;
     free(doc.p);

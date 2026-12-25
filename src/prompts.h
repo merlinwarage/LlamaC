@@ -54,6 +54,12 @@ static const char *SUMMARY_IN_CHAT =
 /* after a user message sent with another root folder than the previous one, when the chat already has tool results
    (request.h build_messages, Node.root): the new root, then the old one. Before the reminder. */
 #define ROOT_CHANGED_FMT "\n\n<note>The root folder of your file tools is now %s (it was %s). Files read or listed earlier in this chat may come from the old folder: read them again before you rely on them.</note>"
+/* after a user message when the user undid file changes since the previous one (filesview.h, Node.undone): one
+   "- path" line per file, UNDONE_GONE after a file that is gone again. After the root note, before the reminder. Also
+   after the message in a Loop handoff note; loop.h loop_undone reads the lines back. */
+#define UNDONE_FMT "\n\n<note>The user undid your changes to these files. They are now as they were before you first changed them:\n%sRead them again before you rely on them or edit them. Do not make the undone changes again unless the user asks for it.</note>"
+#define UNDONE_GONE " (you had created it: it no longer exists)"
+#define UNDONE_MORE "- and more files\n"
 /* charts (setting charts): the chat draws a ```chart block (chart_core.h parses it, leniently) */
 #define SYS_CHARTS "# Charts\nThe chat draws a ```chart code block as a chart. When your answer has numbers that compare a few categories, " \
                    "change over time or split a whole into parts, add one after the text that explains them:\n" \

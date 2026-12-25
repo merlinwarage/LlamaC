@@ -622,6 +622,8 @@ static size_t node_chars(Node *m)
             n += (m->att[a].elided ? sizeof ATT_STUB : strlen(m->att[a].data)) + strlen(m->att[a].name) + 20;
     if (m->remind)
         n += strlen(m->remind) + 26;
+    if (m->undone)
+        n += strlen(m->undone) + sizeof UNDONE_FMT;
     return n;
 }
 /* The longest recent replies of the current model (generated tokens incl. reasoning, the last PRED_N): the reply
@@ -1117,6 +1119,8 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
             rem.n = 0;
             if (rchg)
                 sb_printf(&rem, ROOT_CHANGED_FMT, m->root, rold);
+            if (m->role == ROLE_USER && m->undone && *m->undone) /* set when the message was sent (do_send), never later */
+                sb_printf(&rem, UNDONE_FMT, m->undone);
             if (m->role == ROLE_USER && m->remind && *m->remind)
                 sb_printf(&rem, "\n\n<reminder>\n%s\n</reminder>", m->remind);
             put_msg_content(s, m, rem.n ? sbs(&rem) : NULL);

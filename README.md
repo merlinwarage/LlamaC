@@ -66,7 +66,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 ### Agent work
 
 - The model can read, search, edit and create files in a folder you choose, and run commands. Every change asks you first, unless you allow it.
-- Files are backed up before each change, so going back to an earlier message can restore them.
+- Files are backed up before each change. **Files changed in this chat** lists them all, shows what changed in each one, and undoes a single file or everything.
 - MCP servers, Agent Skills, guides and AGENTS.md are supported.
 - Helper agents work on their own and hand back a short report: they research a question, review a change, or run the build and tests. Their line in the chat shows what they are doing. You can start one yourself: `/agent review the change in src/app.c`, `/agent check run npm test`, or `/agent research` followed by a question.
 - **Self-check answers** (Settings > Tools & memory, off by default): after each answer, a helper agent checks it for real errors. When it finds none, the answer stands and the status line says "Self-check: no problems found". When it finds a problem, the model corrects its answer or keeps it ("Checked: no changes."); a corrected answer replaces the first one, which stays in the chat as a folded draft you can open. It makes each answer slower (the helper's requests, and one more for a correction) and needs tools on, with a tool set other than None.
@@ -188,7 +188,12 @@ With tools on, the model decides by itself when to read a file, search, make a c
 
 **Useful extras:**
 
-- **Undo:** before a file is changed, its old version is saved. When you go back to an earlier message with **Edit last**, LlamaC lists the files and offers to restore them. Files that you or another program changed after the model are marked, and the current versions are copied first, so nothing is lost. The copies are in the data folder, under `checkpoints`, until you delete the chat.
+- **Files changed in this chat:** once the model has changed a file, a button such as **3 files changed** appears next to the context gauge at the bottom right (also in the cog menu). It opens a list of the files, each with one diff from before the chat to now, however many edits it took.
+    - **Undo this file...** puts one file back to how it was before this chat, **Undo all...** does it for every file. A file the model created is deleted. If a file was moved, both places are undone together.
+    - You are asked first, files you changed yourself are marked, and the current versions are copied before anything is replaced. Your next message tells the model what you undid. Undo waits until the model has finished working.
+    - Not listed: what commands and MCP tools changed, moved folders, and files over 20 MB.
+    - A LlamaC Loop task has one list for all its sessions, whichever session you have open. Undo takes a file back to how it was before the task.
+- **Going back:** before a file is changed, its old version is saved. When you go back to an earlier message with **Edit last**, LlamaC lists the files and offers to restore them. Files that you or another program changed after the model are marked, and the current versions are copied first, so nothing is lost. The copies are in the data folder, under `checkpoints`, until you delete the chat.
 - **Verify command:** for example `build.bat` or `npm test`. It runs after each change, and the model sees the result, including build errors.
 - **Working rules** (on by default) give the model short instructions for careful file work: read first, check changes, keep a plan, report at the end.
 - **Documents:** PDF, Word and Excel files are read as text, with no other software needed. Scanned PDFs are read with [text recognition](#memory-and-your-documents).

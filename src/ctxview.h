@@ -104,6 +104,8 @@ static void ctxview_fill(HWND e)
             sb_puts(&usr, m->content);
             if (m->remind)
                 sb_puts(&usr, m->remind); /* the reminder stays with each message it was sent with */
+            if (m->undone && *m->undone)
+                sb_printf(&usr, UNDONE_FMT, m->undone);
         }
         else if (m->role == ROLE_ASSIST)
         {

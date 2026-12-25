@@ -535,6 +535,92 @@ static void loop_carry(LoopState *st, const Node *sys)
             st->nusers++;
     }
 }
+/* ---------- the note about undone file changes (Conv.undone / Node.undone, prompts.h UNDONE_FMT) ----------
+   One "- path" line per file, UNDONE_GONE after a file that is gone again. */
+#define UNDONE_MAX 40
+/* the path in the line u of n bytes: starts at u + 2; returns its length, 0 = not such a line */
+static size_t undone_path(const char *u, size_t n)
+{
+    size_t g = strlen(UNDONE_GONE);
+    if (n <= 2 || u[0] != '-' || u[1] != ' ')
+        return 0;
+    if (n > g + 2 && !strncmp(u + n - g, UNDONE_GONE, g))
+        n -= g;
+    return n - 2;
+}
+/* takes the line of this path out; 1 = there was one. An empty note becomes NULL */
+static int undone_del(char **note, const char *path, size_t pl)
+{
+    SB o = {0};
+    int hit = 0;
+    for (const char *u = *note; u && *u;)
+    {
+        const char *nl = strchr(u, '\n');
+        size_t n = nl ? (size_t)(nl - u) : strlen(u), k = undone_path(u, n);
+        if (k == pl && k && !_strnicmp(u + 2, path, k))
+            hit = 1;
+        else
+            sb_add(&o, u, n + (nl != NULL));
+        u = nl ? nl + 1 : NULL;
+    }
+    if (hit)
+    {
+        free(*note);
+        *note = o.n ? o.p : NULL;
+    }
+    if (!hit || !o.n)
+        free(o.p);
+    return hit;
+}
+/* adds these lines; a path that is already there is replaced. At most UNDONE_MAX, then UNDONE_MORE */
+static void undone_add(char **note, const char *lines)
+{
+    for (const char *u = lines; u && *u;)
+    {
+        const char *nl = strchr(u, '\n');
+        size_t n = nl ? (size_t)(nl - u) : strlen(u);
+        int hit = undone_del(note, u + 2, undone_path(u, n)), cnt = 0, more = *note && strstr(*note, UNDONE_MORE);
+        SB o = {0};
+        for (const char *p = *note; p && *p; p++)
+            cnt += *p == '\n';
+        sb_puts(&o, *note ? *note : "");
+        if (hit || (!more && cnt < UNDONE_MAX))
+        {
+            sb_add(&o, u, n);
+            sb_putc(&o, '\n');
+        }
+        else if (!more)
+            sb_puts(&o, UNDONE_MORE);
+        free(*note);
+        *note = o.p;
+        u = nl ? nl + 1 : NULL;
+    }
+}
+/* the user undid these changes: the files are no longer touched */
+static void loop_undone(LoopState *st, const char *u)
+{
+    while (u && *u)
+    {
+        const char *nl = strchr(u, '\n');
+        size_t n = undone_path(u, nl ? (size_t)(nl - u) : strlen(u));
+        if (n)
+        {
+            char *l = xstrndup(u + 2, n), *p = loop_path(l);
+            for (int i = st->nfiles - 1; i >= 0; i--)
+                if (!_stricmp(st->files[i].path, p)) /* the model may have written the name in another case, or in two */
+                {
+                    free(st->files[i].path);
+                    free(st->files[i].src);
+                    free(st->files[i].lfrom);
+                    memmove(&st->files[i], &st->files[i + 1], (size_t)(st->nfiles - i - 1) * sizeof(LoopFile));
+                    st->nfiles--;
+                }
+            free(p);
+            free(l);
+        }
+        u = nl ? nl + 1 : NULL;
+    }
+}
 static void loop_user(LoopState *st, const Node *m)
 {
     if (st->users.n)
@@ -552,6 +638,8 @@ static void loop_user(LoopState *st, const Node *m)
         }
         else if (m->att[a].kind != ATT_TEXT)
             sb_printf(&st->users, LOOP_MEDIA_FMT, m->att[a].kind == ATT_IMAGE ? "image" : "audio", m->att[a].name);
+    if (m->undone && *m->undone)
+        sb_printf(&st->users, UNDONE_FMT, m->undone);
 }
 /* what is carried over from the first k nodes of the path p of c: an earlier handoff note or compression summary
    (first node), the user's messages, the latest plan, files and commands from the tool calls */
@@ -578,8 +666,14 @@ static void loop_scan_range(Conv *c, const int *p, int k, LoopState *st)
                 sb_puts(&st->users, m->reasoning);
             }
         }
-        else if (m->role == ROLE_USER && !m->loop)
-            loop_user(st, m);
+        else if (m->role == ROLE_USER)
+        {
+            if (!m->loop)
+                loop_user(st, m);
+            else if (m->undone && *m->undone) /* told with a message the loop wrote (loop_new_session) */
+                sb_printf(&st->users, UNDONE_FMT, m->undone);
+            loop_undone(st, m->undone);
+        }
         else if (m->role == ROLE_ASSIST && m->tcalls && *m->tcalls)
             loop_tcalls(st, m->tcalls);
     }

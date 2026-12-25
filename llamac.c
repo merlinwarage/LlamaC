@@ -79,5 +79,6 @@
 #include "src/update.h"      /* app update from the GitHub releases */
 #include "src/conv_ui.h"     /* sidebar: task groups, marks, deleting */
 #include "src/planview.h"    /* the plan card above the composer */
+#include "src/filesview.h"   /* "Files changed in this chat": combined diffs, undo per file */
 #include "src/evalrun.h"     /* --run test mode (developer builds) */
 #include "src/main_window.h"

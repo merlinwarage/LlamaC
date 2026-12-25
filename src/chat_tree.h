@@ -62,6 +62,8 @@ typedef struct
     char *root;         /* user: the file tools' root folder (full path) when this message was sent, saved as
                            "llamacRoot" (NULL = no file tools then, or an older chat). When it differs from the one of
                            the previous user message, the request adds ROOT_CHANGED_FMT to this message (request.h) */
+    char *undone;       /* user: the files whose changes the user undid before sending this message ("- path" lines,
+                           from Conv.undone), saved as "llamacUndone"; sent with it as UNDONE_FMT (request.h) */
     char *diff;         /* tool result of a file change: what it changed (textops.h tx_udiff, made when the tool ran);
                            shown as the diff card (render.h), saved as "llamacDiff", never sent to the model */
     char *orig;         /* compression summary node: the original prompt in full, as the user gave it (typed text and long
@@ -103,6 +105,8 @@ typedef struct
                      change the system message - that made the server reprocess the whole chat (measured). */
     long long cache_req, cache_hit, cache_tot; /* requests and prompt tokens: reused from the server's cache / all
                                                   (this session, memory only; the context view shows them) */
+    char *undone;     /* files the user undid in the "files changed" window since the last message ("- path" lines): the
+                         next message tells the model (Node.undone). Saved "llamacUndone"; NULL = none */
     char gid[40];     /* conv_list.h conv_gid: LlamaC Loop task key, valid while gid_gen == g_gid_gen (memory only) */
     unsigned gid_gen;
 } Conv;
@@ -240,6 +244,7 @@ static void node_drop_last(Conv *c)
     free(n->kids);
     free(n->remind);
     free(n->root);
+    free(n->undone);
     for (int k = 0; k < n->na; k++)
     {
         free(n->att[k].name);
@@ -275,6 +280,7 @@ static void conv_free(Conv *c)
         free(n->model);
         free(n->remind);
         free(n->root);
+        free(n->undone);
         free(n->xnotes);
         free(n->diff);
         free(n->orig);
@@ -292,6 +298,7 @@ static void conv_free(Conv *c)
     free(c->n);
     free(c->name);
     free(c->digest);
+    free(c->undone);
     free(c->prompt);
     free(c->tooloff);
     free(c);

@@ -439,6 +439,68 @@ static void t_title(void)
     CHECK(!strcmp(loop_notes("  \n notes"), "notes"));
     CHECK(!strcmp(loop_notes("<think>a</think>x<think>b</think> y"), "y"));
 }
+/* changes the user undid: gone from "files touched", said with the user's message; a later edit counts again */
+static void t_undone(void)
+{
+    Conv *c = conv_new();
+    LoopState st;
+    int k = add(c, c->root, ROLE_USER, "go");
+    k = add(c, k, ROLE_ASSIST, "");
+    setstr(&c->n[k].tcalls, "[{\"id\":\"0\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"src/a.c\\\",\\\"content\\\":\\\"x\\\"}\"}},"
+                             "{\"id\":\"1\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"b.c\\\",\\\"content\\\":\\\"x\\\"}\"}}]");
+    c->leaf = k;
+    loop_scan(c, &st);
+    CHECK(st.nfiles == 2);
+    loop_undone(&st, "- b.c\n"); /* not told yet (Conv.undone) */
+    CHECK(st.nfiles == 1 && !strcmp(st.files[0].path, "src/a.c"));
+    loop_free(&st);
+    k = add(c, k, ROLE_USER, "next");
+    setstr(&c->n[k].undone, "- src\\a.c" UNDONE_GONE "\n");
+    c->leaf = k;
+    loop_scan(c, &st);
+    CHECK(st.nfiles == 1 && !strcmp(st.files[0].path, "b.c"));
+    CHECK(strstr(sbs(&st.users), "next\n\n<note>The user undid your changes") && strstr(sbs(&st.users), "- src\\a.c (you had created it"));
+    loop_free(&st);
+    k = add(c, k, ROLE_ASSIST, "");
+    setstr(&c->n[k].tcalls, c->n[2].tcalls);
+    c->leaf = k;
+    loop_scan(c, &st);
+    CHECK(st.nfiles == 2);
+    loop_undone(&st, "- SRC\\a.c\n"); /* Windows names: the case does not matter */
+    CHECK(st.nfiles == 1);
+    loop_free(&st);
+    /* told with a message the loop wrote: the session after the next one hears of it too */
+    k = add(c, k, ROLE_USER, "continue");
+    c->n[k].loop = 1;
+    setstr(&c->n[k].undone, "- b.c\n");
+    c->leaf = k;
+    loop_scan(c, &st);
+    CHECK(st.nfiles == 1 && strstr(sbs(&st.users), "- b.c\n") && !strstr(sbs(&st.users), "continue"));
+    loop_free(&st);
+    conv_free(c);
+}
+/* the note's lines: one per path, the newest counts */
+static void t_undone_note(void)
+{
+    char *u = NULL;
+    undone_add(&u, "- a.c\n- b.c\n");
+    CHECK(u && !strcmp(u, "- a.c\n- b.c\n"));
+    undone_add(&u, "- A.c" UNDONE_GONE "\n");
+    CHECK(!strcmp(u, "- b.c\n- A.c" UNDONE_GONE "\n"));
+    CHECK(!undone_del(&u, "c", 1) && !undone_del(&u, "a.cc", 4) && !undone_del(&u, "", 0));
+    CHECK(undone_del(&u, "a.c", 3) && !strcmp(u, "- b.c\n"));
+    CHECK(undone_del(&u, "b.c", 3) && !u && !undone_del(&u, "b.c", 3));
+    for (int i = 0; i < 50; i++)
+    {
+        char l[32];
+        snprintf(l, sizeof l, "- f%d\n", i);
+        undone_add(&u, l);
+    }
+    CHECK(strstr(u, "- f39\n" UNDONE_MORE) && !strstr(u, "- f40\n") && !strcmp(strstr(u, UNDONE_MORE), UNDONE_MORE));
+    undone_add(&u, "- f3\n"); /* there already: still listed, once */
+    CHECK(strstr(u, "- f3\n") && !strstr(strstr(u, "- f3\n") + 1, "- f3\n") && strstr(u, UNDONE_MORE));
+    free(u);
+}
 /* chat file: node flag and the session links survive a save and load */
 static void t_io(void)
 {
@@ -455,12 +517,15 @@ static void t_io(void)
     c->loop_stall = 1;
     strcpy(c->loop_prev, "p-1");
     strcpy(c->loop_next, "n-1");
+    c->undone = xstrdup("- a.c\n"); /* undone file changes the model does not know of yet, and those a message told */
+    setstr(&c->n[k].undone, "- b.c\n");
     c->digest = xstrdup("## Long-term memory\n- fact\n"); /* kept with the chat: the system message survives a restart */
     conv_json(&s, c);
     o = json_parse(s.p);
     d = conv_from_json(o, 0);
     CHECK(d && d->loop_part == 3 && !strcmp(d->loop_prev, "p-1") && !strcmp(d->loop_next, "n-1") && d->loop_stall == 1);
     CHECK(d && d->digest && !strcmp(d->digest, "## Long-term memory\n- fact\n"));
+    CHECK(d && d->undone && !strcmp(d->undone, "- a.c\n") && d->n[2].undone && !strcmp(d->n[2].undone, "- b.c\n") && !d->n[1].undone);
     CHECK(d && d->n[1].loop == 1 && d->n[2].loop == 0);
     CHECK(d && d->n[1].xnotes && !strcmp(d->n[1].xnotes, "- a\n  b\n- c\n") && !d->n[2].xnotes);
     CHECK(d && d->n[2].mid == 1 && d->n[1].mid == 0);
@@ -725,6 +790,8 @@ int main(void)
     t_copies();
     t_notes();
     t_title();
+    t_undone();
+    t_undone_note();
     t_io();
     t_record();
     t_io_elided();

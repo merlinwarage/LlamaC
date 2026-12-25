@@ -67,6 +67,7 @@ static void chats_take(ChatBatch *b)
             g_rd_conv = NULL;
             render_switch();
         }
+        files_chip_update(); /* a LlamaC Loop task: its other sessions are here now */
         if (!g_ev_on)
             load_fail_when_idle();
     }
@@ -285,6 +286,7 @@ static void convs_delete(Conv **v, int n, int group)
     }
     else
         refresh_list();
+    files_chip_update(); /* a deleted session takes its checkpoints with it */
     save_all();
     marks_changed();
     if (del > 1 || keep)

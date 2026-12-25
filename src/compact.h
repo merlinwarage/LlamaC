@@ -67,6 +67,8 @@ static void compact_transcript(SB *o, Conv *c, const int *ids, int k, size_t cap
             tool_stub(o, c, ids, i); /* the same call follows: "repeated later" (a clipped copy read as a cut-off result) */
         else
             compact_clip(o, m->content, m->role == ROLE_TOOL ? (m->elided ? 400 : tcap) : cap);
+        if (m->role == ROLE_USER && m->undone && *m->undone) /* else the summary reports undone changes as made */
+            sb_printf(o, UNDONE_FMT, m->undone);
         sb_putc(o, '\n');
         if (m->tcalls && *m->tcalls)
         {

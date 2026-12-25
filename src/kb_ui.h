@@ -858,6 +858,17 @@ static int kb_attach(Conv *cv, int u, const char *text)
 
 /* a click on "knowledge: file, line" under a message (codeblocks.h link act 6): the passage as it was attached, its
    document, or the document's folder. The menu's message loop can change the shown chat: everything is copied first */
+static void shell_show(HWND owner, const wchar_t *full) /* the file selected in an Explorer window */
+{
+    wchar_t ex[MAX_PATH + 16], arg[MAX_PATH + 16];
+    UINT l = GetWindowsDirectoryW(ex, MAX_PATH);
+    if (!l || l >= MAX_PATH)
+        return;
+    wcscat(ex, L"\\explorer.exe");
+    _snwprintf(arg, MAX_PATH + 16, L"/select,\"%ls\"", full); /* a Windows path holds no quote */
+    arg[MAX_PATH + 15] = 0;
+    ShellExecuteW(owner, L"open", ex, arg, NULL, SW_SHOWNORMAL);
+}
 static void kb_src_menu(int node, int att)
 {
     enum { S_TEXT = 1, S_OPEN, S_SHOW };
@@ -905,17 +916,7 @@ static void kb_src_menu(int node, int att)
             set_status("Windows could not open the document (no program for this file type?)");
     }
     else if (cmd == S_SHOW)
-    {
-        wchar_t ex[MAX_PATH + 16], arg[MAX_PATH + 16];
-        UINT l = GetWindowsDirectoryW(ex, MAX_PATH);
-        if (l && l < MAX_PATH)
-        {
-            wcscat(ex, L"\\explorer.exe");
-            _snwprintf(arg, MAX_PATH + 16, L"/select,\"%ls\"", full); /* a Windows path holds no quote */
-            arg[MAX_PATH + 15] = 0;
-            ShellExecuteW(owner_wnd(), L"open", ex, arg, NULL, SW_SHOWNORMAL);
-        }
-    }
+        shell_show(owner_wnd(), full);
     free(name);
     free(text);
 }

@@ -84,6 +84,11 @@ static void conv_json(SB *s, Conv *c)
         sb_puts(s, ",\"llamacDigest\":");
         sb_json(s, c->digest);
     }
+    if (c->undone && *c->undone)
+    { /* undone file changes the model has not been told about yet */
+        sb_puts(s, ",\"llamacUndone\":");
+        sb_json(s, c->undone);
+    }
     sb_puts(s, "},\"messages\":[");
     for (int i = 0; i < c->cnt; i++)
     {
@@ -152,6 +157,11 @@ static void conv_json(SB *s, Conv *c)
         {
             sb_puts(s, ",\"llamacRoot\":");
             sb_json(s, m->root);
+        }
+        if (m->undone && *m->undone)
+        {
+            sb_puts(s, ",\"llamacUndone\":");
+            sb_json(s, m->undone);
         }
         if (m->na)
         {
@@ -249,6 +259,8 @@ static Conv *conv_from_json(J *o, int newid)
         snprintf(c->loop_next, sizeof c->loop_next, "%s", s);
     if ((s = j_str(j_get(cj, "llamacDigest"))) != NULL && *s)
         c->digest = xstrdup(s);
+    if ((s = j_str(j_get(cj, "llamacUndone"))) != NULL && *s)
+        c->undone = xstrdup(s);
     if ((s = j_str(j_get(cj, "llamacPrompt"))) != NULL)
         c->prompt = xstrdup(s);
     if ((s = j_str(j_get(cj, "llamacToolsOff"))) != NULL)
@@ -288,6 +300,8 @@ static Conv *conv_from_json(J *o, int newid)
             setstr(&nd->remind, s);
         if ((s = j_str(j_get(e, "llamacRoot"))) != NULL && *s)
             setstr(&nd->root, s);
+        if ((s = j_str(j_get(e, "llamacUndone"))) != NULL && *s)
+            setstr(&nd->undone, s);
         if ((s = j_str(j_get(e, "llamacLoopNotes"))) != NULL && *s)
             setstr(&nd->xnotes, s);
         if ((s = j_str(j_get(e, "llamacOrigPrompt"))) != NULL && *s)

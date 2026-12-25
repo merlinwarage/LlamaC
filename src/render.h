@@ -980,6 +980,7 @@ static void render_node(const int *p, int i, int n, int base)
     }
 }
 static void plan_refresh(void);     /* planview.h: the plan card follows the chat */
+static void files_chip_update(void); /* filesview.h: "N files changed" follows the chat */
 static void prompt_sync(int force); /* presets.h: G follows the shown chat's prompt */
 /* One rebuild of the shown chat, in three parts: rd_begin (what can stay, clear the rest), rd_node (one node of the
    path), rd_end (offsets kept for the next rebuild, scroll, repaint). render_all runs them at once; render_switch
@@ -1170,6 +1171,7 @@ static void rd_end(RdJob *j)
     InvalidateRect(hChat, NULL, TRUE);
     InvalidateRect(hMain, &rcHead, FALSE);
     plan_refresh();
+    files_chip_update();
     if (g_find_jump)
         chat_find_jump();
 }

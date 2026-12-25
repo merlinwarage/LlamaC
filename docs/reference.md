@@ -47,7 +47,7 @@ The complete description of how LlamaC works: every setting, the exact behaviour
 - **Knowledge folder.** Point LlamaC at a folder of documents; passages that match your message are attached to it automatically. Works with any model; an embedding model is optional, for search by meaning. See [Knowledge folder](#knowledge-folder).
 - **Context management for small models.** Old tool results are shortened before anything is summarized, every request is fitted into the context, and a gauge shows how full it is. See [Context compression](#context-compression) and [Getting the most from small models](#getting-the-most-from-small-models).
 - **LlamaC Loop.** Tasks far larger than the context window: near the limit the model writes handoff notes and the work continues in a new chat with an empty context. Your messages, the plan, the files touched and the recent commands are carried over exactly. See [LlamaC Loop](#llamac-loop-long-tasks-in-fresh-sessions).
-- **File checkpoints.** Files changed by tools are saved first. Going back to an earlier message can restore them.
+- **File checkpoints.** Files changed by tools are saved first. Going back to an earlier message can restore them, and the **Files changed in this chat** window undoes single files or all of them.
 - **Tool and MCP switches.** The **Tools** and **MCP** buttons in the input box switch single built-in tools and whole MCP servers on or off, with the token cost of each tool shown.
 - **Guides** let you keep longer instructions in separate Markdown files and load them only when needed.
 - **Skills** in the Agent Skills format (`SKILL.md` folders) from the project and from `%USERPROFILE%\.agents\skills`: tick the ones the model may use, or type `/name` to use one once. See [Skills](#skills).
@@ -264,9 +264,16 @@ File tools work only inside the **root folder**, chosen with the folder button l
 - `read_file` without `offset`/`limit` returns the first 400 lines and says how many the file has.
 - `edit_file` first looks for an exact match. If there is none, it matches line by line ignoring indentation, trailing spaces and the width of inner whitespace, and re-indents the new text to the file. The result says when this happened. When nothing matches, the error shows the file's actual lines near the best guess.
 - The approval card of `edit_file`, `write_file` and `delete_file` shows a **diff** of what would change instead of raw JSON.
-- Before a write, edit, move or delete, the file's previous content is saved in `data\checkpoints\<chat>\`. When you use **Edit last** to go back before those tool calls, llamac asks whether to restore the files. Files over 20 MB are not saved, and the approval card warns that the change cannot be undone. A restore that fails (for example because the file is open in another program) keeps its saved copy, so you can try again.
+- Before a write, edit, move or delete, the file's previous content is saved in `data\checkpoints\<chat>\`. When you use **Edit last** to go back before those tool calls, llamac asks whether to restore the files. Files over 20 MB are not saved, and the approval card warns that the change cannot be undone. A restore that fails (for example because the file is open in another program) keeps its saved copy, so you can try again. Each file is restored in one step: it either goes back completely or stays as it is. Some servers use the same tool call ids in every reply; then only the changes made since the edited message are restored.
   - **The question before a restore** lists the files (at most 12, the changed ones first). **CHANGED SINCE** = the file is not as the model left it, or was changed between two of the model's changes: by you, a formatter, the verify command or another program. **may have changed since** = llamac cannot tell (a checkpoint made by an older version, or a file it cannot read now). With either, **No** is the default button.
   - **Copies first:** each version a restore replaces is copied to `data\checkpoints\<chat>\before-restore-<time>\` (`files.txt` there lists the original paths), also a version of yours that a later change of the model overwrote. A file whose copy cannot be made is not touched and counts as failed. The copies are deleted with the chat.
+- **Files changed in this chat** (the **N files changed** button left of the context gauge, or the cog menu) lists every file with a checkpoint in the shown chat, on any branch. The window follows the shown chat and is updated after each tool round; **Refresh** reads the files again.
+  - **The diff** compares the file before the chat's first change with the file now, so it includes changes made by others since then (**changed since**, amber). Text files up to 2 MB. **as before** / **created and removed again**: the file is in its old state, there is nothing to undo.
+  - **Undo this file...** / **Undo all...** use the same question, marks and copies as a restore with **Edit last**. Files that one call changed together (`move_path`, `copy_lines` with `move`) are undone together. Undo is refused while a reply runs, and nothing is undone when the chat goes on while the question is open.
+  - **The model is told** with your next message: a short note after its text names the files. It stays with that message, so the cached prompt does not change. It is not sent when you regenerate a reply instead; a file the model changes again before your next message is left out of it. When you go back before a message that carried the note (**Edit last**, **Delete message**), your next message carries it again. A compression summary is told about it too.
+  - **Open** uses the program for documents (PDF, Word, Excel, text) and Notepad for everything else, so that a script is never run.
+  - **Not listed:** changes by `run_command` and MCP tools, moved folders, files over 20 MB. The button is not shown in the copilot panel.
+  - **LlamaC Loop:** all sessions of a task share one list, whichever session is open. The diff starts before the first session's change, and undo goes back to there. Every session is told about it with the next message sent in it, a new session through its handoff note, and the note's list of touched files leaves out what was undone. Deleting a session deletes its saved versions, so the list then starts with the next one. While the chat list is still loading, undo waits. **Edit last** restores only the changes of the session it is used in.
 - **Working rules** (Settings, on by default): while file tools are on, a short "How to work" section follows the root folder note in the system message: read before changing, find code instead of guessing, check changes with the build or tests, keep a plan, delegate long research, reviews and test runs to `agent` (when it exists), keep going until done, end with a report of what changed and what was checked. It has lines only for the tools that are on. Turn it off if your own system prompt covers this.
 - **Verify command** (Settings): runs after every tool round that changed files, for example `build.bat` or `npm test`. Its output is added to the tool result, so the model sees build errors straight away. Long output keeps its end and the first failing line (like `run_command`), and the change's own result is shortened first, so the errors survive a nearly full context. When it passes (exit code 0), only its status line and its last 5 lines are added (short output whole): a passing test run needs no more. It runs in the root folder without asking, because it is your own command.
 - Read-only tools called together in one round run in parallel.
@@ -677,7 +684,8 @@ src/
   chart_core.h      charts, portable: ```chart JSON -> layout (ticks, labels, bars, lines, donut) as drawing ops
   loop_ui.h         LlamaC Loop: handoff trigger, new session, plan nudges
   ctxview.h         "What is in the context" window
-  checkpoint.h      file checkpoints for rewinding a chat
+  checkpoint.h      file checkpoints for rewinding a chat and undoing single files
+  filesview.h       "Files changed in this chat" window and its button
   modelstats.h      per-model statistics and characters-per-token calibration
 tests/
   textops_tests.c   whitespace-tolerant edit, log folding, diff (approval preview and the chat's diff card), BM25, compare_lines
@@ -691,7 +699,7 @@ tests/
   privacy_tests.c   what is recognised and what is not, masking and restoring, JSON bodies
   mddoc_tests.c     HTML and .docx output
   kbvec_tests.c     embedding replies, cache file, ranking and merging
-  checkpoint_tests.c restoring files: changes by others, copies first (Windows, real files)
+  checkpoint_tests.c restoring files: changes by others, copies first, undo by file, moved files (Windows, real files)
   toolcall_tests.c  tool calls: JSON error position, argument repair, name suggestions, calls in text, repeated calls,
                     MCP servers on demand (which ones, tool query, arguments checked against the schema)
   eval/             fixed tasks run through the real app (run_eval.py, see "Measuring changes")
