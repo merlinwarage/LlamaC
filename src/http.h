@@ -413,7 +413,7 @@ static void models_apply(ModelsJob *j)
 {
     char *b;
     J *r;
-    int sel = -1, cnt = 0, compat = j->compat;
+    int sel = -1, cnt = 0, compat = j->compat, strata = 0; /* strata: a listed model names Strata as its owner */
     char info[600], *err = j->err;
     model_list_clear();
     memset(srvdef, 0, sizeof srvdef);
@@ -455,6 +455,8 @@ static void models_apply(ModelsJob *j)
             continue;
         if (!strcmp(id, G.model))
             sel = idx;
+        if (j_str(j_get(m, "owned_by")) && !strcmp(j_str(j_get(m, "owned_by")), "strata"))
+            strata = 1;
         cnt++;
     }
     if (sel < 0 && compat == PROV_OLLAMA && G.model[0])
@@ -500,7 +502,8 @@ static void models_apply(ModelsJob *j)
         set_status(info);
         return;
     }
-    snprintf(info, sizeof info, "Connected  |  %d model(s)", cnt);
+    snprintf(info, sizeof info, "Connected%s  |  %d model(s)%s", G.provider == PROV_STRATA ? " to Strata" : "", cnt,
+             strata && G.provider == PROV_LLAMA ? "  |  this is a Strata server: choose Settings > Provider > Strata" : "");
     b = j->props;
     if (b)
     {

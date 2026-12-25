@@ -617,7 +617,11 @@ static void t_ollama_url(void)
     CHECK(!strcmp(cfg_olurl(&g), "http://127.0.0.1:11434"));
     strcpy(g.url, "http://box:11434");
     CHECK(!strcmp(cfg_olurl(&g), "http://box:11434")); /* the URL in use while Ollama is the provider */
+    g.provider = PROV_STRATA;
+    CHECK(!cfg_compat(&g) && !cfg_ollama(&g) && !strcmp(cfg_sturl(&g), "http://box:11434"));
+    CHECK(!strcmp(cfg_llurl(&g), "http://127.0.0.1:8080") && !strcmp(cfg_olurl(&g), "http://127.0.0.1:11434"));
     g.provider = PROV_OPENAI;
+    CHECK(!strcmp(cfg_sturl(&g), "http://127.0.0.1:8080"));
     CHECK(!cfg_ollama(&g) && !strcmp(ep_chat(&g), "/chat/completions"));
     CHECK(!strcmp(cfg_olurl(&g), "http://127.0.0.1:11434")); /* an API's URL is not Ollama's */
 }
@@ -682,6 +686,17 @@ static void t_provider(void)
           !strcmp(prov_ep_chat(PROV_OPENAI), "/chat/completions"));
     CHECK(prov_sends_param(PROV_LLAMA, "top_k") && !prov_sends_param(PROV_OLLAMA, "top_k") && !prov_sends_param(PROV_OPENAI, "min_p") &&
           prov_sends_param(PROV_OPENAI, "temperature") && prov_sends_param(PROV_OLLAMA, "seed"));
+    /* Strata: llama-server's dialect with its own exceptions */
+    CHECK(PROV_STRATA == 3 && !prov_compat(PROV_STRATA) && !prov_compat(PROV_LLAMA) && prov_compat(PROV_OPENAI) == PROV_OPENAI &&
+          prov_compat(PROV_OLLAMA) == PROV_OLLAMA);
+    CHECK(!prov_subagents(PROV_STRATA, 0) && prov_subagents(PROV_STRATA, 1));
+    CHECK(prov_chat_slot(PROV_STRATA, 4, 1) == -1 && prov_sub_slot(PROV_STRATA, 4) == -1);
+    CHECK(prov_ctx_lim(PROV_STRATA, 0, 65536, 9000) == 65536 && prov_ctx_lim(PROV_STRATA, 0, 0, 9000) == 0);
+    CHECK(!prov_proxy(PROV_STRATA) && prov_watched(PROV_STRATA) && prov_autopick(PROV_STRATA));
+    CHECK(!strcmp(prov_maxtok_key(PROV_STRATA), "max_tokens") && !strcmp(prov_ep_chat(PROV_STRATA), "/v1/chat/completions") &&
+          !strcmp(prov_ep_models(PROV_STRATA), "/v1/models"));
+    CHECK(prov_sends_param(PROV_STRATA, "top_k") && prov_sends_param(PROV_STRATA, "reasoning_budget_tokens") &&
+          !prov_sends_param(PROV_STRATA, "dry_multiplier"));
     /* Ollama model names */
     CHECK(ollama_same("qwen", "qwen:latest") && ollama_same("qwen:latest", "qwen") && ollama_same("a:7b", "a:7b"));
     CHECK(!ollama_same("qwen", "qwen:7b") && !ollama_same("qwen2", "qwen:latest"));
@@ -698,6 +713,50 @@ static void t_key_used(void)
         for (size_t i = 0; i < sizeof all / sizeof *all; i++)
             CHECK(cfg_key_used(all[i], p));
     }
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++)
+        CHECK(cfg_key_used(all[i], PROV_STRATA));
+    for (size_t i = 0; i < sizeof llama_only / sizeof *llama_only; i++)
+    {
+        const char *k = llama_only[i];
+        CHECK(cfg_key_used(k, PROV_STRATA) == (strcmp(k, "dry") && strcmp(k, "rfmt") && strcmp(k, "ptc") && strcmp(k, "logprobs")));
+    }
+}
+/* what a Strata request carries, next to the same chat for llama.cpp */
+static void t_strata_request(Cfg *g0)
+{
+    Cfg *g = (Cfg *)malloc(sizeof *g);
+    Conv *c = conv_new();
+    int u = node_add(c, c->root, ROLE_USER), a, caps = g_effort_caps, slots = g_nslots;
+    char *b;
+    *g = *g0;
+    setstr(&c->n[u].content, "hi");
+    c->leaf = u;
+    strcpy(g->dry, "0.5"), strcpy(g->top_k, "40"), strcpy(g->maxtok, "64"), strcpy(g->rfmt, "deepseek"), strcpy(g->effort, "low");
+    g->logprobs = 1, g->nothink = 0, g->kvslot = 1, g_nslots = 1, g_effort_caps = 0;
+    g->provider = PROV_STRATA;
+    b = build_request(c, g);
+    CHECK(strstr(b, "\"return_progress\":true") && strstr(b, "\"top_k\":40") && strstr(b, "\"max_tokens\":64") &&
+          strstr(b, "\"reasoning_effort\":\"low\""));
+    CHECK(!strstr(b, "timings_per_token") && !strstr(b, "dry_multiplier") && !strstr(b, "reasoning_format") && !strstr(b, "logprobs") &&
+          !strstr(b, "id_slot") && !strstr(b, "reasoning_budget_tokens") && !strstr(b, "continue_final_message"));
+    free(b);
+    g->nothink = 1;
+    b = build_request(c, g);
+    CHECK(strstr(b, "\"chat_template_kwargs\":{\"enable_thinking\":false") && !strstr(b, "\"reasoning_effort\""));
+    free(b);
+    a = node_add(c, u, ROLE_ASSIST);
+    setstr(&c->n[a].content, "Once upon");
+    c->leaf = a;
+    b = build_request(c, g);
+    CHECK(strstr(b, "\"continue_final_message\":true") != NULL);
+    free(b);
+    g->provider = PROV_LLAMA;
+    b = build_request(c, g);
+    CHECK(!strstr(b, "continue_final_message") && strstr(b, "timings_per_token") && strstr(b, "dry_multiplier"));
+    free(b);
+    g_effort_caps = caps, g_nslots = slots;
+    conv_free(c);
+    free(g);
 }
 /* Ollama gets max_tokens (it ignores max_completion_tokens), an API max_completion_tokens */
 static void t_ollama_maxtok(Cfg *g)
@@ -1693,6 +1752,7 @@ int main(int argc, char **argv)
     t_overflow();
     t_ollama_url();
     t_ollama_maxtok(&g);
+    t_strata_request(&g);
     t_key_used();
     t_provider();
     t_model_short();

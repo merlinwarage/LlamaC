@@ -49,10 +49,11 @@ typedef struct
     char cphk[48];                           /* copilot hotkey, e.g. "Ctrl+Shift+Space" */
     char selhk[48];                          /* copilot: hotkey for actions on selected text ("" = off; selact.h) */
     int cpx, cpy, cpw, cpup;                 /* copilot panel: left, anchored edge y, width (0 = not placed yet), 1 = grows upwards */
-    int provider;                            /* PROV_*: 0 llama.cpp (llama-server), 1 OpenAI-compatible API, 2 Ollama */
+    int provider;                            /* PROV_*: 0 llama.cpp (llama-server), 1 OpenAI-compatible API, 2 Ollama, 3 Strata */
     char urls[2048];                         /* OpenAI-compatible base URLs offered in Settings, "a|b|c", last used first */
     char llurl[256];                         /* the llama-server URL, kept while an API is used ("" = not set yet) */
     char olurl[256];                         /* the Ollama URL, kept while another provider is used ("" = not set yet) */
+    char sturl[256];                         /* the Strata URL, kept while another provider is used ("" = not set yet) */
     char keys[4096];                         /* API key per server URL, "url\tkey\n" lines, newest first. NOT in FIELDS:
                                                 storage.h saves it encrypted (keysenc=), never in clear text */
     int loop;                                /* 1 = LlamaC Loop: long tasks continue in fresh sessions (loop.h) */
@@ -83,6 +84,7 @@ static const Field FIELDS[] = {
     FLD("urls", NULL, 0, urls, NULL, NULL), /* no own control: the list of the Server URL box in OpenAI-compatible mode */
     FLD("llurl", NULL, 0, llurl, NULL, NULL), /* no own control: the Server URL box in llama-server mode */
     FLD("olurl", NULL, 0, olurl, NULL, NULL), /* no own control: the Server URL box in Ollama mode */
+    FLD("sturl", NULL, 0, sturl, NULL, NULL), /* no own control: the Server URL box in Strata mode */
     FLD("url", "Server URL", 0, url, NULL, NULL),
     FLD("key", "API key", 0, key, NULL, NULL),
     FLD("model", "Model", 0, model, NULL, NULL),
@@ -168,8 +170,8 @@ static const Field FIELDS[] = {
 #define NFIELDS ((int)(sizeof FIELDS / sizeof FIELDS[0]))
 
 /* ---------- provider (rules in provider.h) ---------- */
-/* nonzero (the PROV_* value) = the OpenAI wire format: an API or Ollama */
-static int cfg_compat(const Cfg *g) { return g->provider; }
+/* nonzero (the PROV_* value) = the OpenAI wire format: an API or Ollama; 0 = llama-server's dialect: llama.cpp, Strata */
+static int cfg_compat(const Cfg *g) { return prov_compat(g->provider); }
 static int cfg_ollama(const Cfg *g) { return g->provider == PROV_OLLAMA; }
 static const char *ep_chat(const Cfg *g) { return prov_ep_chat(g->provider); }
 static const char *ep_models(const Cfg *g) { return prov_ep_models(g->provider); }
@@ -187,7 +189,7 @@ static int cfg_key_used(const char *key, int prov)
     int fi;
     if (prov == PROV_LLAMA || !key)
         return 1;
-    if (prov_llama_only(key))
+    if (prov_llama_only(prov, key))
         return 0;
     fi = fidx(key);
     if (fi >= 0 && FIELDS[fi].kind == 1 && FIELDS[fi].rkey)
@@ -318,6 +320,11 @@ static const char *cfg_llurl(const Cfg *g)
 static const char *cfg_olurl(const Cfg *g)
 {
     return g->olurl[0] ? g->olurl : g->provider == PROV_OLLAMA && g->url[0] ? g->url : "http://127.0.0.1:11434";
+}
+/* the Strata URL: the saved one, else the current URL while in Strata mode, else its server's default address */
+static const char *cfg_sturl(const Cfg *g)
+{
+    return g->sturl[0] ? g->sturl : g->provider == PROV_STRATA && g->url[0] ? g->url : "http://127.0.0.1:8080";
 }
 /* key map "url\tkey\n...": the key stored for url into out (1), or "" (0) */
 static int keymap_get(const char *map, const char *url, char *out, size_t cap)

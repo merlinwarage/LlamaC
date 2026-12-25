@@ -6,10 +6,11 @@ static void layout(void);          /* main_window.h */
 static void root_btn_update(void); /* main_window.h: the header's root folder button */
 /* ---------- settings window (values left empty = use llama-server's own) ---------- */
 static HWND hSet, setCtl[NFIELDS];
-static HWND hUrlEdit, hUrlCombo; /* Server URL: plain box for llama.cpp and Ollama, editable list of APIs */
+static HWND hUrlEdit, hUrlCombo; /* Server URL: plain box for llama.cpp, Ollama and Strata, editable list of APIs */
 /* the provider the dialog shows, and the plain box's URL of each provider using it (swapped on a switch) */
 static int s_prov;
-static char s_url_ll[sizeof G.llurl], s_url_ol[sizeof G.olurl];
+static char s_url_ll[sizeof G.llurl], s_url_ol[sizeof G.olurl], s_url_st[sizeof G.sturl]; /* all the same size */
+static char *s_url_of(int prov) { return prov == PROV_OLLAMA ? s_url_ol : prov == PROV_STRATA ? s_url_st : s_url_ll; }
 /* API key per URL while the dialog is open: the key box follows the shown URL. s_keyurl = the URL the key box
    belongs to now; s_keys = the map with what was typed for other URLs in this dialog (written to G.keys on OK). */
 static char s_keys[sizeof G.keys], s_keyurl[sizeof G.url];
@@ -269,14 +270,16 @@ typedef struct
 } SItem;
 static const SItem SLAY[] = {
     {"#", "Connection", "Where the chat is sent.", NULL, 0xE774},
-    {"provider", "Provider", "llama.cpp, Ollama, or an OpenAI-compatible API. A cloud API receives the whole chat.",
+    {"provider", "Provider", "llama.cpp, Ollama, Strata, or an OpenAI-compatible API. A cloud API receives the whole chat.",
      "llama.cpp (llama-server): everything works (context size from /props, KV cache per chat, token shading, Template, reasoning settings). "
      "Ollama: a local Ollama server; the context size comes from Ollama (the model is loaded before the first message), the llama.cpp-only features are off. "
+     "Strata: a local Strata server; context size, thinking switch, KV cache per chat and most sampling fields work as with llama.cpp. Not used: DRY, reasoning format, parallel tool calls, token shading. The speed is an estimate (~) while the reply runs and exact at its end. "
      "OpenAI-compatible API: OpenAI, Gemini, Claude, vLLM, LM Studio and others - only standard request fields are sent, the llama.cpp features are off; compression starts at ~400k tokens unless Context limit is set. "
      "A cloud API receives everything in the chat: attachments, file tool results, knowledge passages. Do not use it for data that must not leave the company."},
-    {"url", "Server URL", "llama.cpp / Ollama: the server address. API: the base URL with the version path, e.g. https://api.openai.com/v1.",
+    {"url", "Server URL", "llama.cpp / Ollama / Strata: the server address. API: the base URL with the version path, e.g. https://api.openai.com/v1.",
      "llama.cpp: its address, e.g. http://127.0.0.1:8080 (models from /v1/models, context size and sampling defaults from /props). "
      "Ollama: its address, e.g. http://127.0.0.1:11434 (without /v1). "
+     "Strata: its address, e.g. http://127.0.0.1:8080, or the port it was started with (without /v1). "
      "OpenAI-compatible API: the base URL including the version path, as in the provider's docs: https://api.openai.com/v1, https://generativelanguage.googleapis.com/v1beta/openai, https://api.anthropic.com/v1 (requests go to <URL>/chat/completions, the model list to <URL>/models). In that mode the box lists API addresses: pick one or type another; the one saved with OK moves to the top (the list is the urls= line in settings.v2.txt)."},
     {"key", "API key", "Kept per server URL, stored encrypted for your Windows account.",
      "Sent as 'Authorization: Bearer <key>'. llama-server: only when started with --api-key. Cloud APIs: the API key from the provider's console. "
@@ -604,7 +607,7 @@ static void prov_dim(int prov)
     if (hSetPage)
         InvalidateRect(hSetPage, NULL, FALSE);
 }
-/* the plain URL box's text into the slot of the provider shown (llama.cpp or Ollama) */
+/* the plain URL box's text into the slot of the provider shown (llama.cpp, Ollama or Strata) */
 static void url_keep(void)
 {
     char *t;
@@ -612,11 +615,11 @@ static void url_keep(void)
         return;
     t = get_text(hUrlEdit);
     path_clean(t);
-    snprintf(s_prov == PROV_OLLAMA ? s_url_ol : s_url_ll, sizeof s_url_ll, "%s", t);
+    snprintf(s_url_of(s_prov), sizeof s_url_ll, "%s", t);
     free(t);
 }
-/* Provider changed in the dialog: show the URL box of that provider (each provider keeps its own URL; llama.cpp and
-   Ollama share the plain box, their texts are swapped) and its key */
+/* Provider changed in the dialog: show the URL box of that provider (each provider keeps its own URL; llama.cpp,
+   Ollama and Strata share the plain box, their texts are swapped) and its key */
 static void url_show(int prov)
 {
     int fi = fidx("url");
@@ -626,7 +629,7 @@ static void url_show(int prov)
     url_keep();
     if (prov != PROV_OPENAI)
     {
-        wchar_t *w = w_from(prov == PROV_OLLAMA ? s_url_ol : s_url_ll);
+        wchar_t *w = w_from(s_url_of(prov));
         SetWindowTextW(hUrlEdit, w);
         free(w);
     }
@@ -1027,7 +1030,7 @@ static void setpage_paint(HDC dc, const RECT *clip)
         {
             SelectObject(dc, hFontS);
             SetTextColor(dc, cDim);
-            DrawTextW(dc, c->off ? (s_prov == PROV_OLLAMA ? L"Not used with Ollama: llama.cpp only." : L"Not used with an API: llama.cpp only.") : c->desc,
+            DrawTextW(dc, c->off ? (s_prov == PROV_OLLAMA ? L"Not used with Ollama: llama.cpp only." : s_prov == PROV_STRATA ? L"Not used with Strata: llama.cpp only." : L"Not used with an API: llama.cpp only.") : c->desc,
                       -1, &d, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
         }
     }
@@ -1717,8 +1720,8 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             path_clean(n->url); /* pasted with blanks or quotes around it */
             path_clean(n->model);
             int keycut = key_clean(n->key); /* invisible characters copied with a key made every request fail */
-            if (n->provider == PROV_OLLAMA)
-                ollama_url_clean(n->url); /* ".../v1" from Ollama's OpenAI docs: the paths add it */
+            if (n->provider == PROV_OLLAMA || n->provider == PROV_STRATA)
+                ollama_url_clean(n->url); /* ".../v1" from their OpenAI docs: the paths add it */
             /* meaning search newly sends the whole knowledge folder to a server on the internet: ask */
             {
                 const char *eu = n->kbemburl[0] ? n->kbemburl : n->url, *old = G.kbemburl[0] ? G.kbemburl : G.url;
@@ -1758,11 +1761,13 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (n->provider == PROV_OPENAI)
                 url_list_add(n->urls, sizeof n->urls, n->url); /* offered first next time */
             if (hUrlEdit)
-            { /* the llama.cpp and Ollama URLs, also while another provider is used */
+            { /* the llama.cpp, Ollama and Strata URLs, also while another provider is used */
                 url_keep();
                 ollama_url_clean(s_url_ol);
+                ollama_url_clean(s_url_st);
                 snprintf(n->llurl, sizeof n->llurl, "%s", s_url_ll);
                 snprintf(n->olurl, sizeof n->olurl, "%s", s_url_ol);
+                snprintf(n->sturl, sizeof n->sturl, "%s", s_url_st);
             }
             memcpy(n->keys, s_keys, sizeof n->keys);
             keymap_set(n->keys, sizeof n->keys, n->url, n->key); /* the key of the URL in use (empty: removed) */
@@ -2195,17 +2200,19 @@ static void show_settings(void)
             SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"llama.cpp (llama-server)");
             SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"OpenAI-compatible API (OpenAI, Gemini, Claude ...)");
             SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"Ollama");
+            SendMessageW(setCtl[fi], CB_ADDSTRING, 0, (LPARAM)L"Strata");
             SendMessageW(setCtl[fi], CB_SETCURSEL, (WPARAM)G.provider, 0);
             ShowWindow(setCtl[fi], SW_SHOW);
         }
         else if (!strcmp(f->key, "url"))
-        { /* two controls in one place: the box for llama.cpp and Ollama (each its own URL, swapped), an editable list of
+        { /* two controls in one place: the box for llama.cpp, Ollama and Strata (each its own URL, swapped), an editable list of
              API base URLs (G.urls) for OpenAI-compatible APIs; url_show() swaps them when Provider changes */
             wchar_t *wl;
             s_prov = G.provider;
             snprintf(s_url_ll, sizeof s_url_ll, "%s", cfg_llurl(&G));
             snprintf(s_url_ol, sizeof s_url_ol, "%s", cfg_olurl(&G));
-            wl = w_from(G.provider == PROV_OLLAMA ? s_url_ol : s_url_ll); /* each provider keeps its own URL */
+            snprintf(s_url_st, sizeof s_url_st, "%s", cfg_sturl(&G));
+            wl = w_from(s_url_of(G.provider)); /* each provider keeps its own URL */
             hUrlEdit = set_field(pg, cx + 18, rowY, fw, rowH, wl, 0, IDC_URLEDIT);
             free(wl);
             ShowWindow(hUrlEdit, SW_HIDE);

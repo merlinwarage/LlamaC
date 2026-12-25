@@ -22,12 +22,14 @@ static int g_w_compat;                     /* the running job talks to an OpenAI
 static DWORD g_w_t0;                       /* tick of the job's first streamed output (speed from usage, which has no timings) */
 static int g_w_cut;                        /* worker: 1 = finish_reason "length", 2 = the server sent an error inside the stream */
 static volatile LONG g_w_dropped;          /* tool calls of the last reply not run because they were cut (read by the UI at MSG_DONE) */
-/* OpenAI-compatible APIs: streamed characters / cpt give a live speed estimate (about one post per second) until the
-   usage chunk arrives, and the final figure when it never does. The estimate is status text only: it never sets
+/* A server without per-token timings (APIs, Ollama, and Strata: it sends timings + usage once,
+   in the last chunk): streamed characters / cpt give a live speed
+   estimate (about one post per second) until real counts arrive, and the final figure when they never do. The estimate is status text only: it never sets
    g_last_prompt_n / g_last_pred_n (they drive compression and the cpt calibration). */
 static double g_w_cpt;
 static size_t g_w_chars; /* content + reasoning + tool-call argument bytes streamed */
-static int g_w_usage;    /* the usage chunk arrived */
+static int g_w_usage;    /* real counts arrived (timings or the usage chunk) */
+static int g_w_timed;    /* prompt + generated tokens of the timings seen in this reply, 0 = none */
 static DWORD g_w_tlast;  /* tick of the last estimate posted */
 /* llama-server sends timings with EVERY token (timings_per_token): the status line and gauge follow at most every
    200 ms (a status text change and a gauge repaint per token cost the UI thread); the last text waits in g_w_stb and
@@ -59,6 +61,15 @@ static void est_post(int final)
     if (final && k > 0)
         snprintf(b + k, sizeof b - (size_t)k, " ");
     post_msg(MSG_STATS, b);
+}
+/* " @ N t/s" of a timings field, "" when the server measured none (Strata: null for a fully cached prompt) */
+static const char *rate_str(char *o, size_t os, J *t, const char *key)
+{
+    double v = j_num(j_get(t, key), 0);
+    o[0] = 0;
+    if (v > 0)
+        snprintf(o, os, " @ %.1f t/s", v);
+    return o;
 }
 static void handle_line(char *ln)
 {
@@ -144,32 +155,31 @@ static void handle_line(char *ln)
         J *tcs = j_get(d, "tool_calls");
         if (tcs && tcs->t == J_ARR)
         {
-            if (g_w_compat)
-                for (J *e = tcs->child; e; e = e->next)
-                {
-                    const char *a = j_str(j_get(j_get(e, "function"), "arguments"));
-                    if (a)
-                        g_w_chars += strlen(a);
-                }
+            for (J *e = tcs->child; e; e = e->next)
+            {
+                const char *a = j_str(j_get(j_get(e, "function"), "arguments"));
+                if (a)
+                    g_w_chars += strlen(a);
+            }
             tc_delta(tcs);
         }
     }
-    if (g_w_compat)
-    {
-        if (c)
-            g_w_chars += strlen(c);
-        if (rc)
-            g_w_chars += strlen(rc);
-        if (!g_w_usage && g_w_t0 && GetTickCount() - (g_w_tlast ? g_w_tlast : g_w_t0) >= 1000)
-        { /* live estimate, a second after the first token and then about once a second: nothing per token */
-            g_w_tlast = GetTickCount();
-            est_post(0);
-        }
-    }
+    if (c)
+        g_w_chars += strlen(c);
+    if (rc)
+        g_w_chars += strlen(rc);
     J *t = j_get(r, "timings");
+    if (t && t->t != J_OBJ)
+        t = NULL;
+    if (!t && !g_w_usage && g_w_t0 && GetTickCount() - (g_w_tlast ? g_w_tlast : g_w_t0) >= 1000)
+    { /* live estimate, a second after the first token and then about once a second: nothing per token (llama-server's
+         first token already brings timings, so it never gets here) */
+        g_w_tlast = GetTickCount();
+        est_post(0);
+    }
     if (t)
     {
-        char b[420];
+        char b[420], r1[40], r2[40];
         int pn = (int)j_num(j_get(t, "prompt_n"), 0);
         int cn = (int)j_num(j_get(t, "cache_n"), 0); // reused from KV cache
         int gn = (int)j_num(j_get(t, "predicted_n"), 0);
@@ -192,17 +202,17 @@ static void handle_line(char *ln)
             if (free_ctx < 0)
                 free_ctx = 0;
             snprintf(b, sizeof b,
-                     "prompt %d tok (%d new, %d cached) @ %.1f t/s   |   generated %d tok @ %.1f t/s   |   ctx %d / %d (%d free)",
-                     total_prompt, pn, cn, j_num(j_get(t, "prompt_per_second"), 0),
-                     gn, j_num(j_get(t, "predicted_per_second"), 0),
+                     "prompt %d tok (%d new, %d cached)%s   |   generated %d tok%s   |   ctx %d / %d (%d free)",
+                     total_prompt, pn, cn, rate_str(r1, sizeof r1, t, "prompt_per_second"),
+                     gn, rate_str(r2, sizeof r2, t, "predicted_per_second"),
                      used, g_nctx, free_ctx);
         }
         else
         {
             snprintf(b, sizeof b,
-                     "prompt %d tok (%d new, %d cached) @ %.1f t/s   |   generated %d tok @ %.1f t/s",
-                     total_prompt, pn, cn, j_num(j_get(t, "prompt_per_second"), 0),
-                     gn, j_num(j_get(t, "predicted_per_second"), 0));
+                     "prompt %d tok (%d new, %d cached)%s   |   generated %d tok%s",
+                     total_prompt, pn, cn, rate_str(r1, sizeof r1, t, "prompt_per_second"),
+                     gn, rate_str(r2, sizeof r2, t, "predicted_per_second"));
         }
         {
             int dn = (int)j_num(j_get(t, "draft_n"), 0), da = (int)j_num(j_get(t, "draft_n_accepted"), 0);
@@ -214,12 +224,13 @@ static void handle_line(char *ln)
              not hold the chat (research.h) */
             g_ag_shared = 0;
             if (pn > 4096 && pn * 2 > total_prompt)
-                snprintf(b + strlen(b), sizeof b - strlen(b), "   |   sub-agent replaced the cache: %d tokens again (raise llama-server --cache-ram)", pn);
+                snprintf(b + strlen(b), sizeof b - strlen(b), "   |   sub-agent replaced the cache: %d tokens again (raise llama-server --cache-ram, or Strata --conversation-cache-mib)", pn);
         }
         g_last_prompt_n = total_prompt;
         g_last_pred_n = gn;
         g_last_cache_n = cn;
         g_w_usage = 1; /* real counts: no estimate over them (Ollama's /v1 sends timings with its usage chunk) */
+        g_w_timed = total_prompt + gn;
         snprintf(g_w_stb, sizeof g_w_stb, "%s", b);
         if (!g_w_stt || GetTickCount() - g_w_stt >= 200 || j_get(j_idx(j_get(r, "choices"), 0), "finish_reason"))
         {
@@ -230,12 +241,14 @@ static void handle_line(char *ln)
         else
             g_w_stp = 1;
     }
-    else if (g_w_compat && (t = j_get(r, "usage")) != NULL && t->t == J_OBJ)
-    { /* OpenAI-compatible API: stream_options.include_usage sends the counts in a last chunk (choices empty) */
+    else if ((t = j_get(r, "usage")) != NULL && t->t == J_OBJ)
+    { /* OpenAI-compatible API: stream_options.include_usage sends the counts in a last chunk (choices empty). Also a
+         llama.cpp-style server that reports usage but no timings */
         char b[300];
         int pn = (int)j_num(j_get(t, "prompt_tokens"), 0), gn = (int)j_num(j_get(t, "completion_tokens"), 0);
         double secs = g_w_t0 ? (GetTickCount() - g_w_t0) / 1000.0 : 0;
-        if (pn > 0 || gn > 0)
+        /* Strata as an API: timings on the finish chunk, then the same counts as usage: the line with the speeds stays */
+        if ((pn > 0 || gn > 0) && !(g_w_timed > 0 && g_w_timed == pn + gn))
         {
             int n = snprintf(b, sizeof b, "prompt %d tok   |   generated %d tok", pn, gn);
             g_w_usage = 1;
@@ -327,6 +340,7 @@ static DWORD WINAPI worker(LPVOID arg)
     g_w_cpt = j->cpt;
     g_w_chars = 0;
     g_w_usage = 0;
+    g_w_timed = 0;
     g_w_tlast = 0;
     g_w_stt = 0;
     g_w_stp = 0;
@@ -436,8 +450,8 @@ static DWORD WINAPI worker(LPVOID arg)
     {
         if (buf.n && lost != 2)
             handle_line(buf.p);
-        if (j->compat && !g_w_usage)
-            est_post(1); /* the API sent no usage chunk: the final figure is the estimate */
+        if (!g_w_usage)
+            est_post(1); /* the server sent no counts: the final figure is the estimate */
         if (lost == 2)
             post_msg(MSG_ERROR, "The server sent a reply line over 64 MB without a line break - the reply is incomplete");
         else if (lost)

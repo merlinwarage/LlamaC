@@ -508,7 +508,7 @@ static void act_cog(void)
     AppendMenuW(m, MF_STRING | (busy ? MF_GRAYED : 0), IDC_IMP, busy ? L"Import chats...  (after the reply)" : L"Import chats...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (cur && !cfg_compat(&G) ? 0 : MF_GRAYED), IDC_TEMPLATE,
-                cfg_compat(&G) ? L"Prompt template  (llama.cpp only)" : L"Prompt template");
+                cfg_compat(&G) ? L"Prompt template  (llama.cpp and Strata only)" : L"Prompt template");
     GetWindowRect(b, &br);
     cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_RIGHTALIGN | TPM_TOPALIGN, br.right, br.bottom + 2, 0, hMain, NULL);
     DestroyMenu(m);
@@ -884,7 +884,7 @@ static int crit_avail(const char **why)
 {
     const char *w = !G.tools_on                           ? "tools are off (Settings)"
                     : G.toolset == 2                      ? "this chat's tool set is None"
-                    : !prov_subagents(G.provider, g_nslots) ? "the server's slot count is not known yet (llama-server did not answer /props)"
+                    : !prov_subagents(G.provider, g_nslots) ? "the server's slot count is not known yet (it did not answer /props)"
                                                           : NULL;
     if (why)
         *why = w;
@@ -1087,7 +1087,7 @@ static int agent_cmd_check(const char *text, char *kind, size_t kn, const char *
     if (i < 0)
         why = "the tools are off (Settings)";
     else if (!ok)
-        why = !prov_subagents(G.provider, g_nslots)       ? "the server's slot count is not known yet (llama-server did not answer /props)"
+        why = !prov_subagents(G.provider, g_nslots)       ? "the server's slot count is not known yet (it did not answer /props)"
               : name_in_list(G.tooloff, g_tools[i].name)   ? "it is switched off in the Tools list"
               : !toolset_allows(G.toolset, &g_tools[i])    ? "this chat's tool set does not include it"
                                                            : "there is no file tools root folder and no MCP tool to work with";

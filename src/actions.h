@@ -268,7 +268,7 @@ static void act_think(void)
     HMENU m = CreatePopupMenu();
     RECT br;
     char lv[8][16], st[300];
-    int n = 0, cmd, em = effort_mode(&G), compat = cfg_compat(&G), budget = !compat && !g_effort_caps;
+    int n = 0, cmd, em = effort_mode(&G), compat = cfg_compat(&G), budget = !prov_effort_field(G.provider) && !g_effort_caps;
     const char *list = effort_levels(&G);
     for (const char *p = list + 1; *p && n < 8;)
     { /* "|low|high|xhigh|" -> lv[] */
@@ -678,7 +678,7 @@ static int est_tokens(Conv *c)
 static int ctx_lim(void)
 {
     int learned = 0;
-    if (G.ctx_limit <= 0 && G.provider != PROV_LLAMA && !(G.provider == PROV_OLLAMA && g_nctx > 0))
+    if (G.ctx_limit <= 0 && cfg_compat(&G) && !(G.provider == PROV_OLLAMA && g_nctx > 0))
         learned = ms_ctxlim(); /* looked up only when the rule uses it (ctx_lim runs on every gauge paint) */
     return prov_ctx_lim(G.provider, G.ctx_limit, g_nctx, learned);
 }

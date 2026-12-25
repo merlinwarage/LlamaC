@@ -2,7 +2,7 @@
 
 **A small, fast Windows chat app for local AI models, written in pure C.**
 
-LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, and about 4 MB of memory. It is made for [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`, and it also works with OpenAI-compatible cloud APIs such as OpenAI, Gemini and Claude.
+LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, and about 4 MB of memory. It is made for [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`, and it also works with Ollama, Strata and OpenAI-compatible cloud APIs such as OpenAI, Gemini and Claude.
 
 ![Language: C](https://img.shields.io/badge/language-C-blue)
 ![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
@@ -28,6 +28,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
         - [Everyday use](#everyday-use)
     - [Quick start](#quick-start)
     - [Using Ollama](#using-ollama)
+    - [Using Strata](#using-strata)
     - [Using a cloud API](#using-a-cloud-api)
     - [Tools: letting the model work with files](#tools-letting-the-model-work-with-files)
     - [Skills, guides and AGENTS.md](#skills-guides-and-agentsmd)
@@ -110,6 +111,14 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 
 In **Settings > Connection**, set **Provider** to **Ollama** and **Server URL** to Ollama's address (`http://127.0.0.1:11434` by default; no API key). LlamaC lists the models Ollama has, and asks Ollama for each model's context size. If the model isn't loaded yet and has no size set, the first message waits while Ollama loads it. The features that need llama.cpp are off, as with a cloud API.
 
+## Using Strata
+
+In **Settings > Connection**, set **Provider** to **Strata** and **Server URL** to the address and port you started Strata with, for example `http://127.0.0.1:8080`. LlamaC reads the model and its context size from the server. Almost everything works as with llama.cpp, including turning thinking off. DRY, Reasoning format, Parallel tool calls and token shading are off, and Settings greys them out.
+
+While a reply runs, the status line shows an estimated speed (marked `~`), because Strata reports its exact numbers only at the end of the reply. Then the exact figures replace the estimate.
+
+If you used Strata with the **llama.cpp** provider before, switch to **Strata** and enter the same address.
+
 ## Using a cloud API
 
 In **Settings > Connection**, set **Provider** to **OpenAI-compatible API**. Then enter the provider's address and your API key:
@@ -122,7 +131,7 @@ In **Settings > Connection**, set **Provider** to **OpenAI-compatible API**. The
 | OpenRouter                        | `https://openrouter.ai/api/v1`                            |
 | vLLM, LM Studio and other servers | the server's address ending in `/v1`                      |
 
-- **Your llama.cpp and Ollama addresses are kept.** Switch **Provider** back to return to them.
+- **Your llama.cpp, Ollama and Strata addresses are kept.** Switch **Provider** back to return to them.
 - **API keys are saved per address**, encrypted for your Windows account. A key is only ever sent to the address you entered it for. If the address starts with `http://` (or has no `http`/`https` at all) and isn't on this PC or your local network, Settings warns you before saving, because the key would travel unencrypted. Use `https://`.
 - **Pick the model** in the list at the top of the window. LlamaC never switches a paid API to another model by itself.
 - **Long chats are compressed at about 400k tokens.** Cloud APIs don't report their context size, so LlamaC assumes a large one. If a model's limit is smaller, the first message that doesn't fit is compressed and sent again by itself, and LlamaC remembers that model's size. To compress earlier, or to save costs, set **Context limit** (Settings > Context & compression).

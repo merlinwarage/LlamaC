@@ -309,7 +309,7 @@ static char *agent_call(J *a)
         return xstrdup("Error: 'kind' must be research, review or check.");
     if (!prov_subagents(G.provider, g_nslots))
     {
-        return xstrdup("Error: the server's slot count is not known yet (llama-server did not answer /props). Do the work yourself with your own tools.");
+        return xstrdup("Error: the server's slot count is not known yet (it did not answer /props). Do the work yourself with your own tools.");
     }
     tl_enter();
     cmd_ok = ag_cmd_ok_locked();
@@ -384,7 +384,7 @@ static char *agent_call(J *a)
     sb_json(&msgs, sbs(&user));
     sb_putc(&msgs, '}');
     slot = prov_sub_slot(G.provider, g_nslots); /* its own slot with 2+: the chat's (slot 0) keeps its KV cache */
-    if (slot < 0 && G.provider == PROV_LLAMA)
+    if (slot < 0 && !compat)
     { /* one slot, shared with the chat: with the per-chat KV cache, slot 0 is saved now and restored afterwards (that
          cache is saved under the chat's name on a chat switch: it must not be the sub-agent's); otherwise the
          server's RAM prompt cache brings the chat's prompt back, and worker.h reports it when it did not */

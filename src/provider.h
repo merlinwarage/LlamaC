@@ -1,4 +1,4 @@
-/* provider.h - what differs between llama.cpp, an OpenAI-compatible API and Ollama (portable)
+/* provider.h - what differs between llama.cpp, an OpenAI-compatible API, Ollama and Strata (portable)
    Every provider rule lives here as a function of the provider number, so a new difference is added in one place.
    Code that builds requests or talks to servers keeps its own small branches, but asks these functions for the
    rule. Settings greys out what a provider does not get (config.h cfg_key_used -> settings_ui.h prov_dim).
@@ -11,7 +11,11 @@
    Only OpenAI Chat Completions fields are sent: cloud APIs answer unknown fields with an error.
    Ollama: the OpenAI wire format too (its /v1 endpoints), so it takes every "compat" path; its URL is the server
    address like llama-server's, its context size comes from /api/ps or /api/show (http.h ollama_fetch), it gets
-   max_tokens (it ignores max_completion_tokens: measured, 0.40.6) and no proxy. */
+   max_tokens (it ignores max_completion_tokens: measured, 0.40.6) and no proxy.
+   Strata (its own engine, no llama.cpp code; checked by reading 0.2.44's server): speaks llama-server's dialect, so it
+   takes the llama.cpp paths (prov_compat 0): /props, /tokenize, /slots save + restore, prompt progress, template kwargs,
+   thinking budget. The differences are rules below: speeds only in the last chunk, no id_slot, no /apply-template,
+   reasoning_effort as a request field, a partial answer continues only with continue_final_message. */
 #ifndef LLAMAC_PROVIDER_H
 #define LLAMAC_PROVIDER_H
 
@@ -20,9 +24,10 @@ enum
 {
     PROV_LLAMA,
     PROV_OPENAI,
-    PROV_OLLAMA
+    PROV_OLLAMA,
+    PROV_STRATA
 };
-#define PROV_COUNT 3
+#define PROV_COUNT 4
 
 /* OpenAI-compatible APIs report no context size: with Context limit 0 the client works with this one (compression
    starts ~15% below it, at ~400k) or with a smaller size the API's own "too long" error taught (modelstats.h) */
@@ -30,6 +35,9 @@ enum
 /* Ollama before its context size is known (a send loads the model and reads it first, so this is only used when that
    failed): small on purpose, Ollama's own default is small and it drops old messages silently when over it */
 #define OLLAMA_CTX_FALLBACK 4096
+
+/* nonzero (the PROV_* value) = only the OpenAI wire format; 0 = llama-server's dialect (llama.cpp, Strata) */
+static int prov_compat(int p) { return p == PROV_OPENAI || p == PROV_OLLAMA ? p : 0; }
 
 /* ---------- endpoints and connection ---------- */
 /* the API URL already holds the version path; llama.cpp and Ollama are reached at the server root */
@@ -45,12 +53,14 @@ static int prov_autopick(int p) { return p != PROV_OPENAI; }
 
 /* ---------- what a request carries ---------- */
 /* a sampling field (request key) sent with provider p: everything to llama.cpp; the OpenAI format has no top_k,
-   min_p, repeat_penalty, dry_multiplier or reasoning_budget_tokens */
+   min_p, repeat_penalty, dry_multiplier or reasoning_budget_tokens; Strata has no DRY */
 static int prov_sends_param(int p, const char *rkey)
 {
     static const char *const ok[] = {"temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens", "seed", NULL};
     if (p == PROV_LLAMA)
         return 1;
+    if (p == PROV_STRATA)
+        return strcmp(rkey, "dry_multiplier") != 0;
     for (int i = 0; ok[i]; i++)
         if (!strcmp(ok[i], rkey))
             return 1;
@@ -59,25 +69,41 @@ static int prov_sends_param(int p, const char *rkey)
 /* the reply-length field: OpenAI deprecated max_tokens (o-series models reject it) and max_completion_tokens is also
    what Claude's compatibility layer documents; Ollama ignores max_completion_tokens and honours max_tokens */
 static const char *prov_maxtok_key(int p) { return p == PROV_OPENAI ? "max_completion_tokens" : "max_tokens"; }
-/* settings (keys) that only llama.cpp gets: reasoning_format, chat_template_kwargs, reasoning replay, KV slots, the
-   summary's reasoning budget, parallel_tool_calls, logprobs. Keep in step with the compat branches of request.h,
-   compact.h and actions.h (test t_key_used) */
-static int prov_llama_only(const char *key)
+/* settings (keys) provider p does not get, of those only llama.cpp gets in full: reasoning_format,
+   chat_template_kwargs, reasoning replay, KV slots, the summary's reasoning budget, parallel_tool_calls, logprobs.
+   Strata ignores reasoning_format and parallel_tool_calls, and most of its engines refuse a request with logprobs
+   (HTTP 400). Keep in step with the compat branches of request.h, compact.h and actions.h (test t_key_used) */
+static int prov_llama_only(int p, const char *key)
 {
-    static const char *const only[] = {"rfmt", "kwargs", "keepthink", "kvslot", "kvdir", "kvmax", "sumbud", "ptc", "logprobs", NULL};
+    static const char *const all[] = {"rfmt", "ptc", "logprobs", "kwargs", "keepthink", "kvslot", "kvdir", "kvmax", "sumbud", NULL};
+    static const char *const strata[] = {"rfmt", "ptc", "logprobs", NULL};
+    const char *const *only = p == PROV_STRATA ? strata : all;
+    if (p == PROV_LLAMA)
+        return 0;
     for (int i = 0; only[i]; i++)
         if (!strcmp(only[i], key))
             return 1;
     return 0;
 }
 
+/* the server sends timings with every token when asked (timings_per_token); Strata sends them once, at the end */
+static int prov_live_timings(int p) { return p == PROV_LLAMA; }
+/* a reasoning level goes as the top-level field reasoning_effort: APIs, Ollama, and Strata (its /props does not say
+   whether the model takes levels; it maps low / medium / high to what the model has) */
+static int prov_effort_field(int p) { return p != PROV_LLAMA; }
+/* a trailing assistant message is continued only when the request says so (llama-server does it by itself) */
+static int prov_continue_field(int p) { return p == PROV_STRATA; }
+/* POST /apply-template exists (the Template button's rendered prompt) */
+static int prov_apply_template(int p) { return p == PROV_LLAMA; }
+
 /* ---------- sub-agents and server slots (agent tool, research.h) ---------- */
 /* nslots = llama-server's slots (/props total_slots; 0 = unknown, always 0 for the others). The chat waits for its
    sub-agent, so one slot is enough: the sub-agent's prompt replaces the chat's in that slot, and llama-server's RAM
    prompt cache (--cache-ram, on by default, 8 GB) brings the chat's back on its next request (measured 2026-12-17,
    Nemotron-3.5-Bolt-E4B, -np 1: a 55k-token chat came back with 2 tokens processed). User decision 2026-12-17: on with
-   any known slot count. llama.cpp before /props was read (0): off. Ollama and APIs: always on. */
-static int prov_subagents(int p, int nslots) { return p != PROV_LLAMA || nslots > 0; }
+   any known slot count. llama.cpp and Strata (which parks conversations in RAM the same way) before /props was read (0):
+   off. Ollama and APIs: always on. */
+static int prov_subagents(int p, int nslots) { return prov_compat(p) || nslots > 0; }
 /* a streamed delta's thinking text: llama-server (and vLLM, DeepSeek) send "reasoning_content", Ollama's /v1 and
    OpenRouter "reasoning" (worker.h, compact.h, research.h); NULL = none */
 static const char *delta_reasoning(J *d)
@@ -87,19 +113,20 @@ static const char *delta_reasoning(J *d)
 }
 /* the slot a request is pinned to (id_slot), -1 = none. The chat: slot 0 with the per-chat KV cache (it saves and
    restores that slot) or whenever there are sub-agent slots, so a sub-agent never lands in the chat's slot; a
-   sub-agent: slot 1. Pin both or neither: a pinned sub-agent next to a floating chat could take the chat's slot. */
+   sub-agent: slot 1. Pin both or neither: a pinned sub-agent next to a floating chat could take the chat's slot.
+   Strata has no id_slot: it chooses the slot by what it holds. */
 static int prov_chat_slot(int p, int nslots, int kvslot) { return p == PROV_LLAMA && (kvslot || nslots > 1) ? 0 : -1; }
 static int prov_sub_slot(int p, int nslots) { return p == PROV_LLAMA && nslots > 1 ? 1 : -1; }
 
 /* ---------- context size ---------- */
-/* the size compression and fitting work with. setting = Context limit (0 = none), nctx = the server's size (llama.cpp
-   /props n_ctx, Ollama /api/ps or /api/show; 0 = unknown), learned = the size an API's "too long" error or a silent
+/* the size compression and fitting work with. setting = Context limit (0 = none), nctx = the server's size (llama.cpp and
+   Strata: /props n_ctx, Ollama /api/ps or /api/show; 0 = unknown), learned = the size an API's "too long" error or a silent
    drop taught for this model (0 = none) */
 static int prov_ctx_lim(int p, int setting, int nctx, int learned)
 {
     if (setting > 0)
         return setting;
-    if (p == PROV_LLAMA)
+    if (!prov_compat(p))
         return nctx;
     if (p == PROV_OLLAMA)
         return nctx > 0 ? nctx : learned > 0 ? learned : OLLAMA_CTX_FALLBACK;
@@ -180,7 +207,7 @@ static int ollama_same(const char *a, const char *b)
         return 1;
     return lb + 7 == la && !strncmp(a, b, lb) && !strcmp(a + lb, ":latest");
 }
-/* An Ollama URL is the server address: a "/v1" (or "/v1/", "/api") copied from Ollama's OpenAI docs is dropped, the
+/* An Ollama (or Strata) URL is the server address: a "/v1" (or "/v1/", "/api") copied from its OpenAI docs is dropped, the
    paths add it (else ".../v1/v1/chat/completions") */
 static void ollama_url_clean(char *u)
 {

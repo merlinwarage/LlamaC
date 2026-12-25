@@ -79,14 +79,17 @@ static void act_template(void)
     if (!cur)
         return;
     if (cfg_compat(&G))
-    { /* /apply-template and /props are llama-server's */
-        set_status("Template: only available with llama.cpp (Settings > Provider)");
+    { /* /props (and /apply-template) are llama-server's and Strata's */
+        set_status("Template: only available with llama.cpp and Strata (Settings > Provider)");
         return;
     }
-    char *body = build_template_body(cur, &G), *resp = http_req(L"POST", "/apply-template", body);
+    int can = prov_apply_template(G.provider);
+    char *body = can ? build_template_body(cur, &G) : NULL, *resp = can ? http_req(L"POST", "/apply-template", body) : NULL;
     SB o = {0};
-    sb_puts(&o, "=== Rendered prompt (POST /apply-template, current branch) ===\n\n");
-    if (resp)
+    sb_puts(&o, can ? "=== Rendered prompt (POST /apply-template, current branch) ===\n\n" : "=== Rendered prompt ===\n\n");
+    if (!can)
+        sb_puts(&o, "(not available: Strata has no /apply-template)");
+    else if (resp)
     {
         J *r = json_parse(resp);
         const char *p = j_str(j_get(r, "prompt"));

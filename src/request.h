@@ -574,14 +574,14 @@ static int bar_has(const char *list, const char *name)
 }
 /* How the chosen level is sent: 0 not at all, 1 chat_template_kwargs reasoning_effort (the template takes it),
    2 reasoning_budget_tokens (llama-server, a template without levels; the Think budget setting wins when set),
-   3 top-level reasoning_effort (OpenAI-compatible API); -1 = this server does not offer the level (not sent). */
+   3 top-level reasoning_effort (OpenAI-compatible API, Ollama, Strata); -1 = this server does not offer the level (not sent). */
 static int effort_mode(const Cfg *g)
 {
     if (g->nothink || !g->effort[0])
         return 0;
     if (!bar_has(effort_levels(g), g->effort))
         return -1;
-    if (cfg_compat(g))
+    if (prov_effort_field(g->provider))
         return 3;
     if (g_effort_caps)
         return 1;
@@ -1247,7 +1247,7 @@ static void put_gen_params(SB *s, const Cfg *g)
         const Field *f = &FIELDS[i];
         const char *v = (const char *)g + f->off;
         char *e, nb[40];
-        if (f->kind != 1 || !f->rkey || !*v || !prov_sends_param(compat, f->rkey))
+        if (f->kind != 1 || !f->rkey || !*v || !prov_sends_param(g->provider, f->rkey))
             continue;
         double d = strtod(v, &e);
         if (e == v || !isfinite(d))
@@ -1257,9 +1257,9 @@ static void put_gen_params(SB *s, const Cfg *g)
         if (!strcmp(f->rkey, "seed") && d < 0)
             continue;
         fmt_num(nb, d);
-        sb_printf(s, ",\"%s\":%s", !strcmp(f->rkey, "max_tokens") ? prov_maxtok_key(compat) : f->rkey, nb);
+        sb_printf(s, ",\"%s\":%s", !strcmp(f->rkey, "max_tokens") ? prov_maxtok_key(g->provider) : f->rkey, nb);
     }
-    if (g->rfmt[0] && !compat)
+    if (g->rfmt[0] && cfg_key_used("rfmt", g->provider))
     {
         sb_puts(s, ",\"reasoning_format\":");
         sb_json(s, g->rfmt);
@@ -1340,7 +1340,7 @@ static void put_gen_params(SB *s, const Cfg *g)
    tests/eval tasks): the model already made several calls per reply without it (47 calls in 45 requests; with it
    44 in 43, 11/11 passed both ways), so no gain shown there. Not sent to OpenAI-compatible APIs: their default is
    already several calls. The calls of one reply that are all read-only run at the same time (tools.h). */
-static int ptc_on(const Cfg *g) { return g->ptc && !cfg_compat(g) && g_ptc_caps; }
+static int ptc_on(const Cfg *g) { return g->ptc && cfg_key_used("ptc", g->provider) && g_ptc_caps; }
 /* Only parameters SET in the client are sent; all others fall back to llama-server's own values. g = the settings
    that shape the prompt (messages, fitting), gp = the generation parameters (normally the same) */
 static char *build_request_x(Conv *c, const Cfg *g, const Cfg *gp)
@@ -1353,7 +1353,8 @@ static char *build_request_x(Conv *c, const Cfg *g, const Cfg *gp)
     if (compat) /* the token counts arrive in one last chunk (usage), there are no per-token timings */
         sb_puts(&s, ",\"stream\":true,\"stream_options\":{\"include_usage\":true}");
     else
-        sb_puts(&s, ",\"stream\":true,\"timings_per_token\":true,\"return_progress\":true");
+        sb_puts(&s, prov_live_timings(g->provider) ? ",\"stream\":true,\"timings_per_token\":true,\"return_progress\":true"
+                                                   : ",\"stream\":true,\"return_progress\":true");
     if (tl)
     {
         sb_puts(&s, ",\"tools\":");
@@ -1364,10 +1365,13 @@ static char *build_request_x(Conv *c, const Cfg *g, const Cfg *gp)
         else if (ptc_on(g))
             sb_puts(&s, ",\"parallel_tool_calls\":true");
     }
-    else if (gp->logprobs && !compat) /* llama-server rejects logprobs together with tools in streaming mode */
+    else if (gp->logprobs && cfg_key_used("logprobs", g->provider)) /* llama-server rejects logprobs together with tools in streaming mode */
         sb_puts(&s, ",\"logprobs\":true,\"top_logprobs\":5");
     if (prov_chat_slot(g->provider, g_nslots, g->kvslot) >= 0) /* the per-chat KV cache's slot; with sub-agent slots: never theirs */
         sb_printf(&s, ",\"id_slot\":%d", prov_chat_slot(g->provider, g_nslots, g->kvslot));
+    if (prov_continue_field(g->provider) && !g_req_tail_user && c->leaf >= 0 && c->n[c->leaf].role == ROLE_ASSIST &&
+        c->n[c->leaf].content[0] && !(c->n[c->leaf].tcalls && *c->n[c->leaf].tcalls))
+        sb_puts(&s, ",\"continue_final_message\":true"); /* the reply starts with a given text (start_gen_px prefill) */
     put_gen_params(&s, gp);
     sb_putc(&s, '}');
     if (!g_req_tail_user) /* a real request: the stubs set so far are in it (elide_pending) */
