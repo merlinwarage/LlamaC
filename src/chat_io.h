@@ -74,6 +74,8 @@ static void conv_json(SB *s, Conv *c)
     }
     if (c->tsov > 0)
         sb_printf(s, ",\"llamacToolset\":%d", c->tsov - 1);
+    if (c->act)
+        sb_puts(s, ",\"llamacAction\":1");
     if (c->tooloff)
     {
         sb_puts(s, ",\"llamacToolsOff\":");
@@ -273,6 +275,7 @@ static Conv *conv_from_json(J *o, int newid)
         int t = (int)j_num(j_get(cj, "llamacToolset"), -1);
         c->tsov = t >= 0 && t < 100 ? t + 1 : 0;
     }
+    c->act = j_num(j_get(cj, "llamacAction"), 0) != 0;
     for (J *e = ms->child; e; e = e->next, i++)
     {
         const char *type = j_str(j_get(e, "type"));

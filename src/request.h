@@ -593,16 +593,19 @@ static int effort_budget(const char *lv)
     return !strcmp(lv, "low") ? 1024 : !strcmp(lv, "medium") ? 4096 : !strcmp(lv, "high") ? 16384 : 32768;
 }
 static char *mem_digest_for(const char *query); /* memory.h */
+static int mem_tools_sent(const Cfg *g);        /* memory.h: the request has memory_save and memory_search */
 /* The memory digest is kept PER CHAT and saved with it (Conv.digest): a memory_save, a restart or a switch to another
    chat must not change the system prompt, because that invalidates llama-server's KV prefix cache for the whole
    history (measured 2026-12-12: "remember X", restart, continue -> everything after the digest reprocessed). It is
    chosen by relevance to the chat's first request, so it is made again only while the chat has its first exchange
-   (c->cnt <= 3), and when the tools were switched since (its last sentence tells the model to call memory_save). */
+   (c->cnt <= 3), and when it names the memory tools but they are not sent any more, or the other way round (tools or
+   tool set switched: the tools array changes then anyway). A ready-made action (Conv.bare) gets none. */
 static char *digest_cached(Conv *c, const Cfg *g, const char *query)
 {
-    if (!g->mem_on)
+    if (!g->mem_on || c->bare)
         return NULL;
-    if (!c->digest || c->cnt <= 3 || (strstr(c->digest, "call memory_save") != NULL) != (g->tools_on != 0))
+    if (!c->digest || c->cnt <= 3 ||
+        (strstr(c->digest, "call memory_save") || strstr(c->digest, "use memory_search to find")) != mem_tools_sent(g))
     {
         char *d = mem_digest_for(query);
         if (!d)

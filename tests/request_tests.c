@@ -24,6 +24,7 @@
 static const char *g_tools_json = NULL;
 static char *tools_schema_build(void) { return g_tools_json ? xstrdup(g_tools_json) : NULL; }
 static const char *g_test_dig; /* what the memory digest stub returns (NULL = no memory) */
+static int mem_tools_sent(const Cfg *g) { return g->tools_on && g->toolset != 2; }
 static char *mem_digest_for(const char *q)
 {
     (void)q;
@@ -951,6 +952,26 @@ static void t_digest(Cfg *g)
     CHECK(strstr(b, "(nothing saved yet)") && !strstr(b, "[profile] teal")); /* same system message */
     free(b);
     CHECK(c->digest && strstr(c->digest, "(nothing saved yet)"));
+    { /* the tool set None sends no memory tools: the digest that names them is made again without them */
+        Cfg h2 = h;
+        char *was = xstrdup(c->digest);
+        h2.toolset = 2;
+        g_test_dig = "## Long-term memory\n- [profile] none set\n";
+        b = build_request(c, &h2);
+        CHECK(strstr(b, "[profile] none set") && !strstr(b, "memory_save"));
+        free(b);
+        g_test_dig = "## Long-term memory\n- [profile] other\n";
+        b = build_request(c, &h2);
+        CHECK(strstr(b, "[profile] none set") != NULL); /* and then kept */
+        free(b);
+        free(c->digest);
+        c->digest = was;
+        c->bare = 1; /* a ready-made action: no memories, and the chat's digest is left as it is */
+        b = build_request(c, &h2);
+        CHECK(!strstr(b, "Long-term memory") && c->digest == was);
+        free(b);
+        c->bare = 0;
+    }
     h.tools_on = 0; /* the digest's last sentence names memory_save: made again when tools are switched off */
     g_test_dig = "## Long-term memory\n- [profile] teal\n";
     b = build_request(c, &h);

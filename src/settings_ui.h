@@ -434,7 +434,7 @@ static const SItem SLAY[] = {
 
     {"selhk", "Selected-text hotkey", "Actions on text selected in any program. Empty = off.",
      "With Copilot mode on: select text in any program and press this hotkey to get a menu (fix spelling and grammar, translate, summarize, explain, formal rewrite, draft a reply, a saved prompt, or your own question). The answer appears in the panel; Paste back puts it where the selection was. "
-     "The text is copied with Ctrl+Insert and your clipboard is restored afterwards (Windows clipboard history, when on, still keeps a copy). Programs running as administrator cannot be copied from. These chats use no tools, saved prompt, reminder or knowledge folder, except when you pick a saved prompt."},
+     "The text is copied with Ctrl+Insert and your clipboard is restored afterwards (Windows clipboard history, when on, still keeps a copy). Programs running as administrator cannot be copied from. The ready-made actions use no tools, saved prompt, memories, reminder or knowledge folder; after the answer the chat is an ordinary one again (a Translate chat stays as it is)."},
 
     {"#", "Updates", "New versions from the LlamaC releases on GitHub.", NULL, 0xE777},
     {"updcheck", "Check for updates at start", "Asks GitHub in the background. Nothing is downloaded until you choose Update.",

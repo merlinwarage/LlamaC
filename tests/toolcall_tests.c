@@ -25,6 +25,7 @@
 #include "../src/request.h"
 
 static char *tools_schema_build(void) { return NULL; }
+static int mem_tools_sent(const Cfg *g) { return g->tools_on && g->toolset != 2; }
 static char *mem_digest_for(const char *q)
 {
     (void)q;

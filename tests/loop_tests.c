@@ -25,6 +25,7 @@
 
 static const char *g_tools_json;
 static char *tools_schema_build(void) { return g_tools_json ? xstrdup(g_tools_json) : NULL; }
+static int mem_tools_sent(const Cfg *g) { return g->tools_on && g->toolset != 2; }
 static char *mem_digest_for(const char *q)
 {
     (void)q;
@@ -539,8 +540,47 @@ static void t_io(void)
     add(c, c->root, ROLE_USER, "plain");
     memset(&s, 0, sizeof s);
     conv_json(&s, c);
-    CHECK(strstr(s.p, "llamacLoop") == NULL && strstr(s.p, "llamacMid") == NULL); /* nothing added to ordinary chats */
+    CHECK(strstr(s.p, "llamacLoop") == NULL && strstr(s.p, "llamacMid") == NULL && strstr(s.p, "llamacAction") == NULL); /* nothing added to ordinary chats */
     free(s.p);
+    conv_free(c);
+}
+/* a chat of a ready-made action on selected text: which replies run without tools and memories */
+static void t_act_bare(void)
+{
+    Conv *c = conv_new(), *d;
+    SB s = {0};
+    J *o;
+    int u, a, u2, s1;
+    u = add(c, c->root, ROLE_USER, SEL_EXPLAIN "\n\nVRAM");
+    CHECK(!conv_act_bare(c, u)); /* an ordinary chat with the same text */
+    c->act = 1;
+    CHECK(conv_act_bare(c, c->root) && conv_act_bare(c, u));
+    a = add(c, u, ROLE_ASSIST, "memory");
+    u2 = add(c, a, ROLE_USER, "more");
+    CHECK(!conv_act_bare(c, a) && !conv_act_bare(c, u2)); /* answered: tools are back */
+    CHECK(conv_act_bare(c, u));                           /* the answer made again */
+    CHECK(!conv_act_bare(c, -1) && !conv_act_bare(c, c->cnt));
+    conv_json(&s, c);
+    o = json_parse(s.p);
+    d = conv_from_json(o, 0);
+    CHECK(d && d->act == 1 && d->tsov == 0 && !d->bare);
+    j_free(o);
+    free(s.p);
+    if (d)
+        conv_free(d);
+    c->tsov = 1; /* a tool set picked for the chat wins */
+    CHECK(!conv_act_bare(c, u));
+    conv_free(c);
+    c = conv_new();
+    c->act = 1;
+    u = add(c, c->root, ROLE_USER, SEL_TRANSLATE "\n\nGood morning");
+    a = add(c, u, ROLE_ASSIST, SEL_LANG_Q);
+    u2 = add(c, a, ROLE_USER, "German");
+    CHECK(conv_act_bare(c, a) && conv_act_bare(c, u2)); /* only names the language */
+    s1 = add(c, c->root, ROLE_SYS, "summary"); /* compressed: the summary keeps the first message */
+    setstr(&c->n[s1].reasoning, SEL_TRANSLATE "\n\nGood morning");
+    u2 = add(c, s1, ROLE_USER, "French");
+    CHECK(conv_act_bare(c, u2));
     conv_free(c);
 }
 /* compression summary: the exact record of the summarized part (compact.h), parsed back by the next scan */
@@ -793,6 +833,7 @@ int main(void)
     t_undone();
     t_undone_note();
     t_io();
+    t_act_bare();
     t_record();
     t_io_elided();
     t_cfg();

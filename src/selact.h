@@ -1,7 +1,8 @@
 /* selact.h - actions on the text selected in another program (copilot mode, second hotkey): copy it, pick an action
    from a menu, the answer streams in the copilot panel; Paste back puts it where the selection was.
-   The action chats use no tools, no saved prompt, no reminder and no knowledge passages (they would disturb a
-   translation or a correction); "With a saved prompt" uses that prompt and its tool set. */
+   The ready-made actions run without tools, saved prompt, memories, reminder and knowledge passages (they would
+   disturb a translation or a correction): Conv.act, chat_tree.h conv_act_bare. After the answer the chat is an
+   ordinary one; a Translate chat stays as it is. "With a saved prompt" uses that prompt and its tool set. */
 #ifndef LLAMAC_SELACT_H
 #define LLAMAC_SELACT_H
 
@@ -134,7 +135,7 @@ static char *sel_grab(void)
 }
 
 /* ---------- the chat of an action ---------- */
-/* sends `msg` as the first message of a new chat. prompt: the saved prompt to use ("" = none, then no tools) */
+/* sends `msg` as the first message of a new chat. prompt: the saved prompt to use ("" = none: a ready-made action) */
 static void sel_send(const char *title, const char *msg, const char *sel, const char *prompt)
 {
     char name[120], *draft;
@@ -146,7 +147,7 @@ static void sel_send(const char *title, const char *msg, const char *sel, const 
     if (!cur)
         return;
     setstr(&cur->prompt, prompt);
-    cur->tsov = *prompt ? 0 : 1 + 2; /* 2 = the tool set None */
+    cur->act = !*prompt;
     if (n > 40)
     {
         n = 40;
@@ -166,12 +167,10 @@ static void sel_send(const char *title, const char *msg, const char *sel, const 
     w = w_from(msg);
     SetWindowTextW(hInput, w);
     free(w);
-    g_send_plain = !*prompt;
     g_send_literal = 1; /* selected text such as "/agent ..." is no command */
     g_send_nocheck = 1; /* the draft is put back right after: this send cannot wait for a server check */
     do_send();
     g_send_nocheck = 0;
-    g_send_plain = 0;
     g_send_literal = 0;
     if (g_send_res != SEND_REFUSED || *draft)
     { /* sent; or cancelled, and what the user had typed is worth more than the action's text */

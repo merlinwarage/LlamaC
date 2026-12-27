@@ -82,7 +82,7 @@ static void ctxview_fill(HWND e)
         sb_puts(&sys, "\n\n");
         sb_puts(&sys, g_env_txt);
     }
-    dig = !G.mem_on ? NULL : cur->digest ? (cur->digest[0] ? xstrdup(cur->digest) : NULL) : mem_digest_for(n ? cur->n[p[0]].content : "");
+    dig = !G.mem_on || cur->bare ? NULL : cur->digest ? (cur->digest[0] ? xstrdup(cur->digest) : NULL) : mem_digest_for(n ? cur->n[p[0]].content : "");
     tl = tools_schema_build();
     if (tl)
         for (const char *q = tl; *q; q++)

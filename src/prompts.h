@@ -104,7 +104,9 @@ static const char *SUMMARY_IN_CHAT =
 #define MEM_HEAD "## Long-term memory\nFacts saved from earlier conversations with this user. Use them naturally; do not recite them unless asked.\n"
 #define MEM_MORE_FMT "(%d more saved; use memory_search to find them.)\n"
 #define MEM_NONE "(nothing saved yet)\n"
-/* with tools on. request.h digest_cached looks for "call memory_save" in it: keep those words */
+/* MEM_RULE and MEM_MORE_FMT only when the request has the memory tools (memory.h mem_tools_sent): named without them, a
+   small model wrote the call as text. request.h digest_cached looks for "call memory_save" and "use memory_search to
+   find": keep those words */
 #define MEM_RULE "When you learn a durable fact about the user (identity, preferences, environment, decisions, corrections, recurring constraints) or they ask you to remember something, call memory_save immediately, without asking. Write each memory as a standalone sentence. Do not save small talk or facts already listed above. Use memory_search before answering questions about past context that is not listed.\n"
 
 /* ---------- Notes that stand in for left-out content (fitting, tier 1 stubs, clipping) ---------- */
@@ -324,7 +326,7 @@ static const char *CR_SYS_REPORT =
 
 /* ---------- actions on selected text (selact.h): the first line of the user message, the text follows ---------- */
 #define SEL_FIX "Correct the spelling and grammar of the text below. Keep its language, meaning and tone. Reply with the corrected text only."
-/* the model asks for the language, the user's next message names it. actions.h sel_translate_chat finds such a chat by
+/* the model asks for the language, the user's next message names it. chat_tree.h sel_translate_chat finds such a chat by
    SEL_TRANSLATE, selact.h sel_paste the question by SEL_LANG_Q */
 #define SEL_LANG_Q "Translate to which language?"
 #define SEL_TRANSLATE "I want the text below translated. Do not translate it yet: first reply with only this question: " \

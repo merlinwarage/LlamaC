@@ -161,9 +161,24 @@ static double *mem_scores_locked(const char *q)
 }
 /* Text for the system prompt; NULL when memory is disabled (caller frees). Pinned facts first, then the facts
    most relevant to `query` (the chat's first request), then the newest, up to MEM_DIGEST_CHARS. */
+/* the chat's requests have memory_save and memory_search: tools on, and the tool set (None, Coding and Writing have no
+   memory tools) and the Tools list allow both. Only then may the digest name them. */
+static int mem_tools_sent(const Cfg *g)
+{
+    int n = 0;
+    if (!g->tools_on || g->toolset == 2)
+        return 0;
+    tl_enter();
+    for (int i = 0; i < g_ntools; i++)
+        if (g_tools[i].kind == 0 && (!strcmp(g_tools[i].rname, "memory_save") || !strcmp(g_tools[i].rname, "memory_search")))
+            n += tool_in_set(&g_tools[i]) != 0;
+    tl_leave();
+    return n == 2;
+}
 static char *mem_digest_for(const char *query)
 {
     SB o = {0};
+    int tools = mem_tools_sent(&G);
     if (!G.mem_on)
         return NULL;
     mem_lock();
@@ -199,7 +214,7 @@ static char *mem_digest_for(const char *query)
                 mem_oneline(&o, g_mem[best].text);
                 sb_putc(&o, '\n');
             }
-        if (shown < g_nmem)
+        if (shown < g_nmem && tools)
             sb_printf(&o, MEM_MORE_FMT, g_nmem - shown);
         free(sc);
         free(used);
@@ -207,7 +222,7 @@ static char *mem_digest_for(const char *query)
     else
         sb_puts(&o, MEM_NONE);
     mem_unlock();
-    if (G.tools_on)
+    if (tools)
         sb_puts(&o, MEM_RULE);
     return o.p;
 }

@@ -101,6 +101,9 @@ typedef struct
                      0 = none) */
     char *tooloff;  /* built-in tools switched off in the Tools list for this chat ("|a|b|", saved "llamacToolsOff"):
                        replaces the global list and the prompt's; NULL = none (only while the chat owns its tool set) */
+    int act;      /* made by a ready-made action on selected text (selact.h; saved "llamacAction"): conv_act_bare */
+    int bare;     /* conv_act_bare of what is shown or generated now (presets.h prompt_sync; memory only): the request
+                     has no tools and no memories */
     char *digest; /* memory digest in this chat's system message (saved "llamacDigest"; "" = none, NULL = not made yet).
                      Made once (request.h digest_cached): a later memory_save, a restart or another chat must not
                      change the system message - that made the server reprocess the whole chat (measured). */
@@ -351,6 +354,29 @@ static int conv_path(Conv *c, int **out)
         a[--k] = i;
     *out = a;
     return n;
+}
+
+/* node i is in a chat of the "Translate..." action: its first user message starts with SEL_TRANSLATE (or the copy of
+   it a compression summary keeps) */
+static int sel_translate_chat(const Conv *c, int i)
+{
+    const char *t = NULL;
+    for (; i >= 0 && i < c->cnt && i != c->root; i = c->n[i].parent)
+        if (c->n[i].role == ROLE_USER)
+            t = c->n[i].content;
+        else if (c->n[i].role == ROLE_SYS && c->n[i].reasoning && c->n[i].reasoning[0])
+            t = c->n[i].reasoning;
+    return t && !strncmp(t, SEL_TRANSLATE, sizeof SEL_TRANSLATE - 1);
+}
+/* a reply to node i is the ready-made action itself, which runs "bare": no tools, memories, reminder or knowledge
+   passages (they disturb a correction, and a small model writes tool calls into it). That is the reply to the chat's
+   first message, also when it is made again; later messages are an ordinary chat. In a Translate chat every message
+   (the next one only names the language). A tool set picked for the chat (tsov) ends it. */
+static int conv_act_bare(const Conv *c, int i)
+{
+    if (!c->act || c->tsov > 0 || i < 0 || i >= c->cnt)
+        return 0;
+    return i == c->root || (c->n[i].role == ROLE_USER && c->n[i].parent == c->root) || sel_translate_chat(c, i);
 }
 
 /* name of the attachment a long paste becomes (main_window.h, Long paste as attachment setting) */

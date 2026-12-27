@@ -311,7 +311,7 @@ Turn on **Copilot mode** (Settings > Copilot) to keep LlamaC in the tray and ask
 - The answer appears in the panel. **Paste back** puts it in place of the selection. In a terminal window it only goes to the clipboard, so you paste it yourself.
 - LlamaC copies the selection through the clipboard and then puts your clipboard back. Windows clipboard history, if it is on, still keeps a copy. **Paste back** leaves the answer on the clipboard.
 - It does not work with programs that run as administrator.
-- The ready-made actions use no tools, saved prompt, reminder or knowledge folder.
+- The ready-made actions use no tools, saved prompt, saved memories, reminder or knowledge folder. When the answer is there, the chat is an ordinary one: your next message can use your tools again. A **Translate...** chat stays without them.
 - Change the hotkey in Settings > Copilot, or empty it to turn this off.
 
 ## Settings

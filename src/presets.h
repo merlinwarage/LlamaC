@@ -280,11 +280,11 @@ static SysPrompt *conv_preset(Conv *c)
     int k = *nm ? sysp_find(nm) : -1;
     return k >= 0 ? &sysP[k] : NULL;
 }
-/* the tool set is the chat's own: picked for it, or chosen by its prompt (the Tools button then changes only it) */
+/* the tool set is the chat's own: picked for it, chosen by its prompt, or None for a ready-made action (the Tools button then changes only it) */
 static int conv_owns_toolset(Conv *c)
 {
     SysPrompt *p = c ? conv_preset(c) : NULL;
-    return c && (c->tsov > 0 || c->tooloff || (p && p->vals[PK_TOOLSET] && p->vals[PK_TOOLSET][0]));
+    return c && (c->tsov > 0 || c->bare || c->tooloff || (p && p->vals[PK_TOOLSET] && p->vals[PK_TOOLSET][0]));
 }
 /* G = the global values with c's prompt over them */
 static void prompt_apply(Conv *c)
@@ -308,6 +308,8 @@ static void prompt_apply(Conv *c)
     }
     if (c && c->tsov > 0)
         G.toolset = c->tsov - 1;
+    else if (c && c->bare)
+        G.toolset = 2; /* None */
     if (c && c->tooloff)
         pf_set(&G, fidx("tooloff"), c->tooloff);
     pf_set(&G, fidx("sys"), p ? p->text : "");
@@ -368,9 +370,11 @@ static void prompt_sync(int force)
     if (!g_pbase_gen || (busy && !force))
         return;
     nm = conv_prompt(cur);
+    if (cur && !(busy && cur == genConv)) /* its reply is being written (Settings closed: force): that stays as it began */
+        cur->bare = conv_act_bare(cur, cur->leaf);
     for (const char *q = nm; *q; q++)
         h = (h ^ (unsigned char)*q) * 16777619u;
-    h = (h ^ (cur ? (unsigned)cur->tsov : 0u)) * 16777619u;
+    h = (h ^ (cur ? (unsigned)cur->tsov * 2 + (unsigned)cur->bare : 0u)) * 16777619u;
     for (const char *q = cur && cur->tooloff ? cur->tooloff : "-"; *q; q++)
         h = (h ^ (unsigned char)*q) * 16777619u;
     h = (h ^ g_sysp_gen) * 16777619u;
@@ -487,6 +491,7 @@ static void act_prompt(void)
         return;
     setstr(&cur->prompt, name);
     cur->tsov = 0; /* a tool set or tool ticks picked for the old prompt do not carry over */
+    cur->act = 0;  /* nor does "no tools" of a ready-made action */
     free(cur->tooloff);
     cur->tooloff = NULL;
     cur->dirty = 1;
