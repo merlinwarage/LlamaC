@@ -103,7 +103,7 @@ typedef struct
                        replaces the global list and the prompt's; NULL = none (only while the chat owns its tool set) */
     int act;      /* made by a ready-made action on selected text (selact.h; saved "llamacAction"): conv_act_bare */
     int bare;     /* conv_act_bare of what is shown or generated now (presets.h prompt_sync; memory only): the request
-                     has no tools and no memories */
+                     has no saved prompt, tools or memories */
     char *digest; /* memory digest in this chat's system message (saved "llamacDigest"; "" = none, NULL = not made yet).
                      Made once (request.h digest_cached): a later memory_save, a restart or another chat must not
                      change the system message - that made the server reprocess the whole chat (measured). */
@@ -368,8 +368,8 @@ static int sel_translate_chat(const Conv *c, int i)
             t = c->n[i].reasoning;
     return t && !strncmp(t, SEL_TRANSLATE, sizeof SEL_TRANSLATE - 1);
 }
-/* a reply to node i is the ready-made action itself, which runs "bare": no tools, memories, reminder or knowledge
-   passages (they disturb a correction, and a small model writes tool calls into it). That is the reply to the chat's
+/* a reply to node i is the ready-made action itself, which runs "bare": no saved prompt, tools, memories, reminder or
+   knowledge passages (they disturb a correction, and a small model writes tool calls into it). That is the reply to the chat's
    first message, also when it is made again; later messages are an ordinary chat. In a Translate chat every message
    (the next one only names the language). A tool set picked for the chat (tsov) ends it. */
 static int conv_act_bare(const Conv *c, int i)

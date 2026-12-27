@@ -274,9 +274,11 @@ static const char *conv_prompt(Conv *c)
         c->prompt = xstrdup(G.sysname);
     return c->prompt;
 }
+/* the one in use now: none while a ready-made action runs (Conv.bare), the chat's own after its answer */
+static const char *conv_prompt_now(Conv *c) { return c && c->bare ? "" : conv_prompt(c); }
 static SysPrompt *conv_preset(Conv *c)
 {
-    const char *nm = conv_prompt(c);
+    const char *nm = conv_prompt_now(c);
     int k = *nm ? sysp_find(nm) : -1;
     return k >= 0 ? &sysP[k] : NULL;
 }
@@ -338,7 +340,7 @@ static void prompt_btn_update(void)
     char tip[400];
     if (!b)
         return;
-    nm = conv_prompt(cur);
+    nm = conv_prompt_now(cur);
     p = conv_preset(cur);
     if (*nm)
     {
@@ -460,7 +462,7 @@ static void act_prompt(void)
         set_status("Pick the prompt when the reply has finished.");
         return;
     }
-    now = conv_prompt(cur);
+    now = conv_prompt_now(cur);
     m = CreatePopupMenu();
     for (int i = 0; i < nSysP; i++)
     {

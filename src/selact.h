@@ -146,8 +146,9 @@ static void sel_send(const char *title, const char *msg, const char *sel, const 
     new_chat();
     if (!cur)
         return;
-    setstr(&cur->prompt, prompt);
-    cur->act = !*prompt;
+    if (*prompt)
+        setstr(&cur->prompt, prompt);
+    cur->act = !*prompt; /* its prompt stays the usual one, used after the answer (presets.h conv_prompt_now) */
     if (n > 40)
     {
         n = 40;
