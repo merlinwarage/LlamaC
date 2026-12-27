@@ -571,7 +571,7 @@ static void t_crit(void)
     d = t_node(&c, t1, ROLE_ASSIST, "<think>hm</think>It is 41.", NULL, NULL);
     CHECK(crit_turn_user(&c, d) == u);
     CHECK(!crit_in_turn(&c, d)); /* not checked yet */
-    crit_task(&o, &c, d, 4000);
+    crit_task(&o, &c, d, 4000, 0);
     CHECK(strstr(o.p, CQ_TASK_USER "What is 6*7? See a.txt") != NULL);
     CHECK(strstr(o.p, CQ_TASK_STEPS "read_file(a.txt)") != NULL);
     CHECK(strstr(o.p, CQ_TASK_ANSWER "It is 41.") != NULL);
@@ -607,7 +607,7 @@ static void t_crit(void)
         big[3000] = 0;
         free(c.n[d].content);
         c.n[d].content = xstrdup(big);
-        crit_task(&o, &c, d, 600);
+        crit_task(&o, &c, d, 600, 0);
         CHECK(o.n < 2600 && strstr(o.p, "more characters cut]") != NULL);
         free(o.p);
     }
@@ -616,7 +616,7 @@ static void t_crit(void)
         free(c.n[a1].tcalls);
         c.n[a1].tcalls = xstrdup("[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"get_datetime\"}},"
                                  "{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":{\"pattern\":\"x\"}}}]");
-        crit_task(&o, &c, d, 4000);
+        crit_task(&o, &c, d, 4000, 0);
         CHECK(strstr(o.p, CQ_TASK_STEPS "get_datetime, grep") != NULL);
         free(o.p);
     }
@@ -644,6 +644,14 @@ static void t_crit(void)
         CHECK(strlen(res) >= sizeof CQ_TAIL && !strcmp(res + strlen(res) - (sizeof CQ_TAIL - 1), CQ_TAIL));
         CHECK(strstr(res, CQ_CUT_NOTE) != NULL);
         free(res);
+        memset(&big, 0, sizeof big);
+        for (int i = 0; i < 600; i++)
+            sb_puts(&big, "## Problems line ");
+        sb_puts(&big, "\n\n---\n" CR_TAIL); /* a code review's */
+        res = crit_cap(big.p, 4000);
+        CHECK(strlen(res) <= 4000);
+        CHECK(strlen(res) >= sizeof CR_TAIL && !strcmp(res + strlen(res) - (sizeof CR_TAIL - 1), CR_TAIL));
+        free(res);
         res = crit_cap(xstrdup("short report"), 4000); /* under the cap: as it was */
         CHECK(!strcmp(res, "short report"));
         free(res);
@@ -655,6 +663,91 @@ static void t_crit(void)
         free(c.n[i].reasoning);
         free(c.n[i].tcalls);
         free(c.n[i].tcid);
+    }
+}
+
+/* the self-check of a turn that changed files (tools_core.h crit_code, crit_changes): only this turn's diffs, oldest
+   first, each file listed once, a deleted file without its content, a small budget shared between the changes */
+static void t_crit_code(void)
+{
+    Conv c;
+    Node nodes[24];
+    SB o = {0};
+    int r, u, a0, t0, d0, u2, a1, t1, t2, t3, t4, d, *ids, k;
+    const char *p, *q;
+    memset(&c, 0, sizeof c);
+    c.n = nodes;
+    r = t_node(&c, -1, ROLE_ROOT, "", NULL, NULL);
+    c.root = r;
+    u = t_node(&c, r, ROLE_USER, "first", NULL, NULL);
+    a0 = t_node(&c, u, ROLE_ASSIST, "", "[]", NULL);
+    t0 = t_node(&c, a0, ROLE_TOOL, "ok", NULL, "c0");
+    c.n[t0].diff = xstrdup("old.c\n+1 -0 \n@@ -1,0 +1,1 @@\n+earlier turn\n");
+    d0 = t_node(&c, t0, ROLE_ASSIST, "done", NULL, NULL);
+    CHECK(crit_code(&c, d0));
+    u2 = t_node(&c, d0, ROLE_USER, "fix a.c", NULL, NULL);
+    a1 = t_node(&c, u2, ROLE_ASSIST, "", "[]", NULL);
+    CHECK(!crit_code(&c, a1)); /* the earlier turn's change does not count */
+    t1 = t_node(&c, a1, ROLE_TOOL, "ok", NULL, "c1");
+    CHECK(!crit_code(&c, t1)); /* a tool result without a diff */
+    c.n[t1].diff = xstrdup("src/a.c\n+1 -1 \n@@ -1,1 +1,1 @@\n-one\n+two\n");
+    t2 = t_node(&c, t1, ROLE_TOOL, "ok", NULL, "c2");
+    c.n[t2].diff = xstrdup("new.c\n+1 -0 n\n@@ -0,0 +1,1 @@\n+int x;\n");
+    t3 = t_node(&c, t2, ROLE_TOOL, "ok", NULL, "c3");
+    c.n[t3].diff = xstrdup("gone.txt\n+0 -1 d\n@@ -1,1 +0,0 @@\n-secret line\n");
+    t4 = t_node(&c, t3, ROLE_TOOL, "ok", NULL, "c4");
+    c.n[t4].diff = xstrdup("SRC/a.c\n+1 -1 t\n@@ -1,1 +1,1 @@\n-two\n+three\n");
+    d = t_node(&c, t4, ROLE_ASSIST, "Fixed.", NULL, NULL);
+    CHECK(crit_code(&c, d));
+    k = crit_diffs(&c, u2, d, &ids);
+    CHECK(k == 4 && ids[0] == t1 && ids[3] == t4);
+    free(ids);
+    crit_task(&o, &c, d, 8000, 1);
+    CHECK(strstr(o.p, CR_TASK_FILES "- src/a.c\n- new.c (new)\n- gone.txt (deleted)\n" CR_TASK_DIFFS) != NULL);
+    p = strstr(o.p, "### src/a.c\n@@ -1,1 +1,1 @@\n-one\n+two\n");
+    q = strstr(o.p, "### SRC/a.c\n@@ -1,1 +1,1 @@\n-two\n+three\n[this change is longer");
+    CHECK(p && q && p < q);
+    CHECK(strstr(o.p, "### gone.txt (deleted)\n") && !strstr(o.p, "secret line"));
+    CHECK(!strstr(o.p, "earlier turn") && !strstr(o.p, "more change(s)"));
+    CHECK(strstr(o.p, CQ_TASK_ANSWER "Fixed.") != NULL);
+    free(o.p);
+    memset(&o, 0, sizeof o);
+    crit_task(&o, &c, d, 8000, 0); /* the plain self-check: as before */
+    CHECK(!strstr(o.p, CR_TASK_FILES) && !strstr(o.p, "+two"));
+    free(o.p);
+    memset(&o, 0, sizeof o);
+    { /* one big change does not push the others out; a tiny budget says how many are missing */
+        char *big = (char *)malloc(20001);
+        SB b = {0};
+        memset(big, 'y', 20000);
+        big[20000] = 0;
+        sb_puts(&b, "src/a.c\n+1 -0 \n@@ -1,0 +1,1 @@\n+");
+        sb_puts(&b, big);
+        free(big);
+        free(c.n[t1].diff);
+        c.n[t1].diff = b.p;
+        crit_task(&o, &c, d, 8000, 1);
+        CHECK(o.n < 9000 && strstr(o.p, "+int x;") && strstr(o.p, "+three") && strstr(o.p, "more characters cut]"));
+        free(o.p);
+        memset(&o, 0, sizeof o);
+        crit_task(&o, &c, d, 900, 1);
+        CHECK(strstr(o.p, "[2 more change(s) not shown here") != NULL && strstr(o.p, "- new.c (new)") != NULL);
+        free(o.p);
+    }
+    /* created and deleted in the same turn */
+    free(c.n[t4].diff);
+    c.n[t4].diff = xstrdup("new.c\n+0 -1 d\n@@ -1,1 +0,0 @@\n-int x;\n");
+    memset(&o, 0, sizeof o);
+    crit_task(&o, &c, d, 8000, 1);
+    CHECK(strstr(o.p, "- new.c (created, then deleted)\n") != NULL);
+    free(o.p);
+    for (int i = 0; i < c.cnt; i++)
+    {
+        free(c.n[i].content);
+        free(c.n[i].reasoning);
+        free(c.n[i].tcalls);
+        free(c.n[i].tcid);
+        free(c.n[i].diff);
     }
 }
 
@@ -711,6 +804,7 @@ int main(void)
     t_mcp_schema_clean();
     t_agent_cmd();
     t_crit();
+    t_crit_code();
     t_alias_agent();
     t_cmd_multiline();
     t_cmd_unix();

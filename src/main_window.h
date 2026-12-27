@@ -873,7 +873,8 @@ static void done_overflow_retry(void)
 }
 /* ----- self-check (setting critique) -----
    A final answer (no tool calls) gets one agent call of kind critique, added by llamac as the reply's own tool call
-   (id CRIT_ID_PFX..., tools.h runs it outside the Tools list, tool set and approvals). Its report ends with CQ_TAIL,
+   (id CRIT_ID_PFX..., tools.h runs it outside the Tools list, tool set and approvals); kind code_review when the turn
+   changed files: it gets their diffs, and the model then fixes what holds. Its report ends with CQ_TAIL / CR_TAIL,
    and msg_tools_done starts the model's next reply as after any tool round: a revision (the draft then folds,
    render.h render_draft) or CRIT_NOCHANGE. Once per user message (crit_in_turn). Appended only: earlier messages
    and the cached prefix stay as they are. */
@@ -902,8 +903,8 @@ static int crit_attach(Node *n, int rlim)
 {
     SB task = {0}, calls = {0}, stub = {0};
     char id[64];
-    const char *why;
-    int lim = ctx_lim();
+    const char *why, *kind;
+    int lim = ctx_lim(), code;
     if (!crit_due(n, rlim))
         return 0;
     if (!crit_avail(&why))
@@ -913,13 +914,15 @@ static int crit_attach(Node *n, int rlim)
     }
     if (g_compacting && g_compact_early && !g_ccancel && (lim <= 0 || est_tokens(genConv) < 0 || est_tokens(genConv) <= ctx_trigger(lim)))
         compact_cancel(); /* an early summary is not needed yet and would share the slot with the critic (as agent_cmd_start) */
-    crit_task(&task, genConv, genNode, (size_t)((lim > 0 ? lim : 8192) * 0.35 * g_cpt)); /* agent_call's budget: 0.8 */
+    code = G.fsroot[0] && crit_code(genConv, genNode); /* the turn changed files: review the changes */
+    kind = code ? CRIT_KIND_CODE : CRIT_KIND;
+    crit_task(&task, genConv, genNode, (size_t)((lim > 0 ? lim : 8192) * 0.35 * g_cpt), code); /* agent_call's budget: 0.8 */
     snprintf(id, sizeof id, CRIT_ID_PFX "%llx", (unsigned long long)now_ms());
-    agent_cmd_calls(&calls, id, "critique", task.p);
+    agent_cmd_calls(&calls, id, kind, task.p);
     free(g_crit_calls);
     g_crit_calls = calls.p; /* the runner gets the full task (done_run_tools) */
-    agent_cmd_calls(&stub, id, "critique", CQ_CALL_TASK); /* the history a short one: the full task would repeat the
-                                                              message and the answer in every later request */
+    agent_cmd_calls(&stub, id, kind, code ? CR_CALL_TASK : CQ_CALL_TASK); /* the history a short one: the full task
+                                                  would repeat the message and the answer in every later request */
     setstr(&n->tcalls, stub.p);
     free(task.p);
     free(stub.p);

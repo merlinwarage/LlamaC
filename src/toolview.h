@@ -129,6 +129,12 @@ static void tv_label(const char *nm, J *a, SB *verb, SB *tgt, SB *det)
         sb_puts(det, "a helper agent checks the answer above");
         return;
     }
+    if (!strcmp(nm, "agent") && tv_s(a, "kind") && !strcmp(tv_s(a, "kind"), CRIT_KIND_CODE))
+    { /* the self-check of a turn that changed files */
+        sb_puts(verb, "Self-check");
+        sb_puts(det, "a helper agent reviews the file changes above");
+        return;
+    }
     if (!strcmp(nm, "read_file"))
     {
         int off = tv_n(a, "offset", 0), lim = tv_n(a, "limit", 0);

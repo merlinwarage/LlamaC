@@ -65,7 +65,8 @@ typedef struct
     char *undone;       /* user: the files whose changes the user undid before sending this message ("- path" lines,
                            from Conv.undone), saved as "llamacUndone"; sent with it as UNDONE_FMT (request.h) */
     char *diff;         /* tool result of a file change: what it changed (textops.h tx_udiff, made when the tool ran);
-                           shown as the diff card (render.h), saved as "llamacDiff", never sent to the model */
+                           shown as the diff card (render.h), saved as "llamacDiff", never sent with the chat (only
+                           the self-check's code review gets it: tools_core.h crit_changes) */
     char *orig;         /* compression summary node: the original prompt in full, as the user gave it (typed text and long
                            pastes, node_prompt), for the chat-list "Copy original prompt" only. Saved as
                            "llamacOrigPrompt", never sent; NULL = same as `reasoning` */

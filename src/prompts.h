@@ -286,6 +286,41 @@ static const char *CQ_SYS_REPORT =
                 "message. The critique can be wrong too: check what it claims (with your tools where you can) " \
                 "before you use it. If a real problem holds, write the corrected answer in full: it replaces your " \
                 "answer above. If nothing in it holds, reply with exactly: " CRIT_NOCHANGE
+/* kind code_review: the self-check of a turn that changed files (tools_core.h crit_code) - the changes are reviewed,
+   not only the answer. CR_SYS_TOOLS only with tools, CR_SYS_CMD only when it has run_command. The report has the same
+   "## Verdict" / "## Problems" (crit_verdict_ok reads them). */
+static const char *CR_SYS =
+    "You are a code review sub-agent. Another assistant changed files for the user's message below and wrote the answer "
+    "below. Review its changes before the user relies on them. The assistant cannot see your work, only your report.\n"
+    "# How to check\n"
+    "- The files already contain every change. The diffs show each change as it was made, oldest first: a later change "
+    "can replace an earlier one, so only the files show the final state.\n"
+    "- Real problems: a part of the user's message that was not done, wrong behaviour, a case that is not handled, a "
+    "broken caller, a crash, an off-by-one error, wrong content, a statement in the answer that is not true.\n"
+    "- Not problems: style, naming, what you would merely do differently, faults that were there before and that the "
+    "user's message does not ask about, and anything that depends on earlier conversation you cannot see.\n"
+    "- Never invent a problem: report only what you have seen. When the changes are right, say so.\n";
+static const char *CR_SYS_TOOLS =
+    "- Read the changed parts in the files and what depends on them: callers, the types and functions they use, the "
+    "tests. Do not change any file.\n";
+static const char *CR_SYS_CMD =
+    "- When the user's message, the tools the assistant used or the project files name a build or test command, run it "
+    "with run_command and report what fails.\n";
+static const char *CR_SYS_REPORT =
+    "# Report (your last message, no tool call)\n"
+    "## Verdict\nOK or PROBLEMS.\n"
+    "## Problems\nEach real problem, most serious first: path:line, what is wrong, a concrete case where it goes wrong, "
+    "and what is right instead. Or \"none\".\n"
+    "Short and exact: at most about 400 words.";
+#define CR_CALL_TASK "Review the file changes made for the user's message." /* in the chat's history, as CQ_CALL_TASK */
+#define CR_TASK_FILES "\n\n## Files it changed\n"
+#define CR_TASK_DIFFS "\n## The changes, oldest first\n"
+#define CR_DIFFS_LEFT_FMT "[%d more change(s) not shown here: read the files]\n"
+/* after the review, in the same tool result, as CQ_TAIL */
+#define CR_TAIL "This review was run by llamac, not requested by you. The review can be wrong too: check each problem in " \
+                "the files before you act on it. Fix the problems that hold, check the result as you did before (build, " \
+                "tests), then write your final answer to the user's message in full: it replaces your answer above. " \
+                "If nothing in the review holds, change nothing and reply with exactly: " CRIT_NOCHANGE
 
 /* ---------- actions on selected text (selact.h): the first line of the user message, the text follows ---------- */
 #define SEL_FIX "Correct the spelling and grammar of the text below. Keep its language, meaning and tone. Reply with the corrected text only."

@@ -1576,8 +1576,11 @@ static void agent_cmd_calls(SB *o, const char *id, const char *kind, const char 
 
 /* ---------- self-check (setting critique, main_window.h crit_attach) ----------
    llamac adds one agent call of kind critique to a final answer (the draft); the tool runner runs it by its id, so
-   the model's own calls can never use that kind. Then the model answers once more: a revision, or CRIT_NOCHANGE. */
+   the model's own calls can never use that kind. Then the model answers once more: a revision, or CRIT_NOCHANGE.
+   When the turn changed files (crit_code), the kind is code_review: the changes are reviewed with their diffs. */
 #define CRIT_ID_PFX "call_crit_"
+#define CRIT_KIND "critique"
+#define CRIT_KIND_CODE "code_review"
 static int crit_id(const char *id) { return id && !strncmp(id, CRIT_ID_PFX, sizeof CRIT_ID_PFX - 1); }
 /* an assistant's tool_calls (JSON text) hold the self-check call */
 static int crit_call_in(const char *tcalls) { return tcalls && strstr(tcalls, "\"" CRIT_ID_PFX) != NULL; }
@@ -1670,15 +1673,16 @@ static int crit_in_turn(const Conv *c, int a)
     }
     return 0;
 }
-/* a self-check result over the tool result cap (tools.h runner): the report is cut and its CQ_TAIL kept (tool_cap
+/* a self-check result over the tool result cap (tools.h runner): the report is cut and its CQ_TAIL / CR_TAIL kept (tool_cap
    keeps only the beginning, so the instruction at the end was lost in a nearly full context). Takes res, returns the
    result (res itself when it fits). At most cap bytes while cap leaves 1000 for the report. */
 static char *crit_cap(char *res, size_t cap)
 {
-    static const char tail[] = "\n\n---\n" CQ_TAIL;
     size_t n = strlen(res), tl = 0, keep;
-    const char *t = strstr(res, tail);
+    const char *t = strstr(res, "\n\n---\n" CQ_TAIL);
     SB o = {0};
+    if (!t)
+        t = strstr(res, "\n\n---\n" CR_TAIL);
     if (n <= cap)
         return res;
     if (t)
@@ -1739,9 +1743,121 @@ static void crit_steps(SB *o, const Conv *c, int u, int a)
     }
     free(ids);
 }
-/* the critic's task for answer a: the user's message (text attachments included), the tools used, the answer; about
-   cap bytes in all (the answer gets what the message and steps leave) */
-static void crit_task(SB *o, const Conv *c, int a, size_t cap)
+/* the tool results between user message u and answer a that changed a file (Node.diff), oldest first: *ids (free it),
+   returns how many */
+static int crit_diffs(const Conv *c, int u, int a, int **ids)
+{
+    int n = 0, k = 0;
+    *ids = NULL;
+    for (int pass = 0; pass < 2; pass++)
+    {
+        if (pass)
+        {
+            if (!n)
+                return 0;
+            *ids = (int *)malloc((size_t)n * sizeof(int));
+            k = n;
+        }
+        for (int i = a; i >= 0 && i < c->cnt && i != c->root && i != u; i = c->n[i].parent)
+            if (c->n[i].role == ROLE_TOOL && c->n[i].diff && *c->n[i].diff)
+            {
+                if (pass)
+                    (*ids)[--k] = i;
+                else
+                    n++;
+            }
+    }
+    return n;
+}
+/* answer a's turn changed files: its self-check reviews the changes (the caller checks that there is a root folder).
+   Only what has a diff counts: not a moved file, a binary one, or what run_command or an MCP tool wrote */
+static int crit_code(const Conv *c, int a)
+{
+    int *ids, n = crit_diffs(c, crit_turn_user(c, a), a, &ids);
+    free(ids);
+    return n > 0;
+}
+/* a Node.diff (textops.h tx_udiff): the length of its path (the first line), its flags line ("+A -D flags", up to
+   *fn bytes) and the hunks after it */
+static size_t crit_diff_head(const char *d, const char **fl, size_t *fn, const char **hunks)
+{
+    size_t pn = strcspn(d, "\r\n");
+    *fl = d[pn] ? d + pn + strspn(d + pn, "\r\n") : d + pn;
+    *fn = strcspn(*fl, "\r\n");
+    *hunks = *fl + *fn;
+    if (**hunks)
+        *hunks += strspn(*hunks, "\r\n");
+    return pn;
+}
+static int crit_diff_flag(const char *fl, size_t fn, char f)
+{
+    while (fn && fl[fn - 1] != ' ')
+        if (fl[--fn] == f)
+            return 1;
+    return 0;
+}
+/* the changed files (each once) and their diffs, about cap bytes: every diff gets an equal share of what is left, so
+   one big new file does not push the others out. A deleted file is only named. */
+static void crit_changes(SB *o, const Conv *c, const int *ids, int n, size_t cap)
+{
+    size_t end = o->n + cap, start;
+    int left = 0;
+    sb_puts(o, CR_TASK_FILES);
+    for (int i = 0; i < n; i++)
+    {
+        const char *d = c->n[ids[i]].diff, *fl, *h;
+        size_t fn, pn = crit_diff_head(d, &fl, &fn, &h);
+        int seen = 0, isnew = crit_diff_flag(fl, fn, 'n'), gone = crit_diff_flag(fl, fn, 'd');
+        for (int k = 0; k < n; k++)
+        {
+            const char *e = c->n[ids[k]].diff, *fl2, *h2;
+            size_t fn2, pn2 = crit_diff_head(e, &fl2, &fn2, &h2);
+            if (k == i || pn2 != pn || _strnicmp(d, e, pn))
+                continue;
+            if (k < i)
+                seen = 1;
+            else
+                gone = crit_diff_flag(fl2, fn2, 'd'); /* how the last change left it */
+        }
+        if (seen)
+            continue;
+        sb_puts(o, "- ");
+        sb_add(o, d, pn);
+        sb_puts(o, isnew && gone ? " (created, then deleted)\n" : isnew ? " (new)\n" : gone ? " (deleted)\n" : "\n");
+    }
+    sb_puts(o, CR_TASK_DIFFS);
+    start = o->n;
+    for (int i = 0; i < n; i++)
+    {
+        const char *d = c->n[ids[i]].diff, *fl, *h;
+        size_t fn, pn = crit_diff_head(d, &fl, &fn, &h), room = end > o->n ? (end - o->n) / (size_t)(n - i) : 0;
+        if (crit_diff_flag(fl, fn, 'd'))
+        {
+            sb_puts(o, "### ");
+            sb_add(o, d, pn);
+            sb_puts(o, " (deleted)\n");
+            continue;
+        }
+        if (room < 300 && o->n > start)
+        {
+            left++;
+            continue;
+        }
+        sb_puts(o, "### ");
+        sb_add(o, d, pn);
+        sb_putc(o, '\n');
+        crit_put(o, h, room > 300 ? room : 300);
+        if (o->p[o->n - 1] != '\n')
+            sb_putc(o, '\n');
+        if (crit_diff_flag(fl, fn, 't'))
+            sb_puts(o, "[this change is longer: read the file]\n");
+    }
+    if (left)
+        sb_printf(o, CR_DIFFS_LEFT_FMT, left);
+}
+/* the critic's task for answer a: the user's message (text attachments included), the tools used, with code the
+   changes (at most half of cap), the answer; about cap bytes in all (the answer gets what the rest leaves) */
+static void crit_task(SB *o, const Conv *c, int a, size_t cap, int code)
 {
     int u = crit_turn_user(c, a);
     SB q = {0}, st = {0};
@@ -1762,6 +1878,13 @@ static void crit_task(SB *o, const Conv *c, int a, size_t cap)
     {
         sb_puts(o, CQ_TASK_STEPS);
         sb_puts(o, st.p);
+    }
+    if (code)
+    {
+        int *ids, n = crit_diffs(c, u, a, &ids);
+        if (n)
+            crit_changes(o, c, ids, n, cap / 2);
+        free(ids);
     }
     sb_puts(o, CQ_TASK_ANSWER);
     crit_put(o, crit_answer(c->n[a].content), cap > o->n + 2000 ? cap - o->n : 2000);
