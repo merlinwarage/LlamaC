@@ -1557,6 +1557,24 @@ static int agent_cmd_parse(const char *text, int skill_agent, char *kind, size_t
     *task = p;
     return 1;
 }
+/* autocomplete of the kind: text is "/agent " and the caret (a byte offset) stands in or right before the second
+   word. 1 = pre gets that word (letters only, maybe ""), *end the offset after it */
+static int agent_cmd_kindword(const char *text, size_t caret, char *pre, size_t pn, size_t *end)
+{
+    size_t a = 6, b;
+    if (_strnicmp(text, "/agent", 6) || !isspace((unsigned char)text[6]))
+        return 0;
+    while (isspace((unsigned char)text[a]))
+        a++;
+    for (b = a; isalpha((unsigned char)text[b]); b++)
+        ;
+    if ((text[b] && !isspace((unsigned char)text[b])) || caret < 7 || caret > b || b - a >= pn)
+        return 0;
+    memcpy(pre, text + a, b - a);
+    pre[b - a] = 0;
+    *end = b;
+    return 1;
+}
 /* the tool_calls array of that one agent call */
 static void agent_cmd_calls(SB *o, const char *id, const char *kind, const char *task)
 {

@@ -1016,7 +1016,18 @@ static void queue_take(int i)
 static int skill_attach(Node *u, const char *text); /* skills.h: "/name" attaches a skill */
 static int agent_cmd_check(const char *text, char *kind, size_t kn, const char **task); /* main_window.h: "/agent" */
 static void agent_cmd_start(int u, const char *kind, const char *task);
+static const char *agent_cmd_why(const char *kind); /* main_window.h: why "/agent kind" cannot run now, NULL = it can */
 static int g_send_plain; /* the next do_send sends the text alone: no reminder, no knowledge passages (selact.h) */
+/* node i is in a chat of the "Translate..." action (its first user message starts with SEL_TRANSLATE): the user's
+   replies there ("German") go out alone too - matching passages or the Reminder would disturb the translation */
+static int sel_translate_chat(const Conv *c, int i)
+{
+    int first = -1;
+    for (; i >= 0 && i < c->cnt && i != c->root; i = c->n[i].parent)
+        if (c->n[i].role == ROLE_USER)
+            first = i;
+    return first >= 0 && c->n[first].content && !strncmp(c->n[first].content, SEL_TRANSLATE, sizeof SEL_TRANSLATE - 1);
+}
 static int g_send_mid; /* the next do_send joins a running task between tool rounds (main_window.h MSG_TOOLSDONE) */
 /* what the last do_send did with the text: SEND_REFUSED = not sent, the text is still in the box and g_send_why says
    why ("/agent" without a task, the agent not available); SEND_AGENT = a "/agent" call started */
@@ -1189,7 +1200,7 @@ static void do_send(void)
     {
         if (!g_send_literal)
             skill_attach(&cur->n[u], t);
-        if (!g_send_plain)
+        if (!g_send_plain && !sel_translate_chat(cur, u))
             kb_attach(cur, u, t);
         else
             cur->n[u].remind = xstrdup(""); /* set, so the request does not stamp the Reminder on it */

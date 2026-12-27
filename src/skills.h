@@ -505,7 +505,10 @@ static void act_skills(void)
 /* ---------- "/name" autocomplete in the input box ----------
    While the message starts with "/" and the caret is in that first word, a popup above the input lists the skills
    whose name starts with (then contains) what was typed; ticked skills first, marked with a dot. Up/Down choose,
-   Tab or Enter insert "/name ", Esc closes; a click inserts too. The popup never takes the focus. */
+   Tab or Enter insert "/name ", Esc closes; a click inserts too. The popup never takes the focus.
+   The built-in command "/agent" is listed last (its own row, always kept free); after "/agent " the popup offers its
+   kinds, greyed with the reason when one cannot run here. A skill called "agent" goes first: no command row then,
+   and the kinds only once a letter of one is typed ("/agent " + Enter must still send the skill). */
 #define SKAC_ROWS 8
 #define SKAC_ROWH 28
 #define SKAC_FOOT 22
@@ -514,6 +517,8 @@ typedef struct
     char name[64];
     char desc[240];
     int on;
+    int cmd; /* the built-in command: 1 = "agent", 2 = "agent <kind>" */
+    int off; /* it cannot run now (desc says why) */
 } SkacRow;
 static HWND g_skac;
 static SkacRow g_skac_row[SKAC_ROWS];
@@ -594,7 +599,7 @@ static void skac_paint(HWND h)
             rrect(m, &d, 6, cAccent, cAccent);
         }
         SelectObject(m, hFontB);
-        SetTextColor(m, cFg);
+        SetTextColor(m, g_skac_row[i].off ? cDim : cFg);
         r.left += 22;
         GetTextExtentPoint32W(m, wn, (int)wcslen(wn), &sz);
         DrawTextW(m, wn, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -615,7 +620,8 @@ static void skac_paint(HWND h)
         if (g_skac_more)
             _snwprintf(more, 40, L"+%d more, keep typing   ", g_skac_more);
         more[39] = 0;
-        _snwprintf(foot, 160, L"%ls\x2191\x2193 choose   Tab/Enter insert   Esc close   \x25CF ticked in Skills", more);
+        _snwprintf(foot, 160, L"%ls\x2191\x2193 choose   Tab/Enter insert   Esc close%ls", more,
+                   g_skac_n && g_skac_row[0].cmd ? L"" : L"   \x25CF ticked in Skills");
         foot[159] = 0;
         DrawTextW(m, foot, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
@@ -671,13 +677,56 @@ static int skac_match(const char *name, const char *pre, int pl)
     _strlwr(b);
     return strstr(a, b) != NULL;
 }
+/* skill_exists("agent") without its folder scan: this runs on every keystroke */
+static int skac_skill_agent(void)
+{
+    int found = 0;
+    tl_enter();
+    for (int i = 0; i < g_nsk && !found; i++)
+        found = !g_sk[i].hidden && !_stricmp(g_sk[i].name, "agent");
+    tl_leave();
+    return found;
+}
+/* one row of the "/agent" command */
+static void skac_cmd_row(SkacRow *r, const char *kind, const char *desc)
+{
+    const char *why = agent_cmd_why(*kind ? kind : "research"); /* research needs the least */
+    memset(r, 0, sizeof *r);
+    r->cmd = *kind ? 2 : 1;
+    r->off = why != NULL;
+    snprintf(r->name, sizeof r->name, *kind ? "agent %s" : "agent%s", kind);
+    snprintf(r->desc, sizeof r->desc, why ? "not available: %s" : "%s", why ? why : desc);
+}
+/* "/agent re|": the kinds that start with the typed word; returns how many rows, *tok = the text they replace */
+static int skac_agent_kinds(const wchar_t *t, int len, DWORD caret, int skill, int *tok)
+{
+    static const char *const K[][2] = {
+        {"review", "a second look at a change: name the files and what the change must do"},
+        {"check", "run a build or test command: exit code and failures"},
+        {"research", "find out how something works: reads only, changes nothing"}};
+    char a[80], pre[16];
+    size_t end;
+    int n = 0;
+    for (int i = 0; i <= len; i++)
+        a[i] = t[i] < 128 ? (char)t[i] : '?';
+    if (!agent_cmd_kindword(a, caret, pre, sizeof pre, &end) || (skill && !*pre))
+        return 0;
+    for (int i = 0; i < 3; i++)
+        if (!_stricmp(K[i][0], pre))
+            return 0; /* complete */
+    for (int i = 0; i < 3; i++)
+        if (!_strnicmp(K[i][0], pre, strlen(pre)))
+            skac_cmd_row(&g_skac_row[n++], K[i][0], K[i][1]);
+    *tok = (int)end;
+    return n;
+}
 /* re-reads the input after a change or a caret move: shows, updates or hides the popup */
 static void skac_update(void)
 {
     wchar_t t[80];
     char pre[64];
     DWORD s = 0, e = 0;
-    int len, tok = 1, pl, n = 0, keep = -1;
+    int len, tok = 1, pl, n = 0, keep = -1, kinds, cmd = 0;
     char keepn[64] = "";
     HWND owner;
     if (!hInput)
@@ -688,6 +737,18 @@ static void skac_update(void)
     {
         skac_hide();
         return;
+    }
+    if (skac_visible() && g_skac_sel < g_skac_n)
+        snprintf(keepn, sizeof keepn, "%s", g_skac_row[g_skac_sel].name);
+    kinds = skac_agent_kinds(t, len, e, skac_skill_agent(), &tok);
+    if (kinds)
+    {
+        n = kinds;
+        g_skac_more = 0;
+        for (int i = 0; i < n; i++)
+            if (!strcmp(g_skac_row[i].name, keepn))
+                keep = i;
+        goto show;
     }
     while (tok < len && skac_namech(t[tok]))
         tok++;
@@ -708,11 +769,10 @@ static void skac_update(void)
             last = GetTickCount();
         }
     }
-    if (skac_visible() && g_skac_sel < g_skac_n)
-        snprintf(keepn, sizeof keepn, "%s", g_skac_row[g_skac_sel].name);
+    cmd = !skac_skill_agent() && skac_match("agent", pre, pl); /* after the scan */
     tl_enter();
-    for (int pass = 0; pass < 4 && n < SKAC_ROWS; pass++)
-        for (int i = 0; i < g_nsk && n < SKAC_ROWS; i++)
+    for (int pass = 0; pass < 4 && n < SKAC_ROWS - cmd; pass++)
+        for (int i = 0; i < g_nsk && n < SKAC_ROWS - cmd; i++)
         { /* 0: starts with, ticked  1: starts with  2: contains, ticked  3: contains */
             const Skill *k = &g_sk[i];
             int on = name_in_list(G.skillon, k->name) != 0, mt;
@@ -724,6 +784,7 @@ static void skac_update(void)
             snprintf(g_skac_row[n].name, sizeof g_skac_row[n].name, "%s", k->name);
             snprintf(g_skac_row[n].desc, sizeof g_skac_row[n].desc, "%s", k->desc);
             g_skac_row[n].on = on;
+            g_skac_row[n].cmd = g_skac_row[n].off = 0;
             if (!strcmp(k->name, keepn))
                 keep = n;
             n++;
@@ -734,12 +795,20 @@ static void skac_update(void)
             g_skac_more++;
     g_skac_more = g_skac_more > n ? g_skac_more - n : 0;
     tl_leave();
-    if (!n || (n == 1 && !_stricmp(g_skac_row[0].name, pre)))
+    if (cmd)
+    {
+        skac_cmd_row(&g_skac_row[n], "", "start a helper agent: review, check or research");
+        if (!strcmp(keepn, "agent"))
+            keep = n;
+        n++;
+    }
+    if (!n || (n == 1 && !cmd && !_stricmp(g_skac_row[0].name, pre)))
     { /* nothing matches, or the name is already complete */
         g_skac_n = 0;
         skac_hide();
         return;
     }
+show:
     g_skac_n = n;
     g_skac_sel = keep >= 0 ? keep : 0;
     g_skac_tok = tok;

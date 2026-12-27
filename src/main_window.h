@@ -1073,24 +1073,11 @@ static void msg_tool_result(char *id)
    The agent call goes into the chat as if the model had made it and runs as a tool round; after it the model answers
    from the report (msg_tools_done), so nothing depends on the model choosing to delegate. */
 
-/* 1 = run it (kind, *task set), 0 = not this command (send the text as usual), -1 = refused: the status line says
-   why and the text stays in the box */
-static int agent_cmd_check(const char *text, char *kind, size_t kn, const char **task)
+/* why "/agent kind" cannot run in this chat, NULL = it can (also the "/" popup, skills.h) */
+static const char *agent_cmd_why(const char *kind)
 {
-    char st[400];
     const char *why = NULL;
-    int r = agent_cmd_parse(text, 0, kind, kn, task), i, ok;
-    if (r && (r = agent_cmd_parse(text, skill_exists("agent"), kind, kn, task)) == 0)
-        return 0; /* the user's skill called "agent" */
-    if (!r)
-        return 0;
-    if (r < 0)
-    {
-        snprintf(g_send_why, sizeof g_send_why, "Usage: /agent research|review|check <task> - say what the sub-agent should do (the message is still in the box).");
-        set_status(g_send_why);
-        return -1;
-    }
-    prompt_sync(0); /* the chat's tool set */
+    int i, ok;
     tl_enter();
     i = G.tools_on ? tool_index_locked("agent") : -1;
     ok = i >= 0 && tool_in_set(&g_tools[i]);
@@ -1106,6 +1093,27 @@ static int agent_cmd_check(const char *text, char *kind, size_t kn, const char *
     else if (!strcmp(kind, "check") && !ag_cmd_ok_locked())
         why = "check runs commands, and run_command is not available in this chat (tool set, Tools list or Settings)";
     tl_leave();
+    return why;
+}
+/* 1 = run it (kind, *task set), 0 = not this command (send the text as usual), -1 = refused: the status line says
+   why and the text stays in the box */
+static int agent_cmd_check(const char *text, char *kind, size_t kn, const char **task)
+{
+    char st[400];
+    const char *why;
+    int r = agent_cmd_parse(text, 0, kind, kn, task);
+    if (r && (r = agent_cmd_parse(text, skill_exists("agent"), kind, kn, task)) == 0)
+        return 0; /* the user's skill called "agent" */
+    if (!r)
+        return 0;
+    if (r < 0)
+    {
+        snprintf(g_send_why, sizeof g_send_why, "Usage: /agent research|review|check <task> - say what the sub-agent should do (the message is still in the box).");
+        set_status(g_send_why);
+        return -1;
+    }
+    prompt_sync(0); /* the chat's tool set */
+    why = agent_cmd_why(kind);
     if (why)
     {
         snprintf(st, sizeof st, "/agent is not available: %s. The message is still in the box.", why);

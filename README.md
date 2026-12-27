@@ -68,7 +68,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 - The model can read, search, edit and create files in a folder you choose, and run commands. Every change asks you first, unless you allow it.
 - Files are backed up before each change. **Files changed in this chat** lists them all, shows what changed in each one, and undoes a single file or everything.
 - MCP servers, Agent Skills, guides and AGENTS.md are supported.
-- Helper agents work on their own and hand back a short report: they research a question, review a change, or run the build and tests. Their line in the chat shows what they are doing. You can start one yourself: `/agent review the change in src/app.c`, `/agent check run npm test`, or `/agent research` followed by a question.
+- Helper agents work on their own and hand back a short report: they research a question, review a change, or run the build and tests. Their line in the chat shows what they are doing. You can start one yourself (type `/` and pick **agent**): `/agent review the change in src/app.c`, `/agent check run npm test`, or `/agent research` followed by a question.
 - **Self-check answers** (Settings > Tools & memory, off by default): after each answer, a helper agent checks it for real errors. When it finds none, the answer stands and the status line says "Self-check: no problems found". When it finds a problem, the model corrects its answer or keeps it ("Checked: no changes."); a corrected answer replaces the first one, which stays in the chat as a folded draft you can open. When the model changed files for your message, the helper reviews those changes instead, and the model fixes the problems it confirms before it answers again. It makes each answer slower (the helper's requests, and one more for a correction) and needs tools on, with a tool set other than None.
 - You see the work as it happens: each tool call is one short line ("Read src/app.c", "Run npm test") with a spinner and a timer while it runs, then a check mark or a cross. Every file change shows as a colored diff, and the model's task plan stays pinned above the input box.
 - **LlamaC Loop** carries tasks that are far bigger than the model's context window.
@@ -305,8 +305,9 @@ Turn on **Copilot mode** (Settings > Copilot) to keep LlamaC in the tray and ask
 - Drag it by its header, and resize it at its left or right edge. It remembers where you left it.
 - Closing the main window keeps LlamaC in the tray. To quit, right-click the tray icon and choose **Exit**.
 
-**Actions on selected text.** With Copilot mode on, select text in any program and press `Win+Alt+E`. Choose **Fix spelling and grammar**, **Translate to English** or **Hungarian**, **Summarize**, **Explain**, **Make it formal**, **Draft a reply**, one of your saved prompts, or **Ask about it...** to type your own question.
+**Actions on selected text.** With Copilot mode on, select text in any program and press `Win+Alt+E`. Choose **Fix spelling and grammar**, **Translate...**, **Summarize**, **Explain**, **Make it formal**, **Draft a reply**, one of your saved prompts, or **Ask about it...** to type your own question.
 
+- **Translate...** asks which language you want: type it in the panel (for example `German`) and the translation follows.
 - The answer appears in the panel. **Paste back** puts it in place of the selection. In a terminal window it only goes to the clipboard, so you paste it yourself.
 - LlamaC copies the selection through the clipboard and then puts your clipboard back. Windows clipboard history, if it is on, still keeps a copy. **Paste back** leaves the answer on the clipboard.
 - It does not work with programs that run as administrator.

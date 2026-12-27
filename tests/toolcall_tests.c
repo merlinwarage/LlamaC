@@ -509,6 +509,23 @@ static void t_agent_cmd(void)
     free(o.p);
 }
 
+/* the "/" popup: the kind word being typed after "/agent " */
+static void t_agent_kindword(void)
+{
+    char p[16];
+    size_t e = 0;
+    CHECK(agent_cmd_kindword("/agent ", 7, p, sizeof p, &e) == 1 && !*p && e == 7);
+    CHECK(agent_cmd_kindword("/agent re", 9, p, sizeof p, &e) == 1 && !strcmp(p, "re") && e == 9);
+    CHECK(agent_cmd_kindword("/Agent  Rev a.c", 9, p, sizeof p, &e) == 1 && !strcmp(p, "Rev") && e == 11);
+    CHECK(agent_cmd_kindword("/agent review a.c", 16, p, sizeof p, &e) == 0); /* the caret is in the task */
+    CHECK(agent_cmd_kindword("/agent", 6, p, sizeof p, &e) == 0);
+    CHECK(agent_cmd_kindword("/agent re", 3, p, sizeof p, &e) == 0); /* in the first word */
+    CHECK(agent_cmd_kindword("/agents re", 10, p, sizeof p, &e) == 0);
+    CHECK(agent_cmd_kindword("/agent src/a.c", 10, p, sizeof p, &e) == 0); /* a path */
+    CHECK(agent_cmd_kindword("/agent averyveryverylongword", 28, p, sizeof p, &e) == 0);
+    CHECK(agent_cmd_kindword("", 0, p, sizeof p, &e) == 0);
+}
+
 /* self-check (setting critique, tools_core.h crit_*) */
 static int t_node(Conv *c, int parent, int role, const char *content, const char *tcalls, const char *tcid)
 {
@@ -805,6 +822,7 @@ int main(void)
     t_agent_cmd();
     t_crit();
     t_crit_code();
+    t_agent_kindword();
     t_alias_agent();
     t_cmd_multiline();
     t_cmd_unix();

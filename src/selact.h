@@ -201,8 +201,7 @@ static void sel_hotkey(void)
         const wchar_t *item;
         const char *title, *ask;
     } ACT[] = {{L"Fix &spelling and grammar", "Fix", SEL_FIX},
-               {L"Translate to &English", "To English", SEL_EN},
-               {L"Translate to &Hungarian", "To Hungarian", SEL_HU},
+               {L"&Translate...", "Translate", SEL_TRANSLATE},
                {L"S&ummarize", "Summary", SEL_SUM},
                {L"E&xplain", "Explain", SEL_EXPLAIN},
                {L"Make it &formal", "Formal", SEL_FORMAL},
@@ -333,6 +332,11 @@ static void sel_paste(void)
     if (!ans)
     {
         set_status("No answer to paste yet.");
+        return;
+    }
+    if (sel_translate_chat(cur, cur->leaf) && strstr(ans, SEL_LANG_Q))
+    { /* still the question, not a translation: it must not replace the selection */
+        set_status("Type the language first, then paste the translation back.");
         return;
     }
     while (*ans == '\n' || *ans == '\r')

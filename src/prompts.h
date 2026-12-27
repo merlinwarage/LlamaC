@@ -324,8 +324,12 @@ static const char *CR_SYS_REPORT =
 
 /* ---------- actions on selected text (selact.h): the first line of the user message, the text follows ---------- */
 #define SEL_FIX "Correct the spelling and grammar of the text below. Keep its language, meaning and tone. Reply with the corrected text only."
-#define SEL_EN "Translate the text below into English. Reply with the translation only."
-#define SEL_HU "Translate the text below into Hungarian. Reply with the translation only."
+/* the model asks for the language, the user's next message names it. actions.h sel_translate_chat finds such a chat by
+   SEL_TRANSLATE, selact.h sel_paste the question by SEL_LANG_Q */
+#define SEL_LANG_Q "Translate to which language?"
+#define SEL_TRANSLATE "I want the text below translated. Do not translate it yet: first reply with only this question: " \
+                      SEL_LANG_Q " When I have named the language, translate the whole text into it and reply with the " \
+                      "translation only."
 #define SEL_SUM "Summarize the text below in a few short points, in the language of the text."
 #define SEL_EXPLAIN "Explain the text below in simple words, in the language of the text."
 #define SEL_FORMAL "Rewrite the text below in a clear, formal business style, in the same language. Reply with the rewritten text only."
