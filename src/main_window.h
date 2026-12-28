@@ -114,22 +114,10 @@ static LRESULT CALLBACK InputProc(HWND h, UINT m, WPARAM w, LPARAM l)
 /* the header's Kanban button (like the cog, with kanban.exe's icon): shown when kanban.exe is next to llamac.exe
    (kanban_check: at start and on each click) */
 static int g_kanban;
-static int kanban_exe(wchar_t *p) /* p: MAX_PATH; 1 when the file exists */
-{
-    DWORD n = GetModuleFileNameW(NULL, p, MAX_PATH);
-    wchar_t *s = n && n < MAX_PATH ? wcsrchr(p, L'\\') : NULL;
-    if (!s || (size_t)(s - p) + 12 >= MAX_PATH)
-        return 0;
-    wcscpy(s + 1, L"kanban.exe");
-    {
-        DWORD a = GetFileAttributesW(p);
-        return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
-    }
-}
 static void kanban_check(void) /* sets g_kanban and loads the icon (theme.h g_kanban_ico) once */
 {
     wchar_t p[MAX_PATH];
-    g_kanban = kanban_exe(p);
+    g_kanban = beside_exe(L"kanban.exe", p) > 0;
     if (!g_kanban && g_kanban_ico)
     {
         DestroyIcon(g_kanban_ico);
@@ -169,16 +157,16 @@ static void layout(void)
     }
     SetRect(&rcHead, x0, 0, W, 60);
     {
-        /* right to left: the cog (menu: Settings, Export, Import, Template), Copilot, Update, Kanban, refresh next to
-           the model */
-        const int ids[] = {IDC_SET, IDC_CP_FLOAT, IDC_UPDATE, IDC_KANBAN, IDC_REFRESH};
-        const int wd[] = {38, 84, 80, 38, 38};
+        /* right to left: the cog (menu: Settings, Export, Import, Template), Copilot, Update, Llama-Runner, Kanban, refresh
+           next to the model */
+        const int ids[] = {IDC_SET, IDC_CP_FLOAT, IDC_UPDATE, IDC_RUNNER, IDC_KANBAN, IDC_REFRESH};
+        const int wd[] = {38, 84, 80, 38, 38, 38};
         int x = W - 14;
         /* Copilot: back to the floating panel, only in copilot mode; Update: only when a newer release was found */
         ShowWindow(B(IDC_CP_FLOAT), G.copilot ? SW_SHOW : SW_HIDE);
         ShowWindow(B(IDC_UPDATE), g_upd_have ? SW_SHOW : SW_HIDE);
         ShowWindow(B(IDC_KANBAN), g_kanban ? SW_SHOW : SW_HIDE);
-        for (int i = 0; i < 5; i++)
+        for (int i = 0; i < 6; i++)
         {
             if ((ids[i] == IDC_CP_FLOAT && !G.copilot) || (ids[i] == IDC_UPDATE && !g_upd_have) || (ids[i] == IDC_KANBAN && !g_kanban))
                 continue;
@@ -1507,6 +1495,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         kanban_check();
         mkbtn(h, L"\u25A6", IDC_KANBAN); /* the text shows only when kanban.exe has no icon (theme.h draw_btn) */
         ShowWindow(B(IDC_KANBAN), g_kanban ? SW_SHOW : SW_HIDE);
+        g_runner_ico = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(2), IMAGE_ICON, KANBAN_ICO, KANBAN_ICO, 0);
+        mkbtn(h, L"Llama-Runner", IDC_RUNNER); /* always shown: a click installs a missing Llama-Runner (runner.h) */
         { /* the cog: Segoe Fluent Icons (Windows 11) or MDL2 Assets (Windows 10) "Setting" glyph, else the Unicode gear */
             static const wchar_t *const faces[] = {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"};
             HDC dc = GetDC(h);
@@ -1570,6 +1560,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         main_tip(B(IDC_SET), "Settings, export or import a chat, prompt template");
         main_tip(B(IDC_REFRESH), "Reconnect: read the model list and the server's properties again");
         main_tip(B(IDC_KANBAN), "Open the Kanban board (kanban.exe next to llamac.exe)");
+        main_tip(B(IDC_RUNNER), "Start Llama-Runner (LlamaRunner.exe next to llamac.exe). If it is not there, the latest version is downloaded from GitHub first.");
         root_btn_update();
         main_tip(B(IDC_ATTACH), "Attach files: images, audio, text, PDF, DOCX, XLSX. You can also drop files here or paste with Ctrl+V. With attachments waiting, a click lists them: remove one or all, or add more.");
         main_tip(B(IDC_SEND), "Send (Enter). Shift+Enter starts a new line."); /* send_btn_update changes it */
@@ -1613,7 +1604,10 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         free((void *)l);
         return 0;
     case WM_APP_UPDATE:
-        upd_msg(w, l);
+        if (w == 2)
+            lr_done((LrJob *)l);
+        else
+            upd_msg(w, l);
         return 0;
     case WM_APP_CHATS:
         chats_take((ChatBatch *)l);
@@ -1879,19 +1873,20 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             break;
         case IDC_KANBAN:
         {
-            wchar_t kp[MAX_PATH], dir[MAX_PATH];
+            wchar_t kp[MAX_PATH];
             kanban_check();
-            if (!g_kanban || !kanban_exe(kp))
+            if (!g_kanban || beside_exe(L"kanban.exe", kp) <= 0)
             { /* removed since the start: hide the button */
                 layout();
                 break;
             }
-            wcscpy(dir, kp);
-            *wcsrchr(dir, L'\\') = 0;
-            if ((INT_PTR)ShellExecuteW(hMain, L"open", kp, NULL, dir, SW_SHOWNORMAL) <= 32)
+            if (!start_beside(hMain, kp))
                 MessageBoxW(hMain, L"Could not start kanban.exe.", L"LlamaC", MB_OK | MB_ICONWARNING);
             break;
         }
+        case IDC_RUNNER:
+            lr_click();
+            break;
         case IDC_ROOTBTN:
             act_root();
             break;

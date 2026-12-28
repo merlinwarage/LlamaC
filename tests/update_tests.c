@@ -212,6 +212,63 @@ static void t_unpack(void)
     }
 }
 
+/* Llama-Runner's zip: its top folder, what each entry is, bad paths */
+static void t_runner(void)
+{
+    const char *names[6] = {"Llama-Runner/", "Llama-Runner/config/", "Llama-Runner/config/models.ini", "Llama-Runner/LlamaRunner.exe",
+                            "Llama-Runner/runtime/a/b.dll", "other.txt"};
+    const char *data[6] = {"", "", "x", "y", "z", "o"};
+    const size_t lens[6] = {0, 0, 1, 1, 1, 1};
+    char top[100], rel[100], nm[100], err[200];
+    SB z = mkzip(6, names, data, lens, 0);
+    UpdRel r;
+    CHECK(lr_top((unsigned char *)z.p, z.n, top, sizeof top) && !strcmp(top, "Llama-Runner/"));
+    CHECK(zip_name_at((unsigned char *)z.p, z.n, 5, nm, sizeof nm) == 1 && !strcmp(nm, "other.txt"));
+    CHECK(zip_name_at((unsigned char *)z.p, z.n, 6, nm, sizeof nm) == 0);
+    CHECK(zip_name_at((unsigned char *)z.p, z.n, 2, nm, 8) == -1);      /* the name does not fit */
+    CHECK(zip_name_at((unsigned char *)z.p, z.n - 30, 0, nm, sizeof nm) == -1); /* cut */
+    free(z.p);
+    z = mkzip(1, names + 5, data + 5, lens + 5, 0);
+    CHECK(!lr_top((unsigned char *)z.p, z.n, top, sizeof top));
+    free(z.p);
+    strcpy(top, "Llama-Runner/");
+    CHECK(lr_entry("Llama-Runner/", top, rel, sizeof rel) == LR_SKIP);
+    CHECK(lr_entry("other.txt", top, rel, sizeof rel) == LR_SKIP);
+    CHECK(lr_entry("Llama-Runner/config/", top, rel, sizeof rel) == LR_DIR && !strcmp(rel, "config"));
+    CHECK(lr_entry("Llama-Runner/README.md", top, rel, sizeof rel) == LR_KEEP && !strcmp(rel, "README.md"));
+    CHECK(lr_entry("Llama-Runner/llamac.exe", top, rel, sizeof rel) == LR_KEEP);
+    CHECK(lr_entry("Llama-Runner/runtime/a/b.dll", top, rel, sizeof rel) == LR_PROG && !strcmp(rel, "runtime/a/b.dll"));
+    CHECK(lr_entry("Llama-Runner/llamarunner.EXE", top, rel, sizeof rel) == LR_MAIN);
+    CHECK(lr_entry("Llama-Runner/sub/LlamaRunner.exe", top, rel, sizeof rel) == LR_KEEP);
+    CHECK(lr_entry("LlamaRunner.exe", "", rel, sizeof rel) == LR_MAIN);
+    CHECK(lr_entry("Llama-Runner/../evil.dll", top, rel, sizeof rel) == LR_BAD);
+    CHECK(lr_entry("Llama-Runner/runtime/..\\..\\evil.dll", top, rel, sizeof rel) == LR_BAD);
+    CHECK(lr_entry("Llama-Runner/C:/evil.dll", top, rel, sizeof rel) == LR_BAD);
+    CHECK(lr_entry("Llama-Runner//evil.dll", top, rel, sizeof rel) == LR_BAD);
+    CHECK(lr_entry("Llama-Runner/llamac.exe.", top, rel, sizeof rel) == LR_BAD); /* Windows drops the dot */
+    CHECK(lr_entry("Llama-Runner/config/models.ini", top, rel, 10) == LR_BAD);
+    CHECK(lr_alt("README.md", rel, sizeof rel) && !strcmp(rel, "README-LRUNNER.md"));
+    CHECK(lr_alt("config/mcp.json.example", rel, sizeof rel) && !strcmp(rel, "config/mcp.json-LRUNNER.example"));
+    CHECK(lr_alt("a.b/LICENSE", rel, sizeof rel) && !strcmp(rel, "a.b/LICENSE-LRUNNER"));
+    CHECK(lr_alt("a/.version", rel, sizeof rel) && !strcmp(rel, "a/.version-LRUNNER"));
+    CHECK(!lr_alt("README.md", rel, 12));
+    CHECK(lr_free_dir("docs/a.png", 0, rel, sizeof rel) && !strcmp(rel, "docs"));
+    CHECK(lr_free_dir("docs", 1, rel, sizeof rel) && !lr_free_dir("LICENSE", 0, rel, sizeof rel));
+    CHECK(!lr_free_dir("config/a.ini", 0, rel, sizeof rel) && !lr_free_dir("runtime", 1, rel, sizeof rel) &&
+          !lr_free_dir("llama-server/chat-templates/x", 0, rel, sizeof rel));
+    CHECK(lr_dir_alt("docs/b/a.png", rel, sizeof rel) && !strcmp(rel, "docs-LRUNNER/b/a.png"));
+    CHECK(lr_dir_alt("docs", rel, sizeof rel) && !strcmp(rel, "docs-LRUNNER"));
+    /* the release answer of that repository; an asset of another one is not taken */
+    CHECK(upd_parse_repo("{\"tag_name\":\"v11.4.0\",\"assets\":[{\"name\":\"llama-runner-v11.4.0_x64.zip\",\"browser_download_url\":"
+                         "\"https://github.com/merlinwarage/Llama-Runner/releases/download/v11.4.0/llama-runner-v11.4.0_x64.zip\"}]}",
+                         LR_REPO, &r, err, sizeof err));
+    CHECK(strstr(r.url, "llama-runner-v11.4.0_x64.zip") && !strcmp(r.page, "https://github.com/merlinwarage/Llama-Runner/releases"));
+    upd_rel_free(&r);
+    CHECK(upd_parse_repo("{\"tag_name\":\"v1\",\"assets\":[{\"name\":\"x64.zip\",\"browser_download_url\":"
+                         "\"https://github.com/merlinwarage/LlamaC/releases/download/v1/x64.zip\"}]}", LR_REPO, &r, err, sizeof err) && !r.url[0]);
+    upd_rel_free(&r);
+}
+
 /* a real release zip (deflated entries): update_tests.exe llamac-v4.3.0_w32_64.zip <sha256> */
 static void t_real(const char *path, const char *sha)
 {
@@ -245,6 +302,7 @@ int main(int argc, char **argv)
     t_sha();
     t_parse();
     t_unpack();
+    t_runner();
     if (argc == 3)
         t_real(argv[1], argv[2]);
     printf("%d checks, %d failed\n", runs, fails);

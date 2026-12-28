@@ -114,7 +114,8 @@ enum
     IDC_SAVEANS,   /* 166: cog menu, "Save last answer" */
     IDC_CP_PASTE,  /* 167: copilot panel header, "Paste back" (selact.h) */
     IDC_STOP,      /* 168: composer, Stop next to Send while a message is being written (queueview.h) */
-    IDC_FILES      /* 169: cog menu, "Files changed in this chat" (filesview.h) */
+    IDC_FILES,     /* 169: cog menu, "Files changed in this chat" (filesview.h) */
+    IDC_RUNNER     /* 170: main window header, "Llama-Runner": starts LlamaRunner.exe, installs it first when missing (runner.h) */
 };
 #define WM_APP_MSG (WM_APP + 1)
 #define WM_APP_INIT (WM_APP + 2)
@@ -124,7 +125,7 @@ enum
 #define WM_APP_KB (WM_APP + 5)   /* knowledge folder scan: lParam = status text (malloc'd), kb_ui.h */
 #define WM_APP_CHATS (WM_APP + 8) /* storage.h chat loader: lParam = ChatBatch (malloc'd), conv_ui.h chats_take */
 #define WM_APP_SENDST (WM_APP + 9) /* what the Send button does may have changed (queueview.h send_btn_update) */
-#define WM_APP_UPDATE (WM_APP + 7) /* update.h: wParam 0 = check done (UpdJob), 1 = download done (UpdDl); malloc'd */
+#define WM_APP_UPDATE (WM_APP + 7) /* update.h: wParam 0 = check done (UpdJob), 1 = download done (UpdDl), 2 = Llama-Runner installed (runner.h LrJob); malloc'd */
 
 /* WM_APP_MSG: worker and tool threads post a Msg (worker.h post_msg), main_window.h app_msg handles it on the UI
    thread. MSG_CONTENT / MSG_REASONING must stay 0 / 1 (they index gl / gc). MSG_STATS and every kind from

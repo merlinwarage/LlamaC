@@ -368,15 +368,30 @@ static int sel_translate_chat(const Conv *c, int i)
             t = c->n[i].reasoning;
     return t && !strncmp(t, SEL_TRANSLATE, sizeof SEL_TRANSLATE - 1);
 }
+/* ... and the translation is not there yet at node i: only the question for the language was answered, node i is the
+   reply that names it (the second message), or the model has asked again */
+static int sel_translate_open(const Conv *c, int i)
+{
+    int users = 0, last = -1;
+    if (!sel_translate_chat(c, i))
+        return 0;
+    for (int k = i; k >= 0 && k < c->cnt && k != c->root; k = c->n[k].parent)
+        if (c->n[k].role == ROLE_USER || c->n[k].role == ROLE_SYS) /* a summary stands for the first message */
+            users++;
+        else if (c->n[k].role == ROLE_ASSIST && last < 0)
+            last = k;
+    return users < 2 || (users == 2 && c->n[i].role == ROLE_USER) ||
+           (last >= 0 && c->n[last].content && strstr(c->n[last].content, SEL_LANG_Q));
+}
 /* a reply to node i is the ready-made action itself, which runs "bare": no saved prompt, tools, memories, reminder or
-   knowledge passages (they disturb a correction, and a small model writes tool calls into it). That is the reply to the chat's
-   first message, also when it is made again; later messages are an ordinary chat. In a Translate chat every message
-   (the next one only names the language). A tool set picked for the chat (tsov) ends it. */
+   knowledge passages (they disturb a correction, and a small model writes tool calls into it). That is the reply to
+   the chat's first message, in a Translate chat up to the translation, also when it is made again; later messages are
+   an ordinary chat. A tool set picked for the chat (tsov) ends it. */
 static int conv_act_bare(const Conv *c, int i)
 {
     if (!c->act || c->tsov > 0 || i < 0 || i >= c->cnt)
         return 0;
-    return i == c->root || (c->n[i].role == ROLE_USER && c->n[i].parent == c->root) || sel_translate_chat(c, i);
+    return i == c->root || (c->n[i].role == ROLE_USER && c->n[i].parent == c->root) || sel_translate_open(c, i);
 }
 
 /* name of the attachment a long paste becomes (main_window.h, Long paste as attachment setting) */

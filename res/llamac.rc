@@ -1,2 +1,5 @@
 /* llamac.rc - app icon (res/llamac.ico, drawn by res/make_icon.py). build.bat compiles it with rc.exe. */
 1 ICON "llamac.ico"
+/* the header's Llama-Runner button (theme.h): LlamaRunner.exe's icon, inside llamac.exe because the button is shown
+   before Llama-Runner is installed */
+2 ICON "llamarunner.ico"

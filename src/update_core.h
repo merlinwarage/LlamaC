@@ -1,12 +1,12 @@
 /* update_core.h - App update, the portable part (needs util.h, json.h, inflate.h, docs.h): version compare, the
    GitHub "latest release" answer, SHA-256 and CRC-32, and taking llamac.exe and README.md out of the release zip
-   with checks. The network, the file swap and the restart are in update.h. Tests: tests/update_tests.c. */
+   with checks. The network, the file swap and the restart are in update.h. Also the portable part of installing
+   Llama-Runner (runner.h). Tests: tests/update_tests.c. */
 #ifndef LLAMAC_UPDATE_CORE_H
 #define LLAMAC_UPDATE_CORE_H
 
 #define UPD_REPO "merlinwarage/LlamaC"
 #define UPD_API "https://api.github.com/repos/" UPD_REPO "/releases/latest"
-#define UPD_DL_PREFIX "https://github.com/" UPD_REPO "/releases/download/" /* assets must come from here */
 #define UPD_MAX_ZIP (64u * 1024 * 1024)
 
 /* "v4.3.0" / "4.3" / "4.3.0-beta" -> up to 4 numbers; a missing part is 0, a suffix is ignored */
@@ -76,14 +76,17 @@ static int upd_ends(const char *s, const char *suf)
             return 0;
     return 1;
 }
-/* GET /releases/latest answer -> r. 0 with err when it is not a usable release. The zip asset is the one with
-   "64" in its name (llamac-v4.3.0_w32_64.zip), else the first .zip; it must be on this repository's download path. */
-static int upd_parse(const char *json, UpdRel *r, char *err, size_t es)
+/* GET /releases/latest answer of repo ("owner/name") -> r. 0 with err when it is not a usable release. The zip asset is
+   the one with "64" in its name (llamac-v4.3.0_w32_64.zip), else the first .zip; it must be on the repository's download
+   path. */
+static int upd_parse_repo(const char *json, const char *repo, UpdRel *r, char *err, size_t es)
 {
+    char pre[200]; /* assets must come from here */
     J *j = json ? json_parse(json) : NULL, *as, *pick = NULL;
     const char *t;
     memset(r, 0, sizeof *r);
     err[0] = 0;
+    snprintf(pre, sizeof pre, "https://github.com/%s/releases/download/", repo);
     if (!j || j->t != J_OBJ)
     {
         snprintf(err, es, "GitHub sent an answer that is not a release");
@@ -100,7 +103,10 @@ static int upd_parse(const char *json, UpdRel *r, char *err, size_t es)
     }
     snprintf(r->tag, sizeof r->tag, "%s", t);
     t = j_str(j_get(j, "html_url"));
-    snprintf(r->page, sizeof r->page, "%s", t && !strncmp(t, "https://github.com/", 19) ? t : "https://github.com/" UPD_REPO "/releases");
+    if (t && !strncmp(t, "https://github.com/", 19))
+        snprintf(r->page, sizeof r->page, "%s", t);
+    else
+        snprintf(r->page, sizeof r->page, "https://github.com/%s/releases", repo);
     t = j_str(j_get(j, "body"));
     r->notes = xstrdup(t ? t : "");
     as = j_get(j, "assets");
@@ -115,7 +121,7 @@ static int upd_parse(const char *json, UpdRel *r, char *err, size_t es)
     {
         const char *nm = j_str(j_get(pick, "name")), *u = j_str(j_get(pick, "browser_download_url")), *d = j_str(j_get(pick, "digest"));
         snprintf(r->asset, sizeof r->asset, "%s", nm);
-        if (u && !strncmp(u, UPD_DL_PREFIX, strlen(UPD_DL_PREFIX)) && strlen(u) < sizeof r->url && !strchr(u, '"'))
+        if (u && !strncmp(u, pre, strlen(pre)) && strlen(u) < sizeof r->url && !strchr(u, '"'))
             snprintf(r->url, sizeof r->url, "%s", u);
         r->size = j_num(j_get(pick, "size"), 0);
         if (d && !strncmp(d, "sha256:", 7) && strlen(d + 7) == 64)
@@ -136,6 +142,7 @@ static int upd_parse(const char *json, UpdRel *r, char *err, size_t es)
     j_free(j);
     return 1;
 }
+static int upd_parse(const char *json, UpdRel *r, char *err, size_t es) { return upd_parse_repo(json, UPD_REPO, r, err, es); }
 /* the release body (Markdown) as plain text for a dialog: no **, no #, at most max bytes, cut at a line end */
 static char *upd_notes_text(const char *md, size_t max)
 {
@@ -288,15 +295,10 @@ static int upd_is_pe64(const unsigned char *p, size_t n)
     return zr16(p + pe + 4) == 0x8664;
 }
 
-/* The downloaded zip: size and SHA-256 as GitHub listed them, then llamac.exe (CRC, size, x64 program) and
-   README.md (optional) taken out. Nothing else in the zip is used. 1 = ok. */
-static int upd_unpack(const unsigned char *z, size_t n, const UpdRel *r, char **exe, size_t *exen, char **readme, size_t *rdn,
-                      char *err, size_t es)
+/* the downloaded zip has the size and the SHA-256 GitHub listed */
+static int upd_zip_ok(const unsigned char *z, size_t n, const UpdRel *r, char *err, size_t es)
 {
     char hex[65];
-    unsigned crc = 0, usz = 0;
-    *exe = *readme = NULL;
-    *exen = *rdn = 0;
     if (r->size > 0 && (double)n != r->size)
     {
         snprintf(err, es, "the download is %zu bytes, GitHub lists %.0f", n, r->size);
@@ -313,6 +315,18 @@ static int upd_unpack(const unsigned char *z, size_t n, const UpdRel *r, char **
         snprintf(err, es, "checksum mismatch: the download is not the file GitHub lists (sha256 %.16s..., expected %.16s...)", hex, r->sha);
         return 0;
     }
+    return 1;
+}
+/* The downloaded zip: size and SHA-256 as GitHub listed them, then llamac.exe (CRC, size, x64 program) and
+   README.md (optional) taken out. Nothing else in the zip is used. 1 = ok. */
+static int upd_unpack(const unsigned char *z, size_t n, const UpdRel *r, char **exe, size_t *exen, char **readme, size_t *rdn,
+                      char *err, size_t es)
+{
+    unsigned crc = 0, usz = 0;
+    *exe = *readme = NULL;
+    *exen = *rdn = 0;
+    if (!upd_zip_ok(z, n, r, err, es))
+        return 0;
     *exe = zip_get_n(z, n, "llamac.exe", exen, &crc, &usz);
     if (!*exe)
     {
@@ -334,6 +348,104 @@ static int upd_unpack(const unsigned char *z, size_t n, const UpdRel *r, char **
         *rdn = 0;
     }
     return 1;
+}
+
+/* ---------- Llama-Runner's release zip (runner.h) ---------- */
+#define LR_REPO "merlinwarage/Llama-Runner"
+#define LR_API "https://api.github.com/repos/" LR_REPO "/releases/latest"
+#define LR_EXE "LlamaRunner.exe"
+static int lr_ieq(const char *a, const char *b) { return strlen(a) == strlen(b) && upd_ends(a, b); }
+/* the zip's folder that holds LlamaRunner.exe ("Llama-Runner/", "" = the zip's root) -> top; 0 = the exe is not in it */
+static int lr_top(const unsigned char *z, size_t n, char *top, size_t cap)
+{
+    int ok;
+    for (unsigned i = 0; (ok = zip_name_at(z, n, i, top, cap)) > 0; i++)
+    {
+        char *b = strrchr(top, '/');
+        b = b ? b + 1 : top;
+        if (lr_ieq(b, LR_EXE))
+        {
+            *b = 0;
+            return 1;
+        }
+    }
+    top[0] = 0;
+    return 0;
+}
+enum
+{
+    LR_BAD = -1, /* a path that could leave the folder, or that Windows would change: refuse the zip */
+    LR_SKIP,     /* outside top, or top itself */
+    LR_DIR,      /* a folder */
+    LR_KEEP,     /* a file that never replaces another: the folder is shared with LlamaC (README.md, llamac.exe) and may
+                    hold the user's own config from an earlier Llama-Runner. A different one there: lr_alt's name */
+    LR_PROG,     /* runtime\\...: the program's libraries, replaced (they must match the exe) */
+    LR_MAIN      /* LlamaRunner.exe: written last, so it exists only when everything else does */
+};
+/* what to do with the zip entry name; rel = its path without top, with '/' */
+static int lr_entry(const char *name, const char *top, char *rel, size_t cap)
+{
+    size_t tl = strlen(top), n;
+    rel[0] = 0;
+    if (strncmp(name, top, tl) || !name[tl])
+        return LR_SKIP;
+    n = strlen(name + tl);
+    if (n >= cap)
+        return LR_BAD;
+    memcpy(rel, name + tl, n + 1);
+    for (const char *p = rel; *p;)
+    { /* each part: not empty, no "..", no trailing dot or space, no character that is special in a Windows path */
+        size_t k = strcspn(p, "/");
+        if (!k || p[k - 1] == '.' || p[k - 1] == ' ')
+            return LR_BAD;
+        for (size_t i = 0; i < k; i++)
+            if ((unsigned char)p[i] < 32 || strchr("\\:*?\"<>|", p[i]))
+                return LR_BAD;
+        p += k + (p[k] == '/');
+    }
+    if (rel[n - 1] == '/')
+    {
+        rel[n - 1] = 0;
+        return LR_DIR;
+    }
+    if (lr_ieq(rel, LR_EXE))
+        return LR_MAIN;
+    return !strncmp(rel, "runtime/", 8) ? LR_PROG : LR_KEEP;
+}
+
+/* the name for a LR_KEEP file whose own name is taken: "README.md" -> "README-LRUNNER.md"; 0 = does not fit */
+#define LR_SUFFIX "-LRUNNER"
+static int lr_alt(const char *rel, char *out, size_t cap)
+{
+    const char *b = strrchr(rel, '/'), *dot;
+    int n;
+    b = b ? b + 1 : rel;
+    dot = strrchr(b, '.');
+    if (!dot || dot == b) /* no extension, or ".name" */
+        dot = b + strlen(b);
+    n = snprintf(out, cap, "%.*s" LR_SUFFIX "%s", (int)(dot - rel), rel, dot);
+    return n > 0 && (size_t)n < cap;
+}
+/* the top folder of rel ("docs/a.png", or the folder "docs" itself: isdir) when it may be renamed -> out, 1. 0 = rel is a
+   file at the top, or in a folder Llama-Runner looks for by name. */
+static int lr_free_dir(const char *rel, int isdir, char *out, size_t cap)
+{
+    static const char *const need[] = {"config", "llama-server", "runtime"};
+    size_t k = strcspn(rel, "/");
+    if ((!rel[k] && !isdir) || !k || k >= cap)
+        return 0;
+    memcpy(out, rel, k);
+    out[k] = 0;
+    for (int i = 0; i < 3; i++)
+        if (lr_ieq(out, need[i]))
+            return 0;
+    return 1;
+}
+/* "docs/a.png" -> "docs-LRUNNER/a.png"; 0 = does not fit */
+static int lr_dir_alt(const char *rel, char *out, size_t cap)
+{
+    int k = (int)strcspn(rel, "/"), n = snprintf(out, cap, "%.*s" LR_SUFFIX "%s", k, rel, rel + k);
+    return n > 0 && (size_t)n < cap;
 }
 
 #endif /* LLAMAC_UPDATE_CORE_H */

@@ -577,6 +577,11 @@ static void t_act_bare(void)
     a = add(c, u, ROLE_ASSIST, SEL_LANG_Q);
     u2 = add(c, a, ROLE_USER, "German");
     CHECK(conv_act_bare(c, a) && conv_act_bare(c, u2)); /* only names the language */
+    a = add(c, u2, ROLE_ASSIST, "Guten Morgen");
+    CHECK(!conv_act_bare(c, a) && !conv_act_bare(c, add(c, a, ROLE_USER, "shorter"))); /* translated: ordinary */
+    CHECK(conv_act_bare(c, u2) && sel_translate_chat(c, a));                              /* translated again */
+    a = add(c, u2, ROLE_ASSIST, SEL_LANG_Q); /* it asked once more */
+    CHECK(conv_act_bare(c, a) && conv_act_bare(c, add(c, a, ROLE_USER, "German!")));
     s1 = add(c, c->root, ROLE_SYS, "summary"); /* compressed: the summary keeps the first message */
     setstr(&c->n[s1].reasoning, SEL_TRANSLATE "\n\nGood morning");
     u2 = add(c, s1, ROLE_USER, "French");

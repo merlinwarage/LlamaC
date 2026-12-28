@@ -212,6 +212,7 @@ static void draw_dock_btn_dc(DRAWITEMSTRUCT *d)
 }
 #define KANBAN_ICO 18      /* px: about the cog glyph's size */
 static HICON g_kanban_ico; /* the header's Kanban button: kanban.exe's own icon (main_window.h kanban_check) */
+static HICON g_runner_ico; /* the Llama-Runner button next to it: llamac.exe's icon resource 2 */
 static void draw_btn(DRAWITEMSTRUCT *d)
 {
     int id = (int)d->CtlID;
@@ -282,9 +283,10 @@ static void draw_btn(DRAWITEMSTRUCT *d)
         DrawTextW(dc, t, -1, &rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         return;
     }
-    if (id == IDC_KANBAN && g_kanban_ico)
-    { /* like the cog, with kanban.exe's icon in place of the glyph */
-        DrawIconEx(dc, (r.left + r.right - KANBAN_ICO) / 2, (r.top + r.bottom - KANBAN_ICO) / 2, g_kanban_ico, KANBAN_ICO, KANBAN_ICO, 0, NULL, DI_NORMAL);
+    HICON ico = id == IDC_KANBAN ? g_kanban_ico : id == IDC_RUNNER ? g_runner_ico : NULL;
+    if (ico)
+    { /* like the cog, with the program's icon in place of the glyph */
+        DrawIconEx(dc, (r.left + r.right - KANBAN_ICO) / 2, (r.top + r.bottom - KANBAN_ICO) / 2, ico, KANBAN_ICO, KANBAN_ICO, 0, NULL, DI_NORMAL);
         return;
     }
     wchar_t t[64];

@@ -119,6 +119,26 @@ static int write_atomic(const wchar_t *path, const char *d, size_t n)
     DeleteFileW(tmp);
     return 0;
 }
+/* the path of a file next to llamac.exe -> p (MAX_PATH); 1 when that file exists, 0 when not (p is still set), -1 when
+   the path does not fit (p is not usable) */
+static int beside_exe(const wchar_t *name, wchar_t *p)
+{
+    DWORD n = GetModuleFileNameW(NULL, p, MAX_PATH), a;
+    wchar_t *s = n && n < MAX_PATH ? wcsrchr(p, L'\\') : NULL;
+    if (!s || (size_t)(s - p) + wcslen(name) + 2 > MAX_PATH)
+        return -1;
+    wcscpy(s + 1, name);
+    a = GetFileAttributesW(p);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+/* starts such a program with its own folder as the current one; 1 = started */
+static int start_beside(HWND owner, const wchar_t *exe)
+{
+    wchar_t dir[MAX_PATH];
+    wcscpy(dir, exe);
+    *wcsrchr(dir, L'\\') = 0;
+    return (INT_PTR)ShellExecuteW(owner, L"open", exe, NULL, dir, SW_SHOWNORMAL) > 32;
+}
 static char *b64(const unsigned char *d, size_t len)
 {
     DWORD n = 0;

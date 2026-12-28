@@ -56,6 +56,39 @@ static char *zip_get_n(const unsigned char *z, size_t n, const char *name, size_
     }
     return NULL;
 }
+/* the name of the entry number want (0 = first), folders end with '/'. 1 = ok, 0 = no such entry, -1 = the directory is
+   damaged or the name does not fit into cap */
+static int zip_name_at(const unsigned char *z, size_t n, unsigned want, char *name, size_t cap)
+{
+    size_t e = n >= 22 ? n - 22 : 0, stop = n > 65557 ? n - 65557 : 0, cd;
+    if (n < 22)
+        return -1;
+    while (e > stop && zr32(z + e) != 0x06054b50)
+        e--;
+    if (zr32(z + e) != 0x06054b50)
+        return -1;
+    if (want >= zr16(z + e + 10))
+        return 0;
+    cd = zr32(z + e + 16);
+    for (unsigned i = 0;; i++)
+    {
+        unsigned nl;
+        if (cd + 46 > n || zr32(z + cd) != 0x02014b50)
+            return -1;
+        nl = zr16(z + cd + 28);
+        if (cd + 46 + nl > n)
+            return -1;
+        if (i == want)
+        {
+            if (nl >= cap || memchr(z + cd + 46, 0, nl))
+                return -1;
+            memcpy(name, z + cd + 46, nl);
+            name[nl] = 0;
+            return 1;
+        }
+        cd += 46 + (size_t)nl + zr16(z + cd + 30) + zr16(z + cd + 32);
+    }
+}
 static char *zip_get(const unsigned char *z, size_t n, const char *name) { return zip_get_n(z, n, name, NULL, NULL, NULL); }
 
 /* ======================= XML helpers ======================= */

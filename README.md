@@ -96,6 +96,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 - When a task of 15 seconds or more ends while you work in another program, the taskbar button flashes. In Copilot mode with the window closed, a Windows notification appears instead (without any chat text).
 - It tells you when a new version is out and can update itself.
 - If `kanban.exe` is in the same folder as `llamac.exe`, a button with the Kanban icon, next to the refresh button at the top, opens the task board.
+- The Llama-Runner button at the top starts [Llama-Runner](https://github.com/merlinwarage/Llama-Runner), the companion app that runs `llama-server` for you. If it is not in the same folder as `llamac.exe`, the button first downloads the latest version from GitHub and unpacks it there. Files you already have, such as `README.md` or an earlier Llama-Runner configuration, are kept; Llama-Runner's version is then saved next to them, for example as `README-LRUNNER.md`, or in a `docs-LRUNNER` folder.
 
 ## Quick start
 
@@ -311,7 +312,7 @@ Turn on **Copilot mode** (Settings > Copilot) to keep LlamaC in the tray and ask
 - The answer appears in the panel. **Paste back** puts it in place of the selection. In a terminal window it only goes to the clipboard, so you paste it yourself.
 - LlamaC copies the selection through the clipboard and then puts your clipboard back. Windows clipboard history, if it is on, still keeps a copy. **Paste back** leaves the answer on the clipboard.
 - It does not work with programs that run as administrator.
-- The ready-made actions use no tools, saved prompt, saved memories, reminder or knowledge folder. When the answer is there, the chat is an ordinary one: your next message uses your prompt and tools again. A **Translate...** chat stays without them.
+- The ready-made actions use no tools, saved prompt, saved memories, reminder or knowledge folder. When the answer is there, the chat is an ordinary one: your next message uses your prompt and tools again. With **Translate...** that is after the translation.
 - Change the hotkey in Settings > Copilot, or empty it to turn this off.
 
 ## Settings
@@ -358,6 +359,7 @@ LlamaC checks GitHub for a new release when it starts (you can turn this off in 
 - **The check before sending** catches common identifiers and secrets, not everything. Don't rely on it for data you are not allowed to share.
 - **Search by meaning** sends the whole knowledge folder to the embeddings server.
 - **The update check** contacts GitHub at every start, unless you turn it off.
+- **The Llama-Runner button** downloads and starts a program from GitHub when it is not there yet. The download is checked against the checksum GitHub lists; the program is not code-signed.
 
 ## Troubleshooting
 

@@ -1,8 +1,8 @@
 /* selact.h - actions on the text selected in another program (copilot mode, second hotkey): copy it, pick an action
    from a menu, the answer streams in the copilot panel; Paste back puts it where the selection was.
    The ready-made actions run without tools, saved prompt, memories, reminder and knowledge passages (they would
-   disturb a translation or a correction): Conv.act, chat_tree.h conv_act_bare. After the answer the chat is an
-   ordinary one; a Translate chat stays as it is. "With a saved prompt" uses that prompt and its tool set. */
+   disturb a translation or a correction): Conv.act, chat_tree.h conv_act_bare. After the answer (Translate:
+   after the translation) the chat is an ordinary one. "With a saved prompt" uses that prompt and its tool set. */
 #ifndef LLAMAC_SELACT_H
 #define LLAMAC_SELACT_H
 

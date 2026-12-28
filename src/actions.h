@@ -1189,7 +1189,7 @@ static void do_send(void)
     {
         if (!g_send_literal)
             skill_attach(&cur->n[u], t);
-        if (!conv_act_bare(cur, u) && !sel_translate_chat(cur, u)) /* a Translate chat also with a tool set picked for it */
+        if (!conv_act_bare(cur, u) && !sel_translate_open(cur, u)) /* Translate also with a tool set picked for it */
             kb_attach(cur, u, t);
         else
             cur->n[u].remind = xstrdup(""); /* set, so the request does not stamp the Reminder on it */
