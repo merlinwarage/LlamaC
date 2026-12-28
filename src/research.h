@@ -117,7 +117,7 @@ static int rs_stream(const char *body, RsOut *o, const char *what, char *err, si
         free(safe);
         return 0;
     }
-    ses = WinHttpOpen(L"llamac/1.0", http_access(cc.compat), NULL, NULL, 0);
+    ses = http_open(L"llamac/1.0", http_access(cc.compat));
     if (ses)
     {
         WinHttpSetTimeouts(ses, 5000, 5000, 30000, 900000); /* a long prompt and long thinking before the first token */

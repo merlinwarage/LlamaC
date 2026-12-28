@@ -51,7 +51,7 @@ static int mcp_http_open(McpSrv *s, J *cfg, char *err, size_t es)
             return 0;
         }
     }
-    s->hses = WinHttpOpen(L"llamac-mcp/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0);
+    s->hses = http_open(L"llamac-mcp/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY);
     if (!s->hses)
     {
         snprintf(err, es, "WinHttpOpen failed");

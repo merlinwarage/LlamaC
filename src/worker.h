@@ -368,7 +368,7 @@ static DWORD WINAPI worker(LPVOID arg)
         post_msg(MSG_ERROR, "Invalid server URL");
         goto done;
     }
-    ses = WinHttpOpen(L"llamac/1.0", http_access(j->compat), NULL, NULL, 0);
+    ses = http_open(L"llamac/1.0", http_access(j->compat));
     if (!ses)
     {
         post_msg(MSG_ERROR, "WinHttpOpen failed");

@@ -172,7 +172,7 @@ static char *llm_stream(const char *body, volatile HINTERNET *hslot, volatile LO
         free(safe);
         return NULL;
     }
-    ses = WinHttpOpen(L"llamac/1.0", http_access(cc.compat), NULL, NULL, 0);
+    ses = http_open(L"llamac/1.0", http_access(cc.compat));
     if (ses)
     {
         WinHttpSetTimeouts(ses, 5000, 5000, 30000, 900000); /* a slow model can think for minutes before the first summary token */

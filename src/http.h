@@ -61,6 +61,20 @@ static int url_parse_exact(const char *url, Url *u)
 #endif
 /* compat = PROV_*: a cloud API goes through the system proxy; llama-server and Ollama are local / LAN servers */
 static DWORD http_access(int compat) { return prov_proxy(compat) ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY; }
+#ifndef WINHTTP_OPTION_IPV6_FAST_FALLBACK
+#define WINHTTP_OPTION_IPV6_FAST_FALLBACK 140 /* Windows 10 1903+; an older one refuses it and works as before */
+#endif
+/* every WinHTTP session. "localhost" is ::1 first, then 127.0.0.1, and llama-server / Ollama listen on 127.0.0.1 only:
+   each new connection waited 2 s for ::1 to fail (measured), so nearly every message, as the server closes idle
+   connections. With the option IPv4 is tried a moment later without waiting: 40 ms. An IPv6-only server still works. */
+static HINTERNET http_open(const wchar_t *agent, DWORD access)
+{
+    HINTERNET s = WinHttpOpen(agent, access, NULL, NULL, 0);
+    DWORD on = 1;
+    if (s)
+        WinHttpSetOption(s, WINHTTP_OPTION_IPV6_FAST_FALLBACK, &on, sizeof on);
+    return s;
+}
 /* what a WinHTTP / Win32 error code means, for status messages ("" when not one of these) */
 static const char *winhttp_err(DWORD e)
 {
@@ -109,7 +123,7 @@ static char *http_req_cfg(const char *url, const char *key, int compat, const wc
             snprintf(err, es, "invalid server URL");
         return NULL;
     }
-    HINTERNET ses = WinHttpOpen(L"llamac/1.0", http_access(compat), NULL, NULL, 0), con = NULL, req = NULL;
+    HINTERNET ses = http_open(L"llamac/1.0", http_access(compat)), con = NULL, req = NULL;
     SB out = {0};
     int ok = 0;
     wchar_t *hd = auth_headers(key, body != NULL);
