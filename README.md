@@ -41,6 +41,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
     - [Updates](#updates)
     - [Keyboard shortcuts](#keyboard-shortcuts)
     - [Privacy and safety](#privacy-and-safety)
+    - [Code signing policy](#code-signing-policy)
     - [Troubleshooting](#troubleshooting)
     - [Limitations](#limitations)
     - [Building from source](#building-from-source)
@@ -100,7 +101,7 @@ LlamaC is one portable `.exe`: no installer, no runtime, no built-in browser, an
 
 ## Quick start
 
-1. Download the latest release from the [Releases page](https://github.com/merlinwarage/LlamaC/releases) and unpack it into any folder. Or use LlamaC companion app: [LLama-Runner](https://github.com/merlinwarage/Llama-Runner)
+1. Download the latest release from the [Releases page](https://github.com/merlinwarage/LlamaC/releases) and unpack it into any folder. What LlamaC sends, and to whom, is in the [privacy policy](https://github.com/merlinwarage/LlamaC/blob/main/PRIVACY.md). Or use LlamaC companion app: [LLama-Runner](https://github.com/merlinwarage/Llama-Runner)
 2. Start `llama-server`. Add `--jinja` so the model can use tools:
     ```bat
     llama-server -m model.gguf --port 8080 --jinja
@@ -247,6 +248,13 @@ MCP servers give the model more tools, for example for databases, browsers or we
 
 The **MCP** button in the input box starts and stops single servers, and shows their tool count or the error if one failed to start. Only add servers you trust: they are programs that run on your computer.
 
+Two servers are already in the list, both switched off in a new installation:
+
+- **exa** gives the model web search. It needs [Node.js](https://nodejs.org). While it is on, LlamaC downloads its helper program from npm and connects to Exa, an outside company, at every start. Exa receives the search text the model writes.
+- **kanban** lets the model work with the board of the Kanban app that comes with LlamaC. It runs only on your computer.
+
+Up to version 5.9.5, **exa** was switched on by default, and updating keeps your setting. If you don't want it, switch it off with the **MCP** button.
+
 ## Memory and your documents
 
 **Long-term memory** (Settings > Tools & memory): the model can save facts about you, such as your name, your projects or how you like answers. The most relevant ones are given to it in every chat. They are stored in `data\memory.json`, which you can read and edit.
@@ -358,8 +366,15 @@ LlamaC checks GitHub for a new release when it starts (you can turn this off in 
 - **Cloud APIs** receive everything in the chat (see [Using a cloud API](#using-a-cloud-api)). API keys are stored encrypted for your Windows account.
 - **The check before sending** catches common identifiers and secrets, not everything. Don't rely on it for data you are not allowed to share.
 - **Search by meaning** sends the whole knowledge folder to the embeddings server.
+- **Web search (Exa)** sends the model's search text to an outside company, when you switch it on. See [MCP servers](#mcp-servers).
 - **The update check** contacts GitHub at every start, unless you turn it off.
 - **The Llama-Runner button** downloads and starts a program from GitHub when it is not there yet. The download is checked against the checksum GitHub lists; the program is not code-signed.
+
+The full list of what is stored and sent, and how to remove LlamaC with all its data, is in the [privacy policy](https://github.com/merlinwarage/LlamaC/blob/main/PRIVACY.md).
+
+## Code signing policy
+
+LlamaC releases are not signed yet, so Windows may warn you about an unknown publisher. Signing is planned through [SignPath.io](https://about.signpath.io/), with a certificate by [SignPath Foundation](https://signpath.org/). Who approves releases and how they are made is described in the [code signing policy](https://github.com/merlinwarage/LlamaC/blob/main/CODE_SIGNING.md).
 
 ## Troubleshooting
 

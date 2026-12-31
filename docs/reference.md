@@ -783,6 +783,7 @@ Token counts come from the `usage` chunk at the end of the stream, instead of ll
 
 - Tool calls are executed with your Windows account's permissions. Keep approval prompts on for write tools and for MCP servers you do not fully trust.
 - MCP servers are programs you start. Only add servers you trust.
+- The shipped `mcp.json` lists `exa` (web search: `npx -y mcp-remote https://mcp.exa.ai/mcp`) and `kanban`. Both are switched off in the shipped settings (`mcpoff=|exa|kanban|`). Up to 5.9.5 `exa` was on, and an update keeps the setting.
 - `Auto-approve ALL tool calls` skips every prompt, including writes, deletes and shell commands. Combined with the shell tool, the model can run any command without asking.
 - A project's AGENTS.md comes with the repository and goes into the system prompt when that folder is the root folder. Read it first, or switch **Load AGENTS.md** off, for repositories you do not trust.
 - Skills are instructions written by someone else. A project's `.agents\skills` comes with the repository, so read a skill before you tick it. Skills are never offered to the model unless you tick them or type `/name`.

@@ -18,7 +18,7 @@ if (Test-Path $zip) { throw "$zip exists already" }
 $st = Join-Path ([IO.Path]::GetTempPath()) ('llamac-pkg-' + [guid]::NewGuid().ToString('N'))
 try {
     foreach ($d in 'data\knowledge', 'data\kb', 'data\kv', 'docs', 'project-root') { [void](New-Item -ItemType Directory "$st\$d") }
-    Copy-Item "$root\dist\llamac.exe", "$root\dist\kanban.exe", "$root\README.md" $st
+    Copy-Item "$root\dist\llamac.exe", "$root\dist\kanban.exe", "$root\README.md", "$root\PRIVACY.md" $st
     Copy-Item "$root\kanban\README.md" "$st\KANBAN.md"
     Copy-Item "$root\docs\*.png", "$root\docs\reference.md" "$st\docs"
     # mcp.json from the example: the one in dist\data may hold the user's own servers and keys
@@ -28,7 +28,7 @@ try {
     & cmd /d /c "git -C `"$root`" show HEAD:dist/data/prompts.json > `"$pj`""
     if ($LASTEXITCODE) { throw 'git show prompts.json failed' }
     [void](New-Item -ItemType Directory -Force $OutDir)
-    & "$env:SystemRoot\System32\tar.exe" -a -cf $zip -C $st llamac.exe kanban.exe README.md KANBAN.md data docs project-root
+    & "$env:SystemRoot\System32\tar.exe" -a -cf $zip -C $st llamac.exe kanban.exe README.md KANBAN.md PRIVACY.md data docs project-root
     if ($LASTEXITCODE) { throw 'tar failed' }
 }
 finally { if (Test-Path $st) { Remove-Item -Recurse -Force $st } }
