@@ -1,5 +1,38 @@
-/* llamac.rc - app icon (res/llamac.ico, drawn by res/make_icon.py). build.bat compiles it with rc.exe. */
+/* llamac.rc - version details and app icon (res/llamac.ico, drawn by res/make_icon.py). build.bat compiles it with rc.exe
+   and passes the version, which it reads from LLAMAC_VERSION in llamac.c: LLAMAC_VER_NUM (5,9,4,0) and LLAMAC_VER_STR
+   ("5.9.4"). */
+#ifndef LLAMAC_VER_NUM
+#error LLAMAC_VER_NUM and LLAMAC_VER_STR are not set: use build.bat, or pass them with rc /d (docs/reference.md, Build)
+#endif
 1 ICON "llamac.ico"
 /* the header's Llama-Runner button (theme.h): LlamaRunner.exe's icon, inside llamac.exe because the button is shown
    before Llama-Runner is installed */
 2 ICON "llamarunner.ico"
+
+/* Explorer: Properties > Details. Numeric constants, so no windows.h: FILEOS VOS_NT_WINDOWS32, FILETYPE VFT_APP,
+   0x409 = English (US), 1200 = Unicode */
+1 VERSIONINFO
+FILEVERSION LLAMAC_VER_NUM
+PRODUCTVERSION LLAMAC_VER_NUM
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "MerlinWarage"
+            VALUE "FileDescription", "LlamaC"
+            VALUE "FileVersion", LLAMAC_VER_STR
+            VALUE "InternalName", "llamac"
+            VALUE "LegalCopyright", "Copyright (c) 2026 MerlinWarage. MIT License."
+            VALUE "OriginalFilename", "llamac.exe"
+            VALUE "ProductName", "LlamaC"
+            VALUE "ProductVersion", LLAMAC_VER_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

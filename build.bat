@@ -25,7 +25,17 @@ if errorlevel 1 (
 echo All tests passed%SKIPPED%.
 
 :build
-rc /nologo /fo res\llamac.res res\llamac.rc
+rem the exe's version details (res\llamac.rc) come from the LLAMAC_VERSION line in llamac.c: L"5.9.4" -> 5,9,4,0 and "5.9.4"
+set "VER="
+set "VNUM="
+for /f tokens^=2^ delims^=^" %%V in ('findstr /b /c:"#define LLAMAC_VERSION " llamac.c') do set "VER=%%V"
+for /f "tokens=1-3 delims=." %%A in ("%VER%") do set "VNUM=%%A,%%B,%%C,0"
+echo %VER%| findstr /r /x "[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" >nul
+if errorlevel 1 (
+    echo FAILED: LLAMAC_VERSION in llamac.c is not of the form L"1.2.3"
+    exit /b 1
+)
+rc /nologo /d LLAMAC_VER_NUM=%VNUM% /d LLAMAC_VER_STR=\"%VER%\" /fo res\llamac.res res\llamac.rc
 if errorlevel 1 exit /b 1
 cl /nologo /O2 /GL /Gy /GF /GS /W3 /WX /utf-8 llamac.c res\llamac.res /link /WX /LTCG /OPT:REF /OPT:ICF /MANIFEST:EMBED "/MANIFESTUAC:level='asInvoker' uiAccess='false'" /out:dist\llamac.exe
 if errorlevel 1 exit /b 1

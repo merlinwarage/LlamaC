@@ -577,16 +577,16 @@ Requirements: Visual Studio 2022 (MSVC) on x64 Windows; the VS 2019 Build Tools 
 
 Open **x64 Native Tools Command Prompt for VS 2022** (or the 2019 Build Tools' x64 prompt) and run `build.bat` in the repository folder. It first compiles and runs the portable tests (`tests\*_tests.c`, built in `%TEMP%\llamac-tests`); a test that fails or does not compile stops the build before `dist\llamac.exe` is touched. `docs_tests` runs only when Python can generate its fixture files. `build.bat notests` builds without the tests.
 
-Link libraries are pulled in through `#pragma comment`. `build.bat` compiles the app icon (`res\llamac.rc`) with `rc.exe` and embeds the application manifest (`/MANIFEST:EMBED`), which enables Common Controls v6. Without the manifest, tooltips, grey hint text and themed controls do not appear. If you build by hand, keep those steps:
+Link libraries are pulled in through `#pragma comment`. `build.bat` compiles the app icon and the version details (`res\llamac.rc`) with `rc.exe` and embeds the application manifest (`/MANIFEST:EMBED`), which enables Common Controls v6. Without the manifest, tooltips, grey hint text and themed controls do not appear. If you build by hand, keep those steps:
 
 ```bat
-rc /fo res\llamac.res res\llamac.rc
+rc /d LLAMAC_VER_NUM=5,9,4,0 /d LLAMAC_VER_STR=\"5.9.4\" /fo res\llamac.res res\llamac.rc
 cl /O2 /W3 /utf-8 llamac.c res\llamac.res /link /MANIFEST:EMBED "/MANIFESTUAC:level='asInvoker' uiAccess='false'"
 ```
 
 The icon is drawn by `res\make_icon.py` (Python standard library only). Change its colours or shapes and run `python res\make_icon.py` to write a new `res\llamac.ico`; `--preview <folder>` also writes PNG previews.
 
-The version string is `LLAMAC_VERSION` at the top of `llamac.c`.
+The version string is `LLAMAC_VERSION` at the top of `llamac.c`, in the form `L"1.2.3"`. `build.bat` reads it from there for the version details of the exe (Explorer: Properties > Details), so it is changed in one place only.
 
 ### File tools fail with "Win32 error 5"
 
@@ -628,7 +628,7 @@ llamac.c            entry point, includes all modules
 build.bat
 res/
   llamac.ico        app icon (written by make_icon.py)
-  llamac.rc         resource script that embeds the icon
+  llamac.rc         resource script: icons and version details
   make_icon.py      draws the icon (Python standard library only)
 src/
   util.h            string builder, allocation helpers
