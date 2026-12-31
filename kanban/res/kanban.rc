@@ -1,3 +1,34 @@
 // kanban.exe's file icon (Explorer, taskbar pin, LlamaC's header button); the window draws its own at runtime
 // (gfx.c make_app_icon, same shape). kanban.ico comes from make_icon.py.
 1 ICON "kanban.ico"
+
+// Explorer: Properties > Details. ..\build.bat passes LlamaC's version (llamac.c), as both are released together:
+// KANBAN_VER_NUM (5,9,5,0) and KANBAN_VER_STR ("5.9.5"). The numbers: see res\llamac.rc in the repo root.
+#ifndef KANBAN_VER_NUM
+#error KANBAN_VER_NUM and KANBAN_VER_STR are not set: use kanban\build.bat
+#endif
+1 VERSIONINFO
+FILEVERSION KANBAN_VER_NUM
+PRODUCTVERSION KANBAN_VER_NUM
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "MerlinWarage"
+            VALUE "FileDescription", "Kanban for LlamaC"
+            VALUE "FileVersion", KANBAN_VER_STR
+            VALUE "InternalName", "kanban"
+            VALUE "LegalCopyright", "Copyright (c) 2026 MerlinWarage. MIT License."
+            VALUE "OriginalFilename", "kanban.exe"
+            VALUE "ProductName", "LlamaC"
+            VALUE "ProductVersion", KANBAN_VER_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

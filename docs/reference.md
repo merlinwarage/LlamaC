@@ -588,6 +588,16 @@ The icon is drawn by `res\make_icon.py` (Python standard library only). Change i
 
 The version string is `LLAMAC_VERSION` at the top of `llamac.c`, in the form `L"1.2.3"`. `build.bat` reads it from there for the version details of the exe (Explorer: Properties > Details), so it is changed in one place only.
 
+### Release build
+
+The GitHub workflow `.github/workflows/build.yml` builds both programs from a clean checkout, runs all tests and offers the release zip as an artifact of the run. It runs on every push to `main` and on pull requests; started by hand (**Actions > build > Run workflow**) it also records the zip's provenance, which `gh attestation verify <zip> --repo merlinwarage/LlamaC` checks. It publishes nothing. To make a release:
+
+1. Change `LLAMAC_VERSION`, push, run the workflow by hand and download the zip.
+2. Run `powershell -ExecutionPolicy Bypass -File tools\scan.ps1 <zip>`. It scans the zip and its programs with Microsoft Defender and removes nothing. If something is flagged, don't publish; report the program to Microsoft first.
+3. Create the tag on the commit the workflow built, and the release with that zip.
+
+`tools\package.ps1` makes the same kind of zip from a local build (`build.bat` and `kanban\build.bat` first). The default settings in the zip are `tools\settings.v2.txt`.
+
 ### File tools fail with "Win32 error 5"
 
 If write_file reports `Win32 error 5` and the diagnostic shows `integrity=0x1000`,
