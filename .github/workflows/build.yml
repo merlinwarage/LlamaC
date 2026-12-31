@@ -1,5 +1,5 @@
 # Builds LlamaC and Kanban from a clean checkout, runs all tests and makes the release zip as a downloadable artifact.
-# It publishes nothing: scan the zip (tools\scan.ps1), then make the release from it.
+# It publishes nothing. release.yml makes a draft release from the zip of the current main commit.
 # windows-2022 = Visual Studio 2022, the compiler the no-warnings rule (/WX) is kept for.
 name: build
 on:
@@ -32,7 +32,7 @@ jobs:
         run: .\tools\package.ps1 -OutDir out
       # a signed record that this zip was built here from this commit: gh attestation verify <zip> --repo <owner>/<repo>
       - name: Record provenance
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name != 'pull_request' # release.yml checks this record
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: out/*.zip

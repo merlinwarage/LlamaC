@@ -590,11 +590,21 @@ The version string is `LLAMAC_VERSION` at the top of `llamac.c`, in the form `L"
 
 ### Release build
 
-The GitHub workflow `.github/workflows/build.yml` builds both programs from a clean checkout, runs all tests and offers the release zip as an artifact of the run. It runs on every push to `main` and on pull requests; started by hand (**Actions > build > Run workflow**) it also records the zip's provenance, which `gh attestation verify <zip> --repo merlinwarage/LlamaC` checks. It publishes nothing. To make a release:
+The GitHub workflow `.github/workflows/build.yml` builds both programs from a clean checkout, runs all tests and offers the release zip as an artifact of the run. It runs on every push to `main`, on pull requests and by hand (**Actions > build > Run workflow**). Except for pull requests it also records the zip's provenance, which `gh attestation verify <zip> --repo merlinwarage/LlamaC` checks. It publishes nothing.
 
-1. Change `LLAMAC_VERSION`, push, run the workflow by hand and download the zip.
-2. Run `powershell -ExecutionPolicy Bypass -File tools\scan.ps1 <zip>`. It scans the zip and its programs with Microsoft Defender and removes nothing. If something is flagged, don't publish; report the program to Microsoft first.
-3. Create the tag on the commit the workflow built, and the release with that zip.
+`.github/workflows/release.yml` prepares a release: it takes the zip the build workflow made from the current `main` commit, checks its provenance and makes a **draft** release with it and a list of the commits. It builds nothing itself. Nobody else sees a draft, and the updater doesn't offer it. To make a release:
+
+1. Change `LLAMAC_VERSION` in `llamac.c`, commit and push. Wait until the build workflow has finished.
+2. Start **Actions > release > Run workflow** on `main`. It stops if that version has a tag or a draft already.
+3. Scan the draft's zip. Every build is a new file, so an earlier scan doesn't count:
+
+    ```bat
+    gh release download v1.2.3 -D release\1.2.3
+    powershell -ExecutionPolicy Bypass -File tools\scan.ps1 release\1.2.3\llamac-v1.2.3_w32_64.zip
+    ```
+
+    It scans the zip and its programs with Microsoft Defender and removes nothing. If something is flagged, don't publish; report the program to Microsoft first.
+4. Open the draft on the Releases page, edit the notes and click **Publish release**. This makes the tag on the commit that was built.
 
 `tools\package.ps1` makes the same kind of zip from a local build (`build.bat` and `kanban\build.bat` first). The default settings in the zip are `tools\settings.v2.txt`.
 
