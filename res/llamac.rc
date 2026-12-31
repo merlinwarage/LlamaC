@@ -8,6 +8,8 @@
 /* the header's Llama-Runner button (theme.h): LlamaRunner.exe's icon, inside llamac.exe because the button is shown
    before Llama-Runner is installed */
 2 ICON "llamarunner.ico"
+/* the prompts this version ships, merged into the user's prompts.json at its first start (src/prompts_merge.h) */
+3 RCDATA "..\\dist\\data\\prompts.json"
 
 /* Explorer: Properties > Details. Numeric constants, so no windows.h: FILEOS VOS_NT_WINDOWS32, FILETYPE VFT_APP,
    0x409 = English (US), 1200 = Unicode */

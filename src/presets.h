@@ -314,8 +314,8 @@ static void prompt_apply(Conv *c)
         G.toolset = 2; /* None */
     if (c && c->tooloff)
         pf_set(&G, fidx("tooloff"), c->tooloff);
-    pf_set(&G, fidx("sys"), p ? p->text : "");
     ReleaseSRWLockExclusive(&g_conn_lk);
+    sys_txt_set(p ? p->text : "");
 }
 /* short label under the P glyph: the first word of the name, at most 6 characters */
 static void prompt_badge(const char *nm, wchar_t *out, int cap)
@@ -392,15 +392,70 @@ static void prompt_sync(int force)
 }
 /* at start, after load_all: the saved prompts, the move from one global prompt to prompts per chat, the global
    values; chats from before have their prompt pinned to the one in use, so nothing changes for them */
+static char g_pm_note[200]; /* what the merge did, for the first status after start (update.h upd_after_models) */
+/* the first start of a new version: its prompts (resource 3) into prompts.json, prompts_merge.h has the rules. The old
+   file is kept as prompts.before-<version>.json. Not in developer builds: an eval's own prompts.json stays as given. */
+static void prompts_ship_merge(void)
+{
+#ifndef LLAMAC_TOOLTEST
+    wchar_t p[MAX_PATH], rp[MAX_PATH], bn[80], bp[MAX_PATH];
+    HRSRC h = FindResourceW(NULL, MAKEINTRESOURCEW(3), MAKEINTRESOURCEW(10)); /* RT_RCDATA */
+    HGLOBAL m = h ? LoadResource(NULL, h) : NULL;
+    const char *d = m ? (const char *)LockResource(m) : NULL;
+    size_t n = 0;
+    char *user, *old, *txt, *rec = NULL, *ship, *ver;
+    PmRes r;
+    if (!d || g_sysp_bad)
+        return;
+    ship = (char *)malloc((size_t)SizeofResource(NULL, h) + 1);
+    if (!ship)
+        return;
+    memcpy(ship, d, SizeofResource(NULL, h));
+    ship[SizeofResource(NULL, h)] = 0;
+    data_path(L"prompts.json", p);
+    data_path(L"prompts.shipped.json", rp);
+    user = (char *)read_file(p, &n);
+    old = (char *)read_file(rp, &n);
+    ver = u_from(LLAMAC_VERSION);
+    txt = pm_merge(user, ship, old, ver, &rec, &r);
+    if (txt)
+    {
+        _snwprintf(bn, 80, L"prompts.before-%ls.json", LLAMAC_VERSION);
+        bn[79] = 0;
+        data_path(bn, bp);
+        if (!CopyFileW(p, bp, FALSE) || !write_atomic(p, txt, strlen(txt)))
+        { /* nothing changed: tried again at the next start */
+            free(rec);
+            rec = NULL;
+        }
+        else
+        {
+            snprintf(g_pm_note, sizeof g_pm_note, "Prompts updated: %d replaced, %d new", r.replaced, r.added);
+            if (r.versions)
+                snprintf(g_pm_note + strlen(g_pm_note), sizeof g_pm_note - strlen(g_pm_note),
+                         ", %d added as \"[v%s] ...\" next to the ones you changed", r.versions, ver);
+            sysp_load();
+        }
+    }
+    if (rec)
+        write_atomic(rp, rec, strlen(rec));
+    free(rec);
+    free(txt);
+    free(user);
+    free(old);
+    free(ship);
+    free(ver);
+#endif
+}
 static char g_pin_sys[sizeof G.sysname]; /* the prompt chats without one get pinned to (conv_ui.h chats_take) */
 static void prompts_init(void)
 {
-    int save = 0;
+    int save = 0, stored = 1;
     sysp_load();
     if (G.sys[0])
     { /* settings of a version with one global system prompt: keep its text as a saved prompt (unless one has it).
          The file is written only when it was read: an unreadable prompts.json (hand-edit typo) is never replaced. */
-        int k = G.sysname[0] ? sysp_find(G.sysname) : -1, stored = 1;
+        int k = G.sysname[0] ? sysp_find(G.sysname) : -1;
         if (k < 0 || !sysp_text_eq(sysP[k].text, G.sys))
         {
             k = -1;
@@ -430,6 +485,8 @@ static void prompts_init(void)
     }
     else if (!g_sysp_bad && G.sysname[0] && sysp_find(G.sysname) < 0)
         G.sysname[0] = 0; /* names no saved prompt (none was sent before the move): new chats start without one */
+    if (stored) /* after the move above: it finds the old global prompt by its text */
+        prompts_ship_merge();
 #ifndef LLAMAC_TOOLTEST
     if (g_sysp_bad)
         sysp_bad_msg(NULL);

@@ -618,7 +618,7 @@ static int g_est_rough; /* est_tokens: 1 = its last answer was a character estim
 static int est_rough(Conv *c)
 {
     int *p, n = conv_path(c, &p);
-    size_t ch = strlen(G.sys);
+    size_t ch = strlen(sys_txt());
     for (int i = 0; i < n; i++)
     {
         Node *m = &c->n[p[i]];

@@ -817,8 +817,56 @@ static void t_mcp_schema_clean(void)
     j_free(sc);
 }
 
+/* the working rules: no line names a tool that is not in the set, and the lines fit what the set can do */
+static void t_work_rules(void)
+{
+    static const char *const names[] = {"list_directory", "read_file", "search_files", "grep", "glob", "find_symbol", "summarize_file",
+                                        "edit_file", "multi_edit", "write_file", "copy_lines", "compare_lines", "run_command",
+                                        "update_plan", "ask_user", "agent"};
+    enum { N = sizeof names / sizeof *names };
+    int bad = 0;
+    char *t;
+    for (unsigned m = 0; m < 1u << N; m++)
+    { /* every combination of tools */
+        SB l = {0}, o = {0};
+        int write = (m >> 7 & 15) != 0;
+        sb_putc(&l, '|');
+        for (int i = 0; i < N; i++)
+            if (m >> i & 1)
+                sb_puts(&l, names[i]), sb_putc(&l, '|');
+        work_rules(&o, l.p, "");
+        for (int i = 0; i < N; i++)
+            if (!(m >> i & 1) && strstr(o.p, names[i]))
+                bad++;
+        if (!strstr(o.p, "# How to work") || (strstr(o.p, "After changing files") != NULL) != write ||
+            (strstr(o.p, "change no files") != NULL) != write || strchr(o.p, '%'))
+            bad++;
+        free(l.p);
+        free(o.p);
+    }
+    CHECK(bad == 0);
+#define RULES(l, v) (memset(&s, 0, sizeof s), work_rules(&s, l, v), t = s.p)
+    {
+        SB s;
+        RULES("|read_file|grep|glob|find_symbol|edit_file|run_command|agent|ask_user|", "build.bat");
+        CHECK(strstr(t, "Find code with grep, glob or find_symbol instead") && strstr(t, "by itself (build.bat);") &&
+              strstr(t, "kind research") && strstr(t, ", review for") && strstr(t, ", check to run"));
+        free(t);
+        RULES("|read_file|search_files|grep|glob|edit_file|agent|", ""); /* like General */
+        CHECK(strstr(t, "Find files and text with grep or glob instead") && strstr(t, "surrounding text") && !strstr(t, "check to run"));
+        free(t);
+        RULES("|read_file|search_files|glob|edit_file|", ""); /* like Writing */
+        CHECK(strstr(t, "with glob or search_files instead"));
+        free(t);
+        RULES("|read_file|", "build.bat"); /* read only: the Verify command never runs */
+        CHECK(strstr(t, "explain them.\n") && !strstr(t, "build.bat") && strstr(t, "Give the answer first"));
+        free(t);
+    }
+#undef RULES
+}
 int main(void)
 {
+    t_work_rules();
     t_mcp_schema_clean();
     t_agent_cmd();
     t_crit();

@@ -2168,7 +2168,7 @@ static void show_settings(void)
             set_btn(pg, L"Delete", IDC_SYSDEL, rx + 306, py - 15, 76, 30);
             tip_add(tt, hSysCombo, "Pick a saved prompt to edit it, or type a new name and press Save to store the text below under it. The Prompt button in the input box picks the prompt of each chat.");
             hSysEdit = setCtl[fi] = set_field(pg, cx + 18, rowY, fw, rowH, wv, 1, 0);
-            SendMessageW(setCtl[fi], EM_SETLIMITTEXT, (WPARAM)(sizeof G.sys - 1), 0);
+            SendMessageW(setCtl[fi], EM_SETLIMITTEXT, 0x7FFFFFF0, 0); /* no limit: the user decides how long a prompt is */
             SendMessageW(setCtl[fi], EM_SETCUEBANNER, TRUE, (LPARAM)L"Instructions sent to the model as the system message of the chats that use this prompt");
             hSysTools = set_combo(pg, cx + 18, rowY + rowH + 26, 330, CBS_DROPDOWNLIST, IDC_SYSTOOLS);
             sysp_tools_fill(hSysTools);

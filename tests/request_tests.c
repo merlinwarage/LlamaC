@@ -122,12 +122,12 @@ static void t_charts(Cfg *g)
 {
     Conv *c = agent_chat(1, 100);
     char *b, *sys, *ch;
-    strcpy(g->sys, "SYSPROMPT");
+    sys_txt_set("SYSPROMPT");
     g_req_lim = 0;
     g->charts = 1;
     b = build_request(c, g);
     sys = strstr(b, "SYSPROMPT");
-    ch = strstr(b, "# Charts\\nThe chat draws a ```chart code block");
+    ch = strstr(b, "# Charts\\nA ```chart code block is drawn");
     CHECK(valid_json(b) && sys && ch && sys < ch);
     CHECK(strstr(b, "{\\\"type\\\": \\\"bar\\\"") != NULL); /* the example, escaped once in the JSON string */
     free(b);
@@ -135,7 +135,29 @@ static void t_charts(Cfg *g)
     b = build_request(c, g);
     CHECK(strstr(b, "# Charts") == NULL);
     free(b);
-    g->sys[0] = 0;
+    sys_txt_set("");
+    conv_free(c);
+}
+/* a system prompt of any length is sent whole (it was cut at 4095 bytes) */
+static void t_long_sys(Cfg *g)
+{
+    Conv *c = agent_chat(1, 100);
+    size_t n = 60000;
+    char *t = (char *)malloc(n + 1), *b;
+    memset(t, 'x', n);
+    memcpy(t, "SYSHEAD", 7);
+    memcpy(t + n - 7, "SYSTAIL", 7);
+    t[n] = 0;
+    sys_txt_set(t);
+    g_req_lim = 0;
+    b = build_request(c, g);
+    CHECK(valid_json(b) && strstr(b, t) != NULL);
+    free(b);
+    sys_txt_set("");
+    b = build_request(c, g);
+    CHECK(strstr(b, "SYSHEAD") == NULL);
+    free(b);
+    free(t);
     conv_free(c);
 }
 /* AGENTS.md text joins the one system message, after the system prompt */
@@ -143,7 +165,7 @@ static void t_agents(Cfg *g)
 {
     Conv *c = agent_chat(1, 100);
     char *b, *sys, *agm, *env;
-    strcpy(g->sys, "SYSPROMPT");
+    sys_txt_set("SYSPROMPT");
     g_agents_txt = xstrdup("# Project instructions\nRun build.bat");
     g_env_txt = xstrdup("# File access\nROOTNOTE");
     g_req_lim = 0;
@@ -161,7 +183,7 @@ static void t_agents(Cfg *g)
     free(b);
     free(g_agents_txt);
     g_agents_txt = NULL;
-    g->sys[0] = 0;
+    sys_txt_set("");
     conv_free(c);
 }
 static void t_elided(Cfg *g)
@@ -1771,6 +1793,7 @@ int main(int argc, char **argv)
     t_plain(&g);
     t_elided(&g);
     t_agents(&g);
+    t_long_sys(&g);
     t_reminder(&g);
     t_rootnote(&g);
     t_undone(&g);

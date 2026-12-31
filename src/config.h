@@ -70,6 +70,17 @@ typedef struct
     int critique;                            /* 1 = self-check: each final answer is checked once by a sub-agent, then
                                                 the model writes the final answer (main_window.h crit_attach) */
 } Cfg;
+/* The system prompt sent now: the text of the shown chat's saved prompt, any length ("" = none). Kept outside Cfg, whose
+   copies are plain memory copies. Cfg.sys only holds the one global prompt of old settings files until prompts_init
+   (presets.h) moves it into prompts.json. UI thread only. */
+static char *g_sys_txt;
+static const char *sys_txt(void) { return g_sys_txt ? g_sys_txt : ""; }
+static void sys_txt_set(const char *s)
+{
+    char *n = s && *s ? xstrdup(s) : NULL;
+    free(g_sys_txt);
+    g_sys_txt = n;
+}
 /* kind: 0 text, 1 number override (string, empty = server default), 2 integer, 3 checkbox */
 typedef struct
 {

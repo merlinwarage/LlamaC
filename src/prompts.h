@@ -61,41 +61,48 @@ static const char *SUMMARY_IN_CHAT =
 #define UNDONE_GONE " (you had created it: it no longer exists)"
 #define UNDONE_MORE "- and more files\n"
 /* charts (setting charts): the chat draws a ```chart block (chart_core.h parses it, leniently) */
-#define SYS_CHARTS "# Charts\nThe chat draws a ```chart code block as a chart. When your answer has numbers that compare a few categories, " \
-                   "change over time or split a whole into parts, add one after the text that explains them:\n" \
-                   "```chart\n{\"type\": \"bar\", \"title\": \"Sales by quarter\", \"labels\": [\"Q1\", \"Q2\", \"Q3\"], " \
-                   "\"series\": [{\"name\": \"2025\", \"values\": [12, 15, 9]}, {\"name\": \"2026\", \"values\": [14, 18, 11]}]}\n```\n" \
-                   "- type: bar, line (over time) or pie (parts of a whole, one series). One value per label in each series, at most 8 " \
-                   "series. Optional: \"unit\" (\"%\", \"EUR\"), \"stacked\": true.\n" \
-                   "- Only numbers from the conversation, tools or files, never made up. No chart for one or two numbers."
+#define SYS_CHARTS "# Charts\nA ```chart code block is drawn as a chart. Add one after the text when your answer has numbers that compare " \
+                   "categories, change over time or split a whole:\n" \
+                   "```chart\n{\"type\": \"bar\", \"title\": \"Sales\", \"labels\": [\"Q1\", \"Q2\"], " \
+                   "\"series\": [{\"name\": \"2026\", \"values\": [14, 18]}]}\n```\n" \
+                   "Types: bar, line, pie (one series); at most 8 series, one value per label. Optional: \"unit\": \"%\", \"stacked\": true. " \
+                   "Only real numbers, never made up; no chart for one or two."
 
-/* working rules (setting workrules), after the root folder note; each line only when its tools are in the set */
+/* working rules (setting workrules), after the root folder note; put together by tools_core.h work_rules: each line only
+   when its tools are in the set, and no line may name a tool that is not (a small model then calls it anyway; test
+   toolcall_tests t_work_rules) */
 #define WORK_HEAD "\n\n# How to work\n- Understand before you act: read the files, or the parts that matter, before you change or explain them"
-/* ends WORK_HEAD with grep / glob / find_symbol (else ".\n") */
-#define WORK_SEARCH ". Find code with grep, glob or find_symbol instead of guessing names, paths or APIs.\n"
+/* ends WORK_HEAD (without a search tool: ".\n"); %s = the search tools of the set, "grep, glob or find_symbol" */
+#define WORK_SEARCH_CODE ". Find code with %s instead of guessing names, paths or APIs.\n"
+#define WORK_SEARCH_FILES ". Find files and text with %s instead of guessing names or paths.\n" /* without find_symbol */
 #define WORK_SEEN "- Never present file contents, command output or test results you have not seen as fact.\n"
 /* with a write tool */
+#define WORK_QUESTION "- When the user only wants an explanation, give it and change no files.\n"
 #define WORK_FOCUS "- Change only what the task needs, in the style of the surrounding code: no unrelated rewrites, renames or new files.\n"
+#define WORK_FOCUS_TEXT "- Change only what the task needs, in the style of the surrounding text: no unrelated rewrites, renames or new files.\n" /* without find_symbol */
+#define WORK_USERS "- Changes you did not make are the user's work: do not revert, overwrite or delete them unless the task asks for it.\n"
 /* with edit_file */
 #define WORK_EDIT "- edit_file: copy old_text exactly from what you read, never with line numbers. When an edit fails, read those lines again before retrying.\n"
 /* with a write tool and run_command */
-#define WORK_CHECK "- After a change, check it: build, run the tests or run the program with run_command, and fix what fails before you report.\n"
+#define WORK_CHECK "- After a change, check it: build, run the tests or run the program with run_command. Fix what it broke before you report, and never weaken a test to make it pass.\n"
 /* with run_command */
 #define WORK_CMD "- run_command uses cmd.exe: Windows commands and backslash paths; for PowerShell call powershell -NoProfile -Command \"...\".\n"
 /* with a write tool and a Verify command: A, the command, B */
 #define WORK_VERIFY_A "- After every round that changed files, the user's check runs by itself ("
 #define WORK_VERIFY_B "); its output follows the write result: read it and fix what fails.\n"
 /* with update_plan */
-#define WORK_PLAN "- For work with several steps, keep a checklist with update_plan and mark steps done as you finish them.\n"
+#define WORK_PLAN "- For work with several steps, keep a checklist with update_plan and mark each step done as soon as you finish it.\n"
 /* with the agent tool (research.h): A, then B with run_command (the check kind), then C */
 #define WORK_AGENT_A "- Keep this conversation short by delegating to agent: kind research for a question that needs many reads, review for a second look at a non-trivial change before you report"
 #define WORK_AGENT_B ", check to run a long build or test command (you get its exit code and failure lines)"
-#define WORK_AGENT_C ". It sees only the task you write.\n"
+#define WORK_AGENT_C ". It sees only the task you write: give it the goal, the paths and what you already know.\n"
 /* with ask_user */
-#define WORK_GO_ASK "- Keep going until the task is done; do not stop to ask for permission between steps. Ask (ask_user) only when the request is ambiguous or a choice is the user's to make.\n"
+#define WORK_GO_ASK "- Keep going until the task is done; do not stop to ask for permission between steps. When something is unclear, look in the files first. Ask (ask_user) only when it stays ambiguous or the choice is the user's to make.\n"
 /* without ask_user */
-#define WORK_GO "- Keep going until the task is done; do not stop to ask for permission between steps.\n"
-#define WORK_REPORT "- Finish with a short report: what you changed (files), how you checked it, and anything left open or not verified."
+#define WORK_GO "- Keep going until the task is done; do not stop to ask for permission between steps. When something is unclear, look in the files first.\n"
+/* with / without a write tool */
+#define WORK_REPORT "- After changing files, finish with a short report: the outcome first, then the files changed, how you checked them, and anything left open or not verified."
+#define WORK_REPORT_READ "- Give the answer first. When it comes from files, name them with the lines, and say what you could not verify."
 /* AGENTS.md (skills.h sys_extra_refresh): the user's, then the root folder's, each cut at AGM_MAX characters */
 #define AGM_USER_HEAD "# Your standing instructions (AGENTS.md of the user, for every project)\n"
 #define AGM_PROJECT_HEAD "# Project instructions (AGENTS.md in the root folder of the file tools; they win over the user's general ones)\n"

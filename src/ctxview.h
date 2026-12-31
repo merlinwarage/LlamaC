@@ -75,7 +75,7 @@ static void ctxview_fill(HWND e)
         return;
     set_status("Counting tokens with the server's tokenizer ...");
     n = conv_path(cur, &p);
-    sb_puts(&sys, G.sys);
+    sb_puts(&sys, sys_txt());
     sys_extra_refresh();
     if (g_env_txt)
     { /* the root folder note is counted with the system prompt */

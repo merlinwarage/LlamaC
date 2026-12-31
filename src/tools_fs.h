@@ -133,11 +133,12 @@ static const char *fs_resolve(const char *rel, wchar_t *out)
 static char *fs_env_text(void)
 {
     wchar_t rfull[MAX_PATH], rfinal[MAX_PATH];
-    int any = 0, shell = 0, edit = 0, write = 0, search = 0, plan = 0, ask = 0, agent = 0;
+    int any = 0, shell = 0;
     char *r;
-    SB o = {0};
+    SB o = {0}, names = {0};
     if (!G.tools_on || !G.fsroot[0] || !fs_root(rfull, rfinal))
         return NULL;
+    sb_putc(&names, '|');
     tl_enter();
     for (int i = 0; i < g_ntools; i++)
         if (g_tools[i].kind == 0 && tool_in_set(&g_tools[i]))
@@ -147,22 +148,15 @@ static char *fs_env_text(void)
                 any = 1;
             if (!strcmp(n, "run_command"))
                 any = shell = 1;
-            if (!strcmp(n, "edit_file"))
-                edit = 1;
-            if (!strcmp(n, "write_file") || !strcmp(n, "edit_file") || !strcmp(n, "copy_lines"))
-                write = 1;
-            if (!strcmp(n, "grep") || !strcmp(n, "glob") || !strcmp(n, "find_symbol"))
-                search = 1;
-            if (!strcmp(n, "update_plan"))
-                plan = 1;
-            if (!strcmp(n, "ask_user"))
-                ask = 1;
-            if (!strcmp(n, "agent"))
-                agent = 1;
+            sb_puts(&names, n);
+            sb_putc(&names, '|');
         }
     tl_leave();
     if (!any)
+    {
+        free(names.p);
         return NULL;
+    }
     r = u_from(rfull);
     sb_puts(&o, ENV_ROOT_HEAD);
     sb_puts(&o, r);
@@ -173,39 +167,9 @@ static char *fs_env_text(void)
     sb_puts(&o, ENV_OTHER);
     if (shell)
         sb_puts(&o, ENV_SHELL);
-    if (G.workrules)
-    { /* how to work: the method coding harnesses give their models (setting workrules). Only lines for tools in the
-         request; nothing that changes per request (the text is part of the cached prefix). */
-        sb_puts(&o, WORK_HEAD);
-        sb_puts(&o, search ? WORK_SEARCH : ".\n");
-        sb_puts(&o, WORK_SEEN);
-        if (write)
-            sb_puts(&o, WORK_FOCUS);
-        if (edit)
-            sb_puts(&o, WORK_EDIT);
-        if (write && shell)
-            sb_puts(&o, WORK_CHECK);
-        if (shell)
-            sb_puts(&o, WORK_CMD);
-        if (write && G.verify[0])
-        {
-            sb_puts(&o, WORK_VERIFY_A);
-            sb_puts(&o, G.verify);
-            sb_puts(&o, WORK_VERIFY_B);
-        }
-        if (plan)
-            sb_puts(&o, WORK_PLAN);
-        if (agent)
-        {
-            sb_puts(&o, WORK_AGENT_A);
-            if (shell)
-                sb_puts(&o, WORK_AGENT_B);
-            sb_puts(&o, WORK_AGENT_C);
-        }
-        sb_puts(&o, ask ? WORK_GO_ASK
-                        : WORK_GO);
-        sb_puts(&o, WORK_REPORT);
-    }
+    if (G.workrules) /* how to work: the method coding harnesses give their models (setting workrules) */
+        work_rules(&o, names.p, G.verify);
+    free(names.p);
     free(r);
     return o.p;
 }

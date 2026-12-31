@@ -6,7 +6,11 @@ and a copy of the task's files as the file-tool root. The task's check.py then d
 
   python tests/eval/run_eval.py --exe <dev\\llamac.exe> --url http://127.0.0.1:9931 [--label base]
          [--tasks a,b] [--repeat 3] [--set key=value ...] [--timeout 600] [--out <dir>]
+         [--prompt "Coding + Working Rules ON"] [--prompts <prompts.json>]
   python tests/eval/run_eval.py --report <dir>      (summary of every label in <dir>/results.jsonl)
+
+Without --prompt the runs send no saved prompt. --prompt takes one by name from --prompts (default: the repo's
+dist\\data\\prompts.json), its text and reminder only: the tool set stays the task's, so only the wording differs.
 
 Results vary from run to run (sampling, a weak quantized model): compare labels with --repeat 3 or more, and read a
 difference of one or two passes as noise. "peak" is the largest prompt of a run (tokens, median over the runs): how much
@@ -75,9 +79,14 @@ def run_one(args, task, rep, overrides):
         s["model"] = args.model
     s.update({k: str(v) for k, v in task.get("settings", {}).items()})
     s.update(overrides)
+    if args.saved_prompt:
+        s["sysname"] = args.saved_prompt["name"]
     with open(os.path.join(rdir, "data", "settings.v2.txt"), "w", encoding="utf-8", newline="\n") as f:
         for k, v in s.items():
             f.write(f"{k}={esc(v)}\n")
+    if args.saved_prompt:
+        with open(os.path.join(rdir, "data", "prompts.json"), "w", encoding="utf-8", newline="\n") as f:
+            json.dump([args.saved_prompt], f, ensure_ascii=False)
     if task.get("mcp"):
         # the run's own mcp.json; placeholders in strings: {python} {evaldir} {task} {rundir} {ws}
         sub = {"{python}": sys.executable, "{evaldir}": HERE, "{task}": tdir, "{rundir}": rdir, "{ws}": ws}
@@ -123,6 +132,16 @@ def run_one(args, task, rep, overrides):
     res["final"] = (out.get("final") or "")[:300]
     res["agent_calls"] = sum(1 for st in out.get("steps", []) if st.get("tool") == "agent")
     return res
+
+
+def load_prompt(path, name):
+    """The saved prompt `name` of a prompts.json: name, text and reminder."""
+    with open(path, encoding="utf-8-sig") as f:
+        saved = json.load(f)
+    for p in saved:
+        if p["name"].lower() == name.lower():
+            return {k: p[k] for k in ("name", "text", "remind") if k in p}
+    sys.exit(f"no prompt named {name!r} in {path}. It has: " + ", ".join(p["name"] for p in saved))
 
 
 def fmt_row(cells, widths):
@@ -173,6 +192,8 @@ def main():
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--set", action="append", default=[], help="setting override key=value (repeatable)")
+    ap.add_argument("--prompt", default="", help="saved prompt to send, by name (default: none)")
+    ap.add_argument("--prompts", default=os.path.join(HERE, "..", "..", "dist", "data", "prompts.json"))
     ap.add_argument("--out", default=os.path.join(os.environ.get("TEMP", "."), "llamac-eval"))
     ap.add_argument("--report", metavar="DIR")
     args = ap.parse_args()
@@ -182,6 +203,7 @@ def main():
         return
     if not args.exe or not os.path.isfile(args.exe):
         sys.exit("--exe: path to a llamac.exe built with /DLLAMAC_TOOLTEST")
+    args.saved_prompt = load_prompt(args.prompts, args.prompt) if args.prompt else None
     overrides = {}
     for kv in args.set:
         k, _, v = kv.partition("=")

@@ -1910,4 +1910,69 @@ static void crit_task(SB *o, const Conv *c, int a, size_t cap, int code)
     free(st.p);
 }
 
+/* ---------- the working rules (setting workrules; texts in prompts.h) ---------- */
+static int wr_has(const char *tools, const char *name)
+{
+    char k[80];
+    snprintf(k, sizeof k, "|%s|", name);
+    return strstr(tools, k) != NULL;
+}
+/* appends the rules for the built-in tools of the request, tools = "|name|name|"; verify = the Verify command or "".
+   Nothing that changes per request: the text is part of the cached prefix */
+static void work_rules(SB *o, const char *tools, const char *verify)
+{
+    static const char *const S[] = {"grep", "glob", "find_symbol"};
+    const char *found[3];
+    char list[80] = "";
+    int n = 0, shell = wr_has(tools, "run_command"), code = wr_has(tools, "find_symbol") || shell,
+        write = wr_has(tools, "write_file") || wr_has(tools, "edit_file") || wr_has(tools, "multi_edit") || wr_has(tools, "copy_lines");
+    for (int i = 0; i < 3; i++)
+        if (wr_has(tools, S[i]))
+            found[n++] = S[i];
+    if (!wr_has(tools, "grep") && n < 3 && wr_has(tools, "search_files")) /* the text search of a set without grep */
+        found[n++] = "search_files";
+    for (int i = 0; i < n; i++)
+    {
+        size_t L = strlen(list);
+        snprintf(list + L, sizeof list - L, "%s%s", !i ? "" : i == n - 1 ? " or " : ", ", found[i]);
+    }
+    sb_puts(o, WORK_HEAD);
+    if (!n)
+        sb_puts(o, ".\n");
+    else if (code)
+        sb_printf(o, WORK_SEARCH_CODE, list);
+    else
+        sb_printf(o, WORK_SEARCH_FILES, list);
+    sb_puts(o, WORK_SEEN);
+    if (write)
+    {
+        sb_puts(o, WORK_QUESTION);
+        sb_puts(o, code ? WORK_FOCUS : WORK_FOCUS_TEXT);
+        sb_puts(o, WORK_USERS);
+    }
+    if (wr_has(tools, "edit_file"))
+        sb_puts(o, WORK_EDIT);
+    if (write && shell)
+        sb_puts(o, WORK_CHECK);
+    if (shell)
+        sb_puts(o, WORK_CMD);
+    if (write && *verify)
+    {
+        sb_puts(o, WORK_VERIFY_A);
+        sb_puts(o, verify);
+        sb_puts(o, WORK_VERIFY_B);
+    }
+    if (wr_has(tools, "update_plan"))
+        sb_puts(o, WORK_PLAN);
+    if (wr_has(tools, "agent"))
+    {
+        sb_puts(o, WORK_AGENT_A);
+        if (shell)
+            sb_puts(o, WORK_AGENT_B);
+        sb_puts(o, WORK_AGENT_C);
+    }
+    sb_puts(o, wr_has(tools, "ask_user") ? WORK_GO_ASK : WORK_GO);
+    sb_puts(o, write ? WORK_REPORT : WORK_REPORT_READ);
+}
+
 #endif /* LLAMAC_TOOLS_CORE_H */

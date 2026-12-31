@@ -333,7 +333,7 @@ Settings is one scrolling page. The list on the left jumps to a section, and the
 
 ## Updates
 
-LlamaC checks GitHub for a new release when it starts (you can turn this off in **Settings > Updates**). When there is one, an **Update** button appears. Updating downloads the release, checks it, replaces only `llamac.exe` and `README.md`, and restarts. Your chats, settings and other data are never touched. If the folder is write-protected, for example under `C:\Program Files`, LlamaC offers the release page instead.
+LlamaC checks GitHub for a new release when it starts (you can turn this off in **Settings > Updates**). When there is one, an **Update** button appears. Updating downloads the release, checks it, replaces only `llamac.exe` and `README.md`, and restarts. Your chats and settings are never touched. The prompts that come with LlamaC are updated too: one you changed stays yours, and the new version appears next to it as `[v5.10.0] Name`. Your own prompts are not touched. If the folder is write-protected, for example under `C:\Program Files`, LlamaC offers the release page instead.
 
 ## Keyboard shortcuts
 

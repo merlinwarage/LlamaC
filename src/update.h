@@ -580,14 +580,19 @@ static void upd_init(void)
     if (G.updcheck)
         upd_check_start(0);
 }
-/* WM_APP_MODELS: the first status after start says what the update did (earlier it would be overwritten) */
+/* WM_APP_MODELS: the first status after start says what the update did (earlier it would be overwritten), and what
+   happened to the saved prompts (presets.h prompts_ship_merge; also when the exe was replaced by hand) */
 static void upd_after_models(void)
 {
-    char s[600], *cur;
-    if (!g_upd_from[0])
+    char s[800], *cur;
+    if (!g_upd_from[0] && !g_pm_note[0])
         return;
     cur = get_text(hStatus);
-    snprintf(s, sizeof s, "Updated from %s to %s  |  %s", g_upd_from, upd_cur(), cur ? cur : "");
+    s[0] = 0;
+    if (g_upd_from[0])
+        snprintf(s, sizeof s, "Updated from %s to %s  |  ", g_upd_from, upd_cur());
+    snprintf(s + strlen(s), sizeof s - strlen(s), "%s%s%s", g_pm_note, g_pm_note[0] ? "  |  " : "", cur ? cur : "");
+    g_pm_note[0] = 0;
     free(cur);
     set_status(s);
     g_upd_from[0] = 0;

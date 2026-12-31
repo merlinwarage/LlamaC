@@ -11,6 +11,8 @@ backup
 *.manifest
 CLAUDE.md
 data/chats.json
+dist/data/prompts.shipped.json
+dist/data/prompts.before-*.json
 *.res
 .claude/notes/
 kanban/obj/

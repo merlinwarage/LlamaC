@@ -1,0 +1,6 @@
+{
+  "prompt": "Read sales.csv. How did the total revenue develop from month to month? Give the total of each month and one sentence about the trend.",
+  "settings": {
+    "toolset": "6"
+  }
+}

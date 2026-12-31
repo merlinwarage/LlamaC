@@ -901,7 +901,7 @@ static void build_messages(SB *s, Conv *c, const Cfg *g, size_t tools_chars)
     cap = (size_t *)calloc((size_t)n + 1, sizeof(size_t));
     g_req_fit_elided = g_req_fit_clipped = g_req_fit_dropped = 0;
     sb_puts(s, "\"messages\":[");
-    sb_puts(&sy, g->sys);
+    sb_puts(&sy, sys_txt());
     if (g_env_txt && *g_env_txt)
     {
         if (sy.n)
